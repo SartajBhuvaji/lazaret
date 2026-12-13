@@ -55,7 +55,12 @@ self-test's own probes must show up in that report, so a monitor that sees nothi
 
 ## Remote code and kernels
 
-Resolve treats `.py` files and `auto_map` as remote code, a warning that needs sign-off. It
+Resolve treats `.py` files as remote code, a warning that needs sign-off. So is `auto_map`,
+`custom_pipelines` or a custom sentence-transformers module in any config file
+(`*config.json`, `modules.json`). These are read from the files themselves, because the Hub
+API's summary leaves keys out. A class reference into another repo (`org/repo--module.Class`)
+fails the run: transformers loads that code from the other repo's default branch, so it is
+never pinned or scanned. Resolve
 also reads the text of each `.py` file (never runs it) and names any code that loads custom
 kernels or native code: Hub kernel repos (`get_kernel`, `kernels-community/...`), compiled
 extensions (`cpp_extension`, `load_inline`, `torch.ops.load_library`), Triton or CuPy
