@@ -1,8 +1,10 @@
 """A small read-only client for the Hugging Face Hub API.
 
 Only metadata is read: model info at a revision, account overviews, and the oldest
-model in a namespace. No repo file is downloaded. The token, if any, is sent only to
-the Hub and never logged.
+model in a namespace. Repo files are never downloaded here. For gated and private
+models, :meth:`HttpHubClient.signed_url` turns a file into a short-lived signed link,
+so the sandbox can fetch it without the token. The token, if any, is sent only to the
+Hub and never logged.
 """
 
 from __future__ import annotations
@@ -70,6 +72,19 @@ class HubClient(Protocol):
     def account(self, name: str) -> Account | None: ...
 
     def oldest_model_created(self, author: str) -> datetime | None: ...
+
+    def signed_url(self, repo_id: str, commit: str, path: str) -> str | None: ...
+
+    def fetch_small(self, repo_id: str, commit: str, path: str, max_bytes: int) -> bytes: ...
+
+
+def resolve_url(repo_id: str, commit: str, path: str, endpoint: str = HF_ENDPOINT) -> str:
+    return f"{endpoint}/{repo_id}/resolve/{commit}/{quote(path)}"
+
+
+def is_hub_host(host: str) -> bool:
+    host = host.lower().rstrip(".")
+    return host == "huggingface.co" or host.endswith((".huggingface.co", ".hf.co"))
 
 
 class HttpHubClient:
@@ -140,6 +155,58 @@ class HttpHubClient:
             return None
         first = data[0]
         return _date(first.get("createdAt")) if isinstance(first, dict) else None
+
+    def signed_url(self, repo_id: str, commit: str, path: str) -> str | None:
+        """A token-free link for one file, or None if the Hub does not give one.
+
+        The Hub answers a resolve request for a large (LFS) file with a redirect to a
+        signed CDN link that works without the token for a short time. Small files
+        are served from the Hub itself and get no such link.
+        """
+        if not _COMMIT.fullmatch(commit):
+            raise HubError("bad_response", "signed links need a pinned commit")
+        url = resolve_url(repo_id, commit, path, str(self._client.base_url).rstrip("/"))
+        try:
+            response = self._client.head(url, follow_redirects=False)
+        except httpx.HTTPError as exc:
+            raise HubError("unavailable", f"cannot reach the Hub: {type(exc).__name__}") from None
+        if response.status_code in {401, 403}:
+            raise HubError("unauthorized", f"no access to {path} with the HF_TOKEN given")
+        if response.status_code == 404:
+            raise HubError("not_found", f"{path} not found at {commit}")
+        if response.status_code not in {301, 302, 303, 307, 308}:
+            return None
+        location = httpx.URL(response.headers.get("location", ""))
+        if location.scheme != "https" or not location.host or location.host == self._host:
+            return None
+        if not is_hub_host(location.host):
+            raise HubError("bad_response", f"{path} redirects away from the Hub")
+        return str(location)
+
+    def fetch_small(self, repo_id: str, commit: str, path: str, max_bytes: int) -> bytes:
+        """Raw bytes of a small file, for gated models whose small files need the token.
+
+        The bytes are only written to quarantine and hashed, never parsed here.
+        """
+        if not _COMMIT.fullmatch(commit):
+            raise HubError("bad_response", "downloads need a pinned commit")
+        url = resolve_url(repo_id, commit, path, str(self._client.base_url).rstrip("/"))
+        try:
+            with self._client.stream("GET", url) as response:
+                if response.url.host != self._host:
+                    raise HubError("bad_response", f"{path} redirects away from the Hub")
+                if response.status_code in {401, 403}:
+                    raise HubError("unauthorized", f"no access to {path} with the HF_TOKEN given")
+                if response.status_code != 200:
+                    raise HubError("unavailable", f"the Hub returned {response.status_code}")
+                data = bytearray()
+                for chunk in response.iter_bytes():
+                    data.extend(chunk)
+                    if len(data) > max_bytes:
+                        raise HubError("bad_response", f"{path} is larger than {max_bytes} bytes")
+        except httpx.HTTPError as exc:
+            raise HubError("unavailable", f"cannot reach the Hub: {type(exc).__name__}") from None
+        return bytes(data)
 
     def _get_json(self, path: str, what: str, params: dict[str, str] | None = None) -> Any:  # noqa: ANN401
         try:

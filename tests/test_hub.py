@@ -241,3 +241,73 @@ def test_oldest_model_created() -> None:
 
 def test_oldest_model_none_when_empty() -> None:
     assert client(json_response([])).oldest_model_created("org") is None
+
+
+def link_client(response: httpx.Response, seen: list[httpx.Request]) -> HttpHubClient:
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return response
+
+    return HttpHubClient(token="hf_" + "t" * 30, transport=httpx.MockTransport(handler))
+
+
+def test_signed_url_returns_the_cdn_link_without_following_it() -> None:
+    seen: list[httpx.Request] = []
+    cdn = "https://us.aws.cdn.hf.co/xet-bridge-us/abc?X-Amz-Signature=s"
+    client = link_client(httpx.Response(302, headers={"location": cdn}), seen)
+    assert client.signed_url("org/model", COMMIT, "sub dir/model.safetensors") == cdn
+    [request] = seen
+    assert request.method == "HEAD"
+    assert request.url.path == f"/org/model/resolve/{COMMIT}/sub dir/model.safetensors"
+    assert request.headers["authorization"].startswith("Bearer ")
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(200),
+        httpx.Response(307, headers={"location": "/api/resolve-cache/models/org/model/x"}),
+        httpx.Response(302, headers={"location": "http://us.aws.cdn.hf.co/x"}),
+    ],
+)
+def test_signed_url_none_when_the_hub_serves_the_file(response: httpx.Response) -> None:
+    assert link_client(response, []).signed_url("org/model", COMMIT, "config.json") is None
+
+
+@pytest.mark.parametrize(
+    ("response", "kind"),
+    [
+        (httpx.Response(302, headers={"location": "https://evil.example/x"}), "bad_response"),
+        (httpx.Response(403), "unauthorized"),
+        (httpx.Response(404), "not_found"),
+    ],
+)
+def test_signed_url_errors(response: httpx.Response, kind: str) -> None:
+    with pytest.raises(HubError) as info:
+        link_client(response, []).signed_url("org/model", COMMIT, "model.safetensors")
+    assert info.value.kind == kind
+
+
+def test_signed_url_needs_a_commit() -> None:
+    with pytest.raises(HubError):
+        link_client(httpx.Response(200), []).signed_url("org/model", "main", "x")
+
+
+def test_fetch_small() -> None:
+    seen: list[httpx.Request] = []
+    client = link_client(httpx.Response(200, content=b'{"a": 1}'), seen)
+    assert client.fetch_small("org/model", COMMIT, "config.json", 100) == b'{"a": 1}'
+    assert seen[0].method == "GET"
+
+
+@pytest.mark.parametrize(
+    ("response", "message"),
+    [
+        (httpx.Response(200, content=b"x" * 101), "larger than 100 bytes"),
+        (httpx.Response(401), "no access"),
+        (httpx.Response(500), "returned 500"),
+    ],
+)
+def test_fetch_small_errors(response: httpx.Response, message: str) -> None:
+    with pytest.raises(HubError, match=message):
+        link_client(response, []).fetch_small("org/model", COMMIT, "config.json", 100)
