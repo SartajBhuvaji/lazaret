@@ -116,8 +116,9 @@ container with quarantine read-only. Then `base/` is deleted.
 - `lineage`: most tensors must match the base by name and shape, and the matrices must
   stay close to it (median cosine similarity 0.9 or more). A model that names a base it was
   not trained from is a warning.
-- `changes`: a tensor whose change is more than 5 times the median of the same tensor in
-  the other layers is a warning. Several backdoor methods edit one layer, and this is what
+- `changes`: a matrix whose change is more than 5 times the median of the same matrix in
+  the other layers is a warning (norms and biases are left out: fine-tunes move some of
+  them a lot). Several backdoor methods edit one layer, and this is what
   that looks like. Tensors not in the base, shape changes other than a resized vocabulary,
   and NaN or infinite values are warnings too.
 - When the diff cannot apply, the step records "not applicable" and why, as a warning that

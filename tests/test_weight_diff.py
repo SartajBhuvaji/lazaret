@@ -149,6 +149,15 @@ def test_one_layer_that_stands_out_is_a_warning() -> None:
     assert "model.layers.3.mlp.down_proj.weight (0.2000, 19x the median)" in found.detail
 
 
+def test_norm_vectors_are_not_outliers() -> None:
+    # A real instruct tune moves the first layer's norm 17x the median of the other layers.
+    norms = {
+        f"model.layers.{i}.input_layernorm.weight": [r, 0.99, 1]
+        for i, r in enumerate([0.32, 0.02, 0.02, 0.02, 0.02])
+    }
+    assert changes(result_for({**per_layer([0.01] * 6), **norms})).status is Status.PASSED
+
+
 def test_the_only_changed_layer_is_a_warning() -> None:
     found = changes(result_for(per_layer([0, 0, 0, 0.001, 0, 0])))
     assert found.status is Status.WARNING

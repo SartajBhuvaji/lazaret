@@ -19,8 +19,8 @@ Checks:
 - ``lineage``: the weights measurably come from the named base: most tensors match by
   name and shape, and the median cosine similarity of the matrices is high. A model that
   names a base it was not trained from is a warning.
-- ``changes``: where the weights changed. A tensor whose change stands far above the same
-  tensor in other layers (a single edited layer is how several backdoor methods work),
+- ``changes``: where the weights changed. A matrix whose change stands far above the same
+  matrix in other layers (a single edited layer is how several backdoor methods work),
   tensors added beyond the base, shape changes other than a resized vocabulary, and NaN
   or infinite values are warnings.
 - ``activity``: what the monitor saw in the diff container.
@@ -348,8 +348,10 @@ def changes(result: dict[str, Any]) -> _Outcome:
 
 def _outliers(tensors: dict[str, list[Any]]) -> list[str]:
     by_role: dict[str, list[tuple[float, str]]] = {}
-    for name, (rel, _cos, _ndim) in tensors.items():
-        if rel is not None and _LAYER.search(name):
+    for name, (rel, _cos, ndim) in tensors.items():
+        # Matrices only: norms and biases are small vectors, and a fine-tune moves some of
+        # them a lot (the first layer's norm, often). Layer edits change matrices.
+        if rel is not None and ndim >= 2 and _LAYER.search(name):
             by_role.setdefault(role(name), []).append((rel, name))
     found = []
     for members in by_role.values():
