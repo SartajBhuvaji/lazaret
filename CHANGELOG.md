@@ -5,6 +5,24 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Step 3, static scans. `lazaret request` now scans the downloaded files in the sandbox, with
+  no network and quarantine read-only: strict safetensors header and shard index checks,
+  ModelScan, ModelAudit and gguf-radar. Threats fail the run, suspicious results are warnings
+  that need sign-off, and a scanner error fails.
+- A `coverage` check: every weight file must be read by the checks its format needs. Left-out
+  files are scanned by ModelAudit; one that was not scanned is a warning.
+- Run state records which checks covered each file and the scanner versions used.
+
+### Changed
+
+- The worker image installs its packages from a hash-locked requirements file, compiles
+  bytecode at build time, and turns off scanner telemetry. Rebuild it with
+  `lazaret sandbox build`.
+- The monitor allows a loopback bind to port 0 (an IPv6 support probe) and, for scanners,
+  `uname -p`. Process creation is a finding only beyond the allowed programs.
+
 ## [0.5.0] - 2026-12-13
 
 ### Added

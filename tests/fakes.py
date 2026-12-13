@@ -1,6 +1,7 @@
 """Shared test doubles. No network."""
 
 import hashlib
+import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -9,7 +10,8 @@ from typing import Any
 from lazaret_ml.config import Config
 from lazaret_ml.hub import Account, HubError, ModelInfo, RepoFile
 from lazaret_ml.monitor import Event, MonitorReport
-from lazaret_ml.sandbox import SandboxSetupError, TaskOutput
+from lazaret_ml.sandbox import ProgramOutput, SandboxSetupError, TaskOutput
+from lazaret_ml.scanners import ModelScan
 
 NOW = datetime(2026, 12, 12, tzinfo=UTC)
 COMMIT = "607a30d783dfa663caf39e06633721c8d4cfcd7e"
@@ -157,6 +159,27 @@ def download_events() -> list[Event]:
     ]
 
 
+def clean_output(command: list[str], quarantine: Path) -> ProgramOutput:
+    """What each scanner prints when it finds nothing, for the files in quarantine."""
+    root = quarantine / "files"
+    paths = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
+    if command[0] == "modelscan":
+        scanned = [p for p in paths if p.endswith(ModelScan.suffixes)]
+        summary = {"modelscan_version": "0.8.8", "scanned": {"scanned_files": scanned}}
+        body = {"summary": summary, "issues": [], "errors": []}
+        return ProgramOutput(0 if scanned else 3, "No settings file.\n" + json.dumps(body), "")
+    if command[0] == "modelaudit":
+        assets = [{"path": f"/quarantine/files/{p}", "type": "x"} for p in paths]
+        return ProgramOutput(
+            0, json.dumps({"assets": assets, "issues": [], "has_errors": False}), ""
+        )
+    if command[0] == "gguf-radar":
+        targets = [a for a in command if a.startswith("/quarantine/")]
+        results = [{"files": [{"target": a, "verdict": "CLEAN"}]} for a in targets]
+        return ProgramOutput(0, json.dumps({"version": "0.2.0", "results": results}), "")
+    return ProgramOutput(127, "", f"{command[0]}: not found")
+
+
 @dataclass
 class FakeSandbox:
     """Writes ``contents`` into quarantine as if the worker had downloaded them."""
@@ -179,8 +202,58 @@ class FakeSandbox:
             raise SandboxSetupError(self.setup_error)
         return "fake sandbox"
 
-    def run_task(self, job: dict[str, Any], quarantine: Path, egress: bool) -> TaskOutput:
+    # Scanner runs: the command's first word -> what it "printed", and the commands seen.
+    programs: dict[str, ProgramOutput] = field(default_factory=dict)
+    commands: list[list[str]] = field(default_factory=list)
+    envs: list[dict[str, str]] = field(default_factory=list)
+    read_only_jobs: list[str] = field(default_factory=list)
+    headers_result: dict[str, Any] | None = None
+
+    def run_program(
+        self,
+        command: list[str],
+        quarantine: Path,
+        env: dict[str, str] | None = None,
+        tmpfs_mb: int = 1024,
+    ) -> ProgramOutput:
+        if self.setup_error:
+            raise SandboxSetupError(self.setup_error)
+        self.commands.append(command)
+        cid = f"{len(self.commands):064d}"
+        self.envs.append(env or {})
+        output = self.programs.get(command[0]) or clean_output(command, quarantine)
+        events = [Event("start", cid, command[0], {"args": command})]
+        if output.monitor is not None:
+            events += [Event(e.kind, cid, e.process, e.detail) for e in output.monitor.events]
+        dropped = output.monitor.dropped if output.monitor else 0
+        return ProgramOutput(
+            output.exit_code,
+            output.stdout,
+            output.stderr,
+            output.error,
+            MonitorReport(events=events, dropped=dropped, connections=1),
+            cid,
+        )
+
+    def run_task(
+        self, job: dict[str, Any], quarantine: Path, egress: bool, read_only: bool = False
+    ) -> TaskOutput:
         self.jobs.append(job)
+        if read_only:
+            self.read_only_jobs.append(job["task"])
+        if job["task"] == "headers":
+            result = self.headers_result or {
+                "task": "headers",
+                "ok": True,
+                "files": [
+                    {"path": p, "ok": True, "tensors": 1, "errors": []}
+                    for p in job["files"]
+                    if p.endswith(".safetensors")
+                ],
+                "index_errors": [],
+            }
+            events = [Event("start", "h" * 64, "python")]
+            return TaskOutput(result, monitor=MonitorReport(events=events), container_id="h" * 64)
         if job["task"] == "selftest":
             return TaskOutput(
                 self.selftest, monitor=self.selftest_report, container_id=SELFTEST_CID

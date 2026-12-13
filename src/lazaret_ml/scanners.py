@@ -1,0 +1,293 @@
+"""Scanner adapters: run each scanner in the sandbox and read its report.
+
+Each adapter builds the command that runs its scanner as a container's own process
+(quarantine read-only, no network), parses the scanner's JSON into common findings, and
+says exactly which files it scanned. Anything unexpected (an unknown exit code, output
+that is not the expected JSON, a scanner-reported error) is an error, and an error is a
+fail, never a pass.
+
+Finding levels:
+
+- ``fail``: a threat (ModelScan CRITICAL/HIGH, ModelAudit critical, gguf-radar MALICIOUS).
+- ``warn``: suspicious but not necessarily wrong (ModelScan MEDIUM, ModelAudit warning,
+  gguf-radar SUSPICIOUS or INCOMPLETE). Needs sign-off.
+- ``info``: noted only.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from functools import cache
+from importlib.resources import files as package_files
+from typing import Any, ClassVar, Literal, Protocol
+
+from lazaret_ml.monitor import Programs
+from lazaret_ml.sandbox import ProgramOutput
+
+FILES = "/quarantine/files"
+Level = Literal["fail", "warn", "info"]
+MAX_FINDINGS = 200
+
+# File kinds each scanner must cover when they are present.
+PICKLE = "pytorch-pickle"
+# Python's platform module runs `uname -p` the first time it is asked for the CPU type.
+# Both ModelScan and ModelAudit do this. The exact command line is allowed, nothing else.
+PLATFORM_UNAME: Programs = frozenset({("uname", "-p")})
+
+
+@dataclass(frozen=True)
+class Finding:
+    scanner: str
+    level: Level
+    path: str
+    message: str
+
+
+@dataclass
+class ScanReport:
+    scanner: str
+    version: str
+    findings: list[Finding] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    scanned: set[str] = field(default_factory=set)
+
+
+class Scanner(Protocol):
+    name: str
+    allowed_programs: Programs
+    env: ClassVar[dict[str, str]]
+
+    def wanted(self, path: str, kind: str) -> bool:
+        """Whether this scanner should look at the file."""
+        ...
+
+    def command(self, paths: list[str], timeout_seconds: int) -> list[str]: ...
+
+    def parse(self, output: ProgramOutput, paths: list[str]) -> ScanReport: ...
+
+
+@cache
+def pinned_versions() -> dict[str, str]:
+    """Package versions installed in the worker image, from its hash lock."""
+    text = (package_files("lazaret_ml") / "worker-requirements.txt").read_text(encoding="utf-8")
+    return dict(re.findall(r"^([a-z0-9-]+)==(\S+)", text, re.MULTILINE))
+
+
+def _relative(location: object) -> str:
+    """'/quarantine/files/a/b.pkl (pos 45)' -> 'a/b.pkl'."""
+    text = str(location or "")
+    text = re.sub(r" \(.*\)$", "", text)
+    return text.removeprefix(FILES + "/").removeprefix(FILES)
+
+
+def _text(value: object) -> str:
+    return " ".join(str(value).split())[:300]
+
+
+def _json_object(stdout: str) -> dict[str, Any]:
+    """The JSON object a scanner printed, skipping any text before or after it.
+
+    Strict: a control character inside a string (a console wrapping a long line) is an
+    error, never a silently changed path.
+    """
+    start = stdout.find("{")
+    if start < 0:
+        raise ValueError("no JSON in the output")
+    data, _ = json.JSONDecoder().raw_decode(stdout, start)
+    if not isinstance(data, dict):
+        raise ValueError("output is not a JSON object")
+    return data
+
+
+def _broken(report: ScanReport, output: ProgramOutput, codes: set[int]) -> bool:
+    """Record an error if the program did not finish normally."""
+    if output.error:
+        report.errors.append(output.error)
+        return True
+    if output.exit_code not in codes:
+        tail = output.stderr.strip().splitlines()[-1:] or [""]
+        report.errors.append(f"exit code {output.exit_code}: {tail[0][:200]}")
+        return True
+    return False
+
+
+class ModelScan:
+    """protectai/modelscan: pickle, PyTorch, Keras .h5/.keras, TensorFlow SavedModel."""
+
+    name = "modelscan"
+    allowed_programs: Programs = PLATFORM_UNAME
+    suffixes = (".bin", ".pt", ".pth", ".pkl", ".pickle", ".ckpt", ".h5", ".keras", ".pb")
+    # 0 clean, 1 issues found, 3 no supported files. 2 (errors) and 4 (usage) are errors.
+    exit_codes = frozenset({0, 1, 3})
+    levels: ClassVar[dict[str, Level]] = {
+        "CRITICAL": "fail",
+        "HIGH": "fail",
+        "MEDIUM": "warn",
+        "LOW": "info",
+    }
+
+    def wanted(self, path: str, kind: str) -> bool:
+        return kind == PICKLE or path.endswith(self.suffixes)
+
+    # Its console wraps output at the terminal width; this keeps the JSON on one line.
+    env: ClassVar[dict[str, str]] = {"COLUMNS": "1000000"}
+
+    def command(self, paths: list[str], timeout_seconds: int) -> list[str]:
+        return ["modelscan", "scan", "-p", FILES, "-r", "json", "-l", "ERROR"]
+
+    def parse(self, output: ProgramOutput, paths: list[str]) -> ScanReport:
+        report = ScanReport(self.name, pinned_versions().get("modelscan", "?"))
+        if _broken(report, output, set(self.exit_codes)):
+            return report
+        try:
+            data = _json_object(output.stdout)
+            summary = data["summary"]
+            report.version = str(summary.get("modelscan_version", report.version))
+            scanned = summary.get("scanned", {}).get("scanned_files", [])
+            # Archive members show as "model.bin:archive/data.pkl".
+            report.scanned = {_relative(p).split(":", 1)[0] for p in scanned if isinstance(p, str)}
+            for error in data.get("errors", []):
+                report.errors.append(str(error)[:300])
+            for issue in data.get("issues", [])[:MAX_FINDINGS]:
+                level = self.levels.get(str(issue.get("severity")).upper(), "fail")
+                report.findings.append(
+                    Finding(
+                        self.name,
+                        level,
+                        _relative(issue.get("source")),
+                        _text(issue.get("description")),
+                    )
+                )
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            report.errors.append(f"cannot read the report: {exc}")
+        return report
+
+
+class ModelAudit:
+    """promptfoo/modelaudit: most formats, including ONNX, TF Lite, Flax, GGUF, safetensors."""
+
+    name = "modelaudit"
+    allowed_programs: Programs = PLATFORM_UNAME
+    env: ClassVar[dict[str, str]] = {}
+    # 0 clean, 1 issues found. 2 means errors during the scan.
+    exit_codes = frozenset({0, 1})
+    levels: ClassVar[dict[str, Level]] = {
+        "critical": "fail",
+        "warning": "warn",
+        "info": "info",
+        "debug": "info",
+    }
+
+    def wanted(self, path: str, kind: str) -> bool:
+        return True
+
+    def command(self, paths: list[str], timeout_seconds: int) -> list[str]:
+        return [
+            "modelaudit",
+            "scan",
+            FILES,
+            "--format",
+            "json",
+            "--no-cache",
+            "--no-whitelist",
+            "--max-size",
+            "0",
+            "--timeout",
+            str(timeout_seconds),
+        ]
+
+    def parse(self, output: ProgramOutput, paths: list[str]) -> ScanReport:
+        report = ScanReport(self.name, pinned_versions().get("modelaudit", "?"))
+        if output.error:
+            report.errors.append(output.error)
+            return report
+        try:
+            data = _json_object(output.stdout)
+            for asset in data.get("assets", []):
+                if isinstance(asset, dict) and asset.get("type") not in {None, "unknown"}:
+                    report.scanned.add(_relative(asset.get("path")))
+            for issue in data.get("issues", [])[:MAX_FINDINGS]:
+                level = self.levels.get(str(issue.get("severity")).lower(), "fail")
+                report.findings.append(
+                    Finding(
+                        self.name,
+                        level,
+                        _relative(issue.get("location")),
+                        _text(issue.get("message")),
+                    )
+                )
+            if data.get("has_errors") or output.exit_code not in self.exit_codes:
+                report.errors.append(f"scan reported errors (exit code {output.exit_code})")
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            report.errors.append(f"cannot read the report: {exc}")
+        return report
+
+
+class GgufRadar:
+    """Root0ne/gguf-radar: GGUF overlays, padding, dead blocks and poisoned chat templates."""
+
+    name = "gguf-radar"
+    allowed_programs: Programs = frozenset()
+    env: ClassVar[dict[str, str]] = {}
+    # 0 clean, 2 suspicious or malicious, 3 incomplete. 1 means an error.
+    exit_codes = frozenset({0, 2, 3})
+    levels: ClassVar[dict[str, Level]] = {
+        "MALICIOUS": "fail",
+        "SUSPICIOUS": "warn",
+        "INCOMPLETE": "warn",
+    }
+
+    def wanted(self, path: str, kind: str) -> bool:
+        return kind == "gguf" or path.endswith(".gguf")
+
+    def command(self, paths: list[str], timeout_seconds: int) -> list[str]:
+        return [
+            "gguf-radar",
+            "scan",
+            *[f"{FILES}/{p}" for p in paths],
+            "--no-token",
+            "--json",
+            "-",
+            "--no-color",
+        ]
+
+    def parse(self, output: ProgramOutput, paths: list[str]) -> ScanReport:
+        report = ScanReport(self.name, pinned_versions().get("gguf-radar", "?"))
+        if _broken(report, output, set(self.exit_codes)):
+            return report
+        try:
+            data = _json_object(output.stdout)
+            report.version = str(data.get("version", report.version))
+            for result in data["results"]:
+                for item in result.get("files", []):
+                    path = _relative(item.get("target"))
+                    verdict = str(item.get("verdict"))
+                    if verdict == "ERROR" or item.get("error"):
+                        report.errors.append(f"{path}: {str(item.get('error'))[:200]}")
+                        continue
+                    report.scanned.add(path)
+                    if verdict == "CLEAN":
+                        continue
+                    level = self.levels.get(verdict, "fail")
+                    reasons = [str(a) for a in item.get("anomalies", [])]
+                    reasons += [str(f) for f in item.get("template_findings", [])]
+                    reasons += [
+                        str(n.get("reason"))
+                        for n in item.get("not_checked", [])
+                        if isinstance(n, dict)
+                    ]
+                    message = f"{verdict}: " + ("; ".join(reasons)[:300] or "no details")
+                    report.findings.append(Finding(self.name, level, path, message))
+                if result.get("error"):
+                    report.errors.append(str(result["error"])[:200])
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            report.errors.append(f"cannot read the report: {exc}")
+        missing = sorted(set(paths) - report.scanned)
+        if missing and not report.errors:
+            report.errors.append(f"no verdict for {', '.join(missing[:3])}")
+        return report
+
+
+SCANNERS: tuple[Scanner, ...] = (ModelScan(), ModelAudit(), GgufRadar())

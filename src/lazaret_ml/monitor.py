@@ -380,21 +380,40 @@ def blind_reason(report: MonitorReport, events: list[Event]) -> str | None:
     return None
 
 
-def findings(events: list[Event], allowed_connects: frozenset[str] = frozenset()) -> list[str]:
-    """Activity a worker container has no business doing."""
+# A loopback bind to port 0 is a library probing for IPv6 support (urllib3 does this on
+# import). It reaches nothing, and the containers that run it have no network.
+LOOPBACK_PROBES = frozenset({"[::1]:0", "127.0.0.1:0"})
+
+Programs = frozenset[tuple[str, ...]]
+
+
+def findings(
+    events: list[Event],
+    allowed_connects: frozenset[str] = frozenset(),
+    allowed_programs: Programs = frozenset(),
+) -> list[str]:
+    """Activity a sandbox container has no business doing.
+
+    ``allowed_programs`` lists exact command lines a scanner is known to run (Python's
+    ``platform`` module runs ``uname -p``). A container may create no more processes
+    than it starts allowed programs, so a fork that does anything else still shows.
+    """
     found: list[str] = []
+    processes = allowed_runs = 0
     for event in events:
         detail = event.detail
         if event.kind in {"exec", "execve"}:
-            argv = " ".join(detail.get("argv", [])[:4])[:200]
-            found.append(f"started a program: {detail.get('path')} ({argv})")
+            argv = tuple(detail.get("argv", []))
+            if argv in allowed_programs:
+                allowed_runs += event.kind == "exec"
+                continue
+            shown = " ".join(argv[:4])[:200]
+            found.append(f"started a program: {detail.get('path')} ({shown})")
         elif event.kind == "process":
-            found.append(f"{event.process} created a new process")
+            processes += 1
         elif event.kind == "socket" and detail.get("family") not in {"inet", "inet6", "unix"}:
             found.append(f"{event.process} opened a {detail.get('family')} socket")
-        elif event.kind == "socket" and not allowed_connects and detail.get("family") != "unix":
-            found.append(f"{event.process} opened a network socket")
-        elif event.kind == "bind":
+        elif event.kind == "bind" and detail.get("address") not in LOOPBACK_PROBES:
             found.append(f"{event.process} bound a socket to {detail.get('address')}")
         elif event.kind == "connect" and detail.get("address") not in allowed_connects:
             found.append(f"{event.process} connected to {detail.get('address')}")
@@ -407,6 +426,8 @@ def findings(events: list[Event], allowed_connects: frozenset[str] = frozenset()
                 path.startswith("/proc/") and path.endswith("/environ")
             ):
                 found.append(f"{event.process} read {path}")
+    if processes > allowed_runs:
+        found.append(f"created {processes} new process(es)")
     return list(dict.fromkeys(found))
 
 

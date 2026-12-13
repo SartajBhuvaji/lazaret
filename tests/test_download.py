@@ -316,7 +316,7 @@ def with_download_events(*extra: Event) -> FakeSandbox:
             Event("exec", DOWNLOAD_CID, "python", {"path": "/bin/sh", "argv": ["sh", "-c", "id"]}),
             "started a program: /bin/sh (sh -c id)",
         ),
-        (Event("process", DOWNLOAD_CID, "python", {"flags": 17}), "python created a new process"),
+        (Event("process", DOWNLOAD_CID, "python", {"flags": 17}), "created 1 new process(es)"),
         (
             Event("connect", DOWNLOAD_CID, "python", {"address": "169.254.169.254:80"}),
             "python connected to 169.254.169.254:80",

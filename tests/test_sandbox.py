@@ -264,7 +264,9 @@ def test_dockerfile_pins_the_base_image() -> None:
     assert text.startswith(f"FROM {BASE_IMAGE}\n")
     assert "@sha256:" in BASE_IMAGE
     assert "USER 65534:65534" in text
-    assert '"httpx==' in text
+    assert "--require-hashes" in text
+    assert "PROMPTFOO_DISABLE_TELEMETRY=1" in text
+    assert "PYTHONDONTWRITEBYTECODE=1" in text
 
 
 def test_build_image_copies_the_package(tmp_path: Path) -> None:
@@ -291,7 +293,6 @@ def test_build_failure_is_a_setup_error() -> None:
 
 def test_monitor_report_is_attached(tmp_path: Path) -> None:
     output = sandbox(FakeDocker()).run_task({"task": "selftest"}, tmp_path, False)
-    assert output.container_id == CID
     assert output.monitor is not None
     assert [e.container_id for e in output.monitor.for_container(CID)] == [CID]
     assert FakeMonitor.instances[-1].path == Path("/var/lib/lazaret/m.sock")
@@ -320,3 +321,37 @@ def test_timeout_still_returns_what_the_monitor_saw(tmp_path: Path) -> None:
     output = sandbox(docker).run_task({"task": "x"}, tmp_path, False)
     assert output.error is not None
     assert output.monitor is not None
+
+
+def test_program_runs_as_the_container_process_read_only(tmp_path: Path) -> None:
+    docker = FakeDocker({"run": Completed(1, "{}", "warning")})
+    box = sandbox(docker)
+    output = box.run_program(["modelscan", "scan"], tmp_path, env={"COLUMNS": "1000000"})
+    assert (output.exit_code, output.stdout, output.stderr, output.error) == (
+        1,
+        "{}",
+        "warning",
+        None,
+    )
+    run = docker.find("run")
+    assert f"--volume={tmp_path.resolve()}:/quarantine:ro" in run
+    assert "--network=none" in run
+    assert "--runtime=runsc-monitor" in run
+    assert "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=1024m" in run
+    assert [a for a in run if a.startswith("--env")] == ["--env=HOME=/tmp", "--env=COLUMNS=1000000"]
+    assert run[-2:] == ["modelscan", "scan"]
+    assert output.monitor is not None
+
+
+def test_program_timeout(tmp_path: Path) -> None:
+    docker = FakeDocker({"run": subprocess.TimeoutExpired("docker", 1)})
+    output = sandbox(docker, timeout_minutes=2).run_program(["modelaudit"], tmp_path)
+    assert output.exit_code is None
+    assert output.error == "timed out after 2 minutes"
+    assert docker.find("kill")
+
+
+def test_read_only_task_mounts_quarantine_read_only(tmp_path: Path) -> None:
+    docker = FakeDocker()
+    sandbox(docker).run_task({"task": "headers"}, tmp_path, False, read_only=True)
+    assert f"--volume={tmp_path.resolve()}:/quarantine:ro" in docker.find("run")

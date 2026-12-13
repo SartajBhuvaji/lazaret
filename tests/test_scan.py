@@ -1,0 +1,384 @@
+"""Step 3, static scans, with a fake sandbox. Scanner output comes from real runs of the
+pinned scanners on small synthetic samples (tests/data/scanners)."""
+
+from pathlib import Path
+
+import pytest
+
+from fakes import CONFIG, FakeSandbox
+from lazaret_ml.monitor import Event, MonitorReport
+from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
+from lazaret_ml.sandbox import ProgramOutput
+from lazaret_ml.scan import CHECKS, run_scan
+from lazaret_ml.source import parse_model_ref
+
+DATA = Path(__file__).parent / "data" / "scanners"
+FILES = {
+    "model.safetensors": "safetensors",
+    "config.json": "data",
+    "onnx/model.onnx": "onnx",
+}
+
+
+def make_run(
+    files: dict[str, str] | None = None, left_out: tuple[str, ...] = ("onnx/model.onnx",)
+) -> RunState:
+    run = new_run(parse_model_ref("org/model"), Mode.NORMAL, skip=None)
+    run.step("download").status = Status.PASSED
+    for path, kind in (files or FILES).items():
+        run.files.append(
+            PinnedFile(
+                path=path,
+                size=4,
+                blob_id="0" * 40,
+                kind=kind,
+                left_out=path in left_out,
+                downloaded=True,
+            )
+        )
+    run.excluded_files = [p for p in (files or FILES) if p in left_out]
+    return run
+
+
+def quarantine_with(tmp_path: Path, run: RunState) -> Path:
+    quarantine = tmp_path / "quarantine"
+    for file in run.files:
+        if file.downloaded:
+            path = quarantine / "files" / file.path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"data")
+    return quarantine
+
+
+def scan(
+    tmp_path: Path, run: RunState | None = None, sandbox: FakeSandbox | None = None
+) -> RunState:
+    run = run or make_run()
+    sandbox = sandbox if sandbox is not None else FakeSandbox()
+    run_scan(run, CONFIG, sandbox, quarantine_with(tmp_path, run))
+    return run
+
+
+def statuses(run: RunState) -> dict[str, Status]:
+    return {c.name: c.status for c in run.step("scan").checks}
+
+
+def details(run: RunState) -> dict[str, str]:
+    return {c.name: c.detail for c in run.step("scan").checks}
+
+
+def fixture(name: str, code: int) -> ProgramOutput:
+    return ProgramOutput(code, (DATA / f"{name}.json").read_text(encoding="utf-8"), "")
+
+
+def test_clean_run_passes(tmp_path: Path) -> None:
+    sandbox = FakeSandbox()
+    run = scan(tmp_path, sandbox=sandbox)
+    assert statuses(run) == dict.fromkeys(CHECKS, Status.PASSED), details(run)
+    assert run.step("scan").status is Status.PASSED
+    files = {f.path: f.scanned_by for f in run.files}
+    assert files["model.safetensors"] == ["headers", "modelaudit"]
+    assert files["onnx/model.onnx"] == ["modelaudit"]
+    assert run.scanners == {"modelaudit": "0.3.0"}
+    # No pickle or GGUF files: those scanners did not run.
+    assert [c[0] for c in sandbox.commands] == ["modelaudit"]
+    assert details(run)["modelscan"] == "no files for this scanner"
+    assert sandbox.read_only_jobs == ["selftest", "headers"]
+    assert sandbox.jobs[0] == {"task": "selftest", "read_only": True}
+
+
+def test_all_scanners_run_on_their_files(tmp_path: Path) -> None:
+    sandbox = FakeSandbox()
+    run = make_run({"pytorch_model.bin": "pytorch-pickle", "model.gguf": "gguf"}, left_out=())
+    scan(tmp_path, run, sandbox)
+    assert statuses(run) == dict.fromkeys(CHECKS, Status.PASSED), details(run)
+    assert sorted(c[0] for c in sandbox.commands) == ["gguf-radar", "modelaudit", "modelscan"]
+    radar = next(c for c in sandbox.commands if c[0] == "gguf-radar")
+    assert "/quarantine/files/model.gguf" in radar
+    assert "/quarantine/files/pytorch_model.bin" not in radar
+    assert {"COLUMNS": "1000000"} in sandbox.envs
+    by = {f.path: f.scanned_by for f in run.files}
+    assert by == {
+        "pytorch_model.bin": ["modelaudit", "modelscan"],
+        "model.gguf": ["gguf-radar", "modelaudit"],
+    }
+    assert run.scanners == {"modelscan": "0.8.8", "modelaudit": "0.3.0", "gguf-radar": "0.2.0"}
+
+
+def test_malicious_pickle_fails(tmp_path: Path) -> None:
+    run = make_run({"evil.pkl": "pytorch-pickle", "clean.pkl": "pytorch-pickle"}, left_out=())
+    sandbox = FakeSandbox(programs={"modelscan": fixture("modelscan", 1)})
+    scan(tmp_path, run, sandbox)
+    assert statuses(run)["modelscan"] is Status.FAILED
+    assert (
+        "evil.pkl: Use of unsafe operator 'system' from module 'posix'" in details(run)["modelscan"]
+    )
+    assert run.step("scan").status is Status.FAILED
+
+
+def test_modelaudit_levels(tmp_path: Path) -> None:
+    sandbox = FakeSandbox(programs={"modelaudit": fixture("modelaudit", 1)})
+    run = scan(tmp_path, sandbox=sandbox)
+    assert statuses(run)["modelaudit"] is Status.FAILED
+    detail = details(run)["modelaudit"]
+    assert "bad_offsets.safetensors: Tensor w offsets out of bounds" in detail
+    assert "evil.pkl: Found REDUCE opcode" in detail
+
+
+def test_suspicious_is_a_warning(tmp_path: Path) -> None:
+    run = make_run({"model.gguf": "gguf"}, left_out=())
+    radar = (
+        '{"version": "0.2.0", "results": [{"files": [{"target": "/quarantine/files/model.gguf",'
+        ' "verdict": "SUSPICIOUS", "anomalies": ["Trailing EOF overlay detected"]}]}]}'
+    )
+    sandbox = FakeSandbox(programs={"gguf-radar": ProgramOutput(2, radar, "")})
+    scan(tmp_path, run, sandbox)
+    assert statuses(run)["gguf-radar"] is Status.WARNING
+    assert "model.gguf: SUSPICIOUS: Trailing EOF overlay detected" in details(run)["gguf-radar"]
+    assert run.step("scan").status is Status.WARNING
+    assert run.promotion_blockers()
+
+
+@pytest.mark.parametrize(
+    ("output", "message"),
+    [
+        (ProgramOutput(2, "", "Traceback: boom"), "scanner error"),
+        (ProgramOutput(0, "not json at all", ""), "cannot read the report"),
+        (ProgramOutput(None, "", "", error="timed out after 120 minutes"), "timed out"),
+        (ProgramOutput(0, '{"assets": [], "has_errors": true}', ""), "scan reported errors"),
+        (ProgramOutput(0, '{"assets": "x"', ""), "cannot read the report"),
+        (
+            ProgramOutput(1, '{"issues": [{"severity": "critical",\n"message": "x"}]', ""),
+            "cannot read",
+        ),
+    ],
+)
+def test_scanner_trouble_fails(tmp_path: Path, output: ProgramOutput, message: str) -> None:
+    run = scan(tmp_path, sandbox=FakeSandbox(programs={"modelaudit": output}))
+    assert statuses(run)["modelaudit"] is Status.FAILED
+    assert message in details(run)["modelaudit"]
+    # The weights were not read by ModelAudit, so coverage fails too.
+    assert statuses(run)["coverage"] is Status.FAILED
+
+
+def test_unknown_severity_is_a_fail(tmp_path: Path) -> None:
+    audit = '{"assets": [], "issues": [{"severity": "spooky", "message": "?", "location": "x"}]}'
+    run = scan(tmp_path, sandbox=FakeSandbox(programs={"modelaudit": ProgramOutput(1, audit, "")}))
+    assert statuses(run)["modelaudit"] is Status.FAILED
+
+
+def test_info_findings_pass(tmp_path: Path) -> None:
+    audit = (
+        '{"assets": [{"path": "/quarantine/files/model.safetensors", "type": "safetensors"},'
+        ' {"path": "/quarantine/files/onnx/model.onnx", "type": "onnx"}],'
+        ' "issues": [{"severity": "info", "message": "note", "location": "x"}]}'
+    )
+    run = scan(tmp_path, sandbox=FakeSandbox(programs={"modelaudit": ProgramOutput(1, audit, "")}))
+    assert statuses(run)["modelaudit"] is Status.PASSED
+    assert "1 note(s)" in details(run)["modelaudit"]
+
+
+def test_coverage_gap_on_a_kept_weight_fails(tmp_path: Path) -> None:
+    audit = '{"assets": [{"path": "/quarantine/files/onnx/model.onnx", "type": "onnx"}]}'
+    run = scan(tmp_path, sandbox=FakeSandbox(programs={"modelaudit": ProgramOutput(0, audit, "")}))
+    assert statuses(run)["modelaudit"] is Status.PASSED
+    assert statuses(run)["coverage"] is Status.FAILED
+    assert "model.safetensors (not read by modelaudit)" in details(run)["coverage"]
+
+
+def test_unknown_type_does_not_count_as_scanned(tmp_path: Path) -> None:
+    audit = (
+        '{"assets": [{"path": "/quarantine/files/model.safetensors", "type": "safetensors"},'
+        ' {"path": "/quarantine/files/onnx/model.onnx", "type": "unknown"}]}'
+    )
+    run = scan(tmp_path, sandbox=FakeSandbox(programs={"modelaudit": ProgramOutput(0, audit, "")}))
+    assert statuses(run)["coverage"] is Status.WARNING
+    assert "left-out file(s) not scanned: onnx/model.onnx" in details(run)["coverage"]
+
+
+def test_left_out_too_large_is_a_warning(tmp_path: Path) -> None:
+    run = make_run()
+    onnx = next(f for f in run.files if f.path == "onnx/model.onnx")
+    onnx.downloaded = False
+    scan(tmp_path, run)
+    assert statuses(run)["coverage"] is Status.WARNING
+    assert "onnx/model.onnx" in details(run)["coverage"]
+    assert onnx.scanned_by == []
+
+
+def test_finding_in_a_left_out_file_fails(tmp_path: Path) -> None:
+    audit = (
+        '{"assets": [{"path": "/quarantine/files/model.safetensors", "type": "safetensors"},'
+        ' {"path": "/quarantine/files/onnx/model.onnx", "type": "onnx"}],'
+        ' "issues": [{"severity": "critical", "message": "custom op loads a library",'
+        ' "location": "/quarantine/files/onnx/model.onnx"}]}'
+    )
+    run = scan(tmp_path, sandbox=FakeSandbox(programs={"modelaudit": ProgramOutput(1, audit, "")}))
+    assert statuses(run)["modelaudit"] is Status.FAILED
+    assert "onnx/model.onnx: custom op loads a library" in details(run)["modelaudit"]
+    assert run.step("scan").status is Status.FAILED
+
+
+def test_bad_headers_fail(tmp_path: Path) -> None:
+    headers = {
+        "task": "headers",
+        "ok": False,
+        "files": [
+            {
+                "path": "model.safetensors",
+                "ok": False,
+                "tensors": 1,
+                "errors": ["10 bytes after the last tensor"],
+            }
+        ],
+        "index_errors": [],
+    }
+    run = scan(tmp_path, sandbox=FakeSandbox(headers_result=headers))
+    assert statuses(run)["headers"] is Status.FAILED
+    assert details(run)["headers"] == "model.safetensors: 10 bytes after the last tensor"
+    # The file was still read by the header check: the failure is in its own check.
+    assert statuses(run)["coverage"] is Status.PASSED
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"task": "headers", "ok": True, "files": [{"path": "elsewhere.safetensors", "ok": True}]},
+        {"task": "headers", "ok": True, "files": "nope"},
+        {"task": "headers", "ok": True, "files": ["x"]},
+    ],
+)
+def test_malformed_headers_result_fails(tmp_path: Path, headers: dict[str, object]) -> None:
+    run = scan(tmp_path, sandbox=FakeSandbox(headers_result=headers))
+    assert statuses(run)["headers"] is Status.FAILED
+
+
+def test_index_errors_fail(tmp_path: Path) -> None:
+    headers = {
+        "task": "headers",
+        "ok": False,
+        "files": [{"path": "model.safetensors", "ok": True, "tensors": 1, "errors": []}],
+        "index_errors": ["model.safetensors.index.json: a is not in model.safetensors"],
+    }
+    run = scan(tmp_path, sandbox=FakeSandbox(headers_result=headers))
+    assert statuses(run)["headers"] is Status.FAILED
+    assert "a is not in model.safetensors" in details(run)["headers"]
+
+
+def test_download_not_passed_means_nothing_runs(tmp_path: Path) -> None:
+    run = make_run()
+    run.step("download").status = Status.FAILED
+    sandbox = FakeSandbox()
+    scan(tmp_path, run, sandbox)
+    assert statuses(run) == dict.fromkeys(CHECKS, Status.FAILED)
+    assert details(run)["sandbox"] == "not run: download step is failed"
+    assert sandbox.jobs == []
+    assert sandbox.commands == []
+
+
+def test_skipped_scan_step_does_nothing(tmp_path: Path) -> None:
+    run = new_run(parse_model_ref("org/model"), Mode.TESTING, skip=["scan"])
+    sandbox = FakeSandbox()
+    run_scan(run, CONFIG, sandbox, tmp_path)
+    assert run.step("scan").status is Status.SKIPPED
+    assert sandbox.jobs == []
+
+
+def test_sandbox_setup_error_fails_every_check(tmp_path: Path) -> None:
+    run = scan(tmp_path, sandbox=FakeSandbox(setup_error="docker is not running"))
+    assert statuses(run) == dict.fromkeys(CHECKS, Status.FAILED)
+    assert details(run)["sandbox"] == "setup: docker is not running"
+
+
+def test_selftest_failure_stops_the_scanners(tmp_path: Path) -> None:
+    failed = {
+        "task": "selftest",
+        "ok": False,
+        "checks": [{"name": "quarantine-read-only", "ok": False, "detail": "could write"}],
+    }
+    sandbox = FakeSandbox(selftest=failed)
+    run = scan(tmp_path, sandbox=sandbox)
+    assert statuses(run)["sandbox"] is Status.FAILED
+    assert "quarantine-read-only: could write" in details(run)["sandbox"]
+    assert sandbox.commands == []
+
+
+def test_blind_monitor_fails(tmp_path: Path) -> None:
+    sandbox = FakeSandbox(selftest_report=MonitorReport())
+    run = scan(tmp_path, sandbox=sandbox)
+    assert statuses(run)["sandbox"] is Status.FAILED
+    assert "monitor is blind" in details(run)["sandbox"]
+
+
+def test_dropped_events_in_a_scanner_are_blind(tmp_path: Path) -> None:
+    clean = (
+        '{"assets": [{"path": "/quarantine/files/model.safetensors", "type": "safetensors"},'
+        ' {"path": "/quarantine/files/onnx/model.onnx", "type": "onnx"}]}'
+    )
+    output = ProgramOutput(0, clean, "", monitor=MonitorReport(dropped=3))
+    run = scan(tmp_path, sandbox=FakeSandbox(programs={"modelaudit": output}))
+    assert statuses(run)["activity"] is Status.FAILED
+    assert "modelaudit" in details(run)["activity"]
+    assert "blind" in details(run)["activity"]
+
+
+def activity_run(tmp_path: Path, events: list[Event], scanner: str = "modelaudit") -> RunState:
+    run = make_run({"pytorch_model.bin": "pytorch-pickle"}, left_out=())
+    quarantine = quarantine_with(tmp_path, run)
+    from fakes import clean_output
+
+    command = ["modelscan"] if scanner == "modelscan" else ["modelaudit"]
+    output = clean_output(command, quarantine)
+    output.monitor = MonitorReport(events=events)
+    run_scan(run, CONFIG, FakeSandbox(programs={scanner: output}), quarantine)
+    return run
+
+
+UNAME = {"path": "/usr/bin/uname", "argv": ["uname", "-p"]}
+
+
+@pytest.mark.parametrize("scanner", ["modelscan", "modelaudit"])
+def test_scanners_may_run_uname(tmp_path: Path, scanner: str) -> None:
+    events = [Event("process", "", scanner), Event("exec", "", "uname", UNAME)]
+    run = activity_run(tmp_path, events, scanner)
+    assert statuses(run)["activity"] is Status.PASSED, details(run)
+
+
+@pytest.mark.parametrize(
+    ("scanner", "event", "message"),
+    [
+        (
+            "modelaudit",
+            Event("exec", "", "uname", {"path": "/usr/bin/uname", "argv": ["uname", "-a"]}),
+            "modelaudit: started a program: /usr/bin/uname (uname -a)",
+        ),
+        (
+            "modelscan",
+            Event("exec", "", "sh", {"path": "/bin/sh", "argv": ["sh", "-c", "id"]}),
+            "started a program: /bin/sh",
+        ),
+        (
+            "modelaudit",
+            Event("connect", "", "modelaudit", {"address": "1.2.3.4:443"}),
+            "connected to 1.2.3.4:443",
+        ),
+        (
+            "modelaudit",
+            Event("open", "", "modelaudit", {"path": "/etc/passwd", "flags": 1}),
+            "opened /etc/passwd for writing",
+        ),
+        (
+            "modelaudit",
+            Event("open", "", "modelaudit", {"path": "/quarantine/files/x", "flags": 1}),
+            None,
+        ),
+        ("modelaudit", Event("bind", "", "modelaudit", {"address": "[::1]:0"}), None),
+    ],
+)
+def test_scanner_activity(tmp_path: Path, scanner: str, event: Event, message: str | None) -> None:
+    run = activity_run(tmp_path, [event], scanner)
+    if message is None:
+        assert statuses(run)["activity"] is Status.PASSED, details(run)
+    else:
+        assert statuses(run)["activity"] is Status.FAILED
+        assert message in details(run)["activity"]

@@ -1,0 +1,96 @@
+{
+  "tool": "gguf-radar",
+  "version": "0.2.0",
+  "authenticated": false,
+  "targets_scanned": 2,
+  "results": [
+    {
+      "target": "/quarantine/files/clean.gguf",
+      "repo_id": null,
+      "verdict": "INCOMPLETE",
+      "files": [
+        {
+          "target": "/quarantine/files/clean.gguf",
+          "source_type": "local",
+          "verdict": "INCOMPLETE",
+          "file_size": 69,
+          "bytes_inspected": 69,
+          "gguf_version": 3,
+          "architecture": "llama",
+          "alignment": 32,
+          "expected_eof": 96,
+          "overlay_bytes": 0,
+          "overlay_magic": [],
+          "overlay_entropy": 0.0,
+          "slack_nonzero_bytes": 0,
+          "not_checked": [
+            {
+              "part": "padding",
+              "status": "partly_checked",
+              "reason": "27 padding bytes were not read, because a gap is longer than the limit or lies next to a tensor without data"
+            }
+          ],
+          "zero_scale_data_blocks": 0,
+          "zero_scale_uncompared_blocks": 0,
+          "partly_unused_data_blocks": 0,
+          "dead_block_payloads": 0,
+          "zero_scale_content": [],
+          "zero_scale_tensors": [],
+          "neg_zero_scales": 0,
+          "duplicate_keys": [],
+          "anomalies": [],
+          "template_risk_score": 0,
+          "template_sha256": "",
+          "template_key": "",
+          "template_findings": [],
+          "error": null
+        }
+      ],
+      "files_not_scanned": [],
+      "error": null,
+      "note": null
+    },
+    {
+      "target": "/quarantine/files/trailing.gguf",
+      "repo_id": null,
+      "verdict": "SUSPICIOUS",
+      "files": [
+        {
+          "target": "/quarantine/files/trailing.gguf",
+          "source_type": "local",
+          "verdict": "SUSPICIOUS",
+          "file_size": 150,
+          "bytes_inspected": 150,
+          "gguf_version": 3,
+          "architecture": "llama",
+          "alignment": 32,
+          "expected_eof": 96,
+          "overlay_bytes": 54,
+          "overlay_magic": [],
+          "overlay_entropy": 2.023,
+          "slack_nonzero_bytes": 0,
+          "not_checked": [],
+          "zero_scale_data_blocks": 0,
+          "zero_scale_uncompared_blocks": 0,
+          "partly_unused_data_blocks": 0,
+          "dead_block_payloads": 0,
+          "zero_scale_content": [],
+          "zero_scale_tensors": [],
+          "neg_zero_scales": 0,
+          "duplicate_keys": [],
+          "anomalies": [
+            "Trailing EOF overlay detected: 54 extra bytes past final tensor (17 non-zero sampled, entropy=2.02, magic=[])"
+          ],
+          "template_risk_score": 0,
+          "template_sha256": "",
+          "template_key": "",
+          "template_findings": [],
+          "error": null
+        }
+      ],
+      "files_not_scanned": [],
+      "error": null,
+      "note": null
+    }
+  ]
+}

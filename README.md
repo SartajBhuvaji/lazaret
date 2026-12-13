@@ -22,8 +22,8 @@ promotion.
 
 ## Status
 
-Early. `lazaret request` runs step 1, resolve and pin, and step 2, the sandboxed download.
-The later steps are not built yet.
+Early. `lazaret request` runs steps 1 to 3: resolve and pin, the sandboxed download, and the
+static scans. The later steps are not built yet.
 
 Each check ends as passed, warning, failed or skipped. A warning means suspicious but not
 necessarily wrong: the run carries on, but it cannot be promoted until an approver signs off.
@@ -52,6 +52,28 @@ processes created, network connections and file opens. Starting any program, con
 anywhere but the proxy, writing outside quarantine or reading secrets fails the run. The
 self-test's own probes must show up in that report, so a monitor that sees nothing fails too.
 
+## Static scans
+
+Each scanner runs as its own container's program, with no network and quarantine mounted
+read-only, and the scanners are pinned by hash in the worker image. Lazaret also checks
+safetensors headers itself: sane header, known dtypes, sizes that match shapes, tensors packed
+end to end with nothing after them, and a shard index that matches the shards.
+
+| Check | Fails on | Warns on |
+| --- | --- | --- |
+| `headers` | any malformed safetensors header or shard index | |
+| `modelscan` | critical or high findings | medium findings |
+| `modelaudit` | critical findings | warnings |
+| `gguf-radar` | malicious verdicts | suspicious or incomplete verdicts |
+| `coverage` | a weight file not read by every check its format needs | a left-out file that was not scanned |
+
+Pickle files need ModelScan and ModelAudit, safetensors need the header check and ModelAudit,
+and GGUF needs gguf-radar and ModelAudit. A scanner that errors, times out or prints
+something unreadable fails. Left-out files in other runtimes' formats are scanned by
+ModelAudit, and a finding in one fails the run.
+
+## Running the sandbox
+
 This needs Linux. On Windows, use WSL2 with Ubuntu and run Lazaret inside it:
 
 ```bash
@@ -77,7 +99,8 @@ Every command takes `--json`.
 
 | Path | Contents |
 | --- | --- |
-| `src/lazaret_ml/` | package: `cli.py`, `config.py`, `runs.py`, `source.py`, `hub.py`, `resolve.py`, `download.py` |
+| `src/lazaret_ml/` | package: `cli.py`, `config.py`, `runs.py`, `source.py`, `hub.py`, `resolve.py`, `download.py`, `scan.py` |
+| `src/lazaret_ml/` | scans: `scanners.py` (adapters), `headers.py` (safetensors checks), `worker-requirements.txt` (image packages, hash-locked) |
 | `src/lazaret_ml/` | sandbox: `sandbox.py` and `monitor.py` (host side), `worker.py` and `proxy.py` (inside containers) |
 | `scripts/` | `setup-wsl-sandbox.sh`, `gvisor-trace.json` (what gVisor reports) |
 | `tests/` | pytest suite; `tox -e sandbox` runs the tests that start real containers |
