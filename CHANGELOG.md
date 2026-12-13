@@ -5,6 +5,16 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Step 7, the rebuild. Every weight file is written again in a sandbox: PyTorch pickle
+  checkpoints become safetensors through an unpickler that only allows PyTorch's tensor
+  functions, safetensors files are rewritten sorted and packed, and GGUF files are rewritten
+  in canonical form with padding zeroed, trailing bytes dropped and zero-scale blocks
+  cleared. Every tensor's hash is checked before and after, the second time by a separate
+  read-only container. Hidden bytes found in a GGUF file are a warning.
+- Run state records the rebuilt files with their hashes, and the files the rebuild dropped.
+
 ## [0.7.1] - 2026-12-13
 
 ### Added
