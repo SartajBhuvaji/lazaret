@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-13
+
 ### Fixed
 
 - The remote-code check missed `auto_map` in `tokenizer_config.json` and other config
