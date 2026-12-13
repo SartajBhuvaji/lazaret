@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-13
+
 ### Changed
 
 - The package is split into folders: `hub`, `steps`, `formats`, `sandbox`, `worker`,
