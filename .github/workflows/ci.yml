@@ -81,6 +81,38 @@ jobs:
       - name: Tests
         run: tox -e py
 
+  sandbox:
+    name: Sandbox (Docker + gVisor)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      # Same apt source as scripts/setup-wsl-sandbox.sh. Docker is already on the runner.
+      - name: Install gVisor
+        run: |
+          curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" \
+            | sudo tee /etc/apt/sources.list.d/gvisor.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y runsc
+          sudo runsc install
+          sudo systemctl restart docker
+          docker run --rm --runtime=runsc alpine uname -r
+
+      - name: Install tox
+        run: pip install tox
+
+      - name: Sandbox tests
+        run: tox -e sandbox
+
   build:
     name: Build distributions
     runs-on: ubuntu-latest
