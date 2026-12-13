@@ -116,14 +116,19 @@ class EgressProxy:
             await self._reply(writer, 403, "Forbidden")
             return
 
-        try:
-            up_reader, up_writer = await asyncio.wait_for(
-                self._open(addresses[0], port), CONNECT_TIMEOUT
-            )
-        except (OSError, TimeoutError):
+        upstream = None
+        # IPv4 first: many container networks have no IPv6 route out.
+        for address in sorted(addresses, key=lambda a: ipaddress.ip_address(a).version):
+            try:
+                upstream = await asyncio.wait_for(self._open(address, port), CONNECT_TIMEOUT)
+                break
+            except (OSError, TimeoutError):
+                continue
+        if upstream is None:
             self._event(host, port, False, "cannot connect")
             await self._reply(writer, 502, "Bad Gateway")
             return
+        up_reader, up_writer = upstream
 
         self._event(host, port, True, "allowed")
         await self._reply(writer, 200, "Connection established")

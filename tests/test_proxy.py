@@ -167,3 +167,40 @@ def test_long_host_is_truncated_in_log() -> None:
     host = events[-1]["host"]
     assert isinstance(host, str)
     assert len(host) <= 255
+
+
+def test_ipv4_is_tried_first_and_failures_fall_through() -> None:
+    tried: list[str] = []
+
+    async def go() -> tuple[bytes, Events]:
+        events: Events = []
+        upstream, upstream_port = await echo_server()
+
+        async def resolve(host: str, port: int) -> list[str]:
+            return ["2600:9000::1", "18.0.0.1", "18.0.0.2"]
+
+        async def open_connection(
+            address: str, port: int
+        ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+            tried.append(address)
+            if address != "18.0.0.2":
+                raise OSError("no route")
+            return await asyncio.open_connection("127.0.0.1", upstream_port)
+
+        proxy = EgressProxy(log=events.append, resolve=resolve, open_connection=open_connection)
+        server = await asyncio.start_server(proxy.handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        async with server, upstream:
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write(b"CONNECT huggingface.co:443 HTTP/1.1\r\n\r\n")
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"hi")
+            await writer.drain()
+            reply = await asyncio.wait_for(reader.read(), 5)
+            writer.close()
+        return reply, events
+
+    reply, events = asyncio.run(go())
+    assert reply == b"echo:hi"
+    assert tried == ["18.0.0.1", "18.0.0.2"]
+    assert events[-1]["allowed"] is True
