@@ -57,6 +57,10 @@ def build(run: RunState, files: list[PromotedFile], now: datetime | None = None)
             _prop("requested_revision", source.requested_revision),
             _prop("gated", str(source.gated).lower()),
             *[_prop("base_model", base) for base in source.base_models],
+            *[
+                _prop("adapter_base", f"{b.repo_id}@{b.commit} ({b.config})")
+                for b in source.adapter_bases
+            ],
         ],
     }
     tools = [{"type": "application", "name": "lazaret-ml", "version": __version__}]
