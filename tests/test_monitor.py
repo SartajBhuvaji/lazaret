@@ -175,10 +175,7 @@ def test_network_needs_an_allowed_address() -> None:
         Event("connect", CID, "python", {"address": "10.0.0.2:3128"}),
     ]
     assert findings(events, frozenset({"10.0.0.2:3128"})) == []
-    assert findings(events) == [
-        "python opened a network socket",
-        "python connected to 10.0.0.2:3128",
-    ]
+    assert findings(events) == ["python connected to 10.0.0.2:3128"]
 
 
 def test_findings_are_deduplicated() -> None:
@@ -291,3 +288,44 @@ def test_repo_trace_config_only_uses_known_context_fields() -> None:
     config = json.loads((Path(__file__).parents[1] / "scripts" / "gvisor-trace.json").read_text())
     for point in config["trace_session"]["points"]:
         assert set(point["context_fields"]) <= GVISOR_CONTEXT_FIELDS, point["name"]
+
+
+def test_loopback_ipv6_probe_is_allowed() -> None:
+    events = [
+        Event("socket", CID, "modelaudit", {"family": "inet6"}),
+        Event("bind", CID, "modelaudit", {"address": "[::1]:0"}),
+    ]
+    assert findings(events) == []
+    listen = [Event("bind", CID, "x", {"address": "[::1]:8080"})]
+    assert findings(listen) == ["x bound a socket to [::1]:8080"]
+
+
+UNAME = frozenset({("uname", "-p")})
+
+
+def test_allowed_programs_and_their_processes() -> None:
+    events = [
+        Event("process", CID, "modelscan"),
+        Event(
+            "execve", CID, "modelscan", {"path": "/usr/local/bin/uname", "argv": ["uname", "-p"]}
+        ),
+        Event("exec", CID, "modelscan", {"path": "/usr/bin/uname", "argv": ["uname", "-p"]}),
+    ]
+    assert findings(events, allowed_programs=UNAME) == []
+    assert "created 1 new process(es)" in findings(events)
+
+
+def test_extra_processes_beyond_allowed_programs_show() -> None:
+    events = [
+        Event("process", CID, "modelscan"),
+        Event("process", CID, "modelscan"),
+        Event("exec", CID, "modelscan", {"path": "/usr/bin/uname", "argv": ["uname", "-p"]}),
+    ]
+    assert findings(events, allowed_programs=UNAME) == ["created 2 new process(es)"]
+
+
+def test_other_arguments_are_not_allowed() -> None:
+    event = Event("exec", CID, "x", {"path": "/usr/bin/uname", "argv": ["uname", "-a"]})
+    assert findings([event], allowed_programs=UNAME) == [
+        "started a program: /usr/bin/uname (uname -a)"
+    ]
