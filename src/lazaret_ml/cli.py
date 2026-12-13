@@ -8,6 +8,7 @@ Commands that are not built yet exit with code 1.
 from __future__ import annotations
 
 import json
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, NoReturn, cast
@@ -22,6 +23,7 @@ from lazaret_ml.config import (
     Settings,
     load_settings,
 )
+from lazaret_ml.download import files_to_download, run_download
 from lazaret_ml.hub import HttpHubClient, HubClient
 from lazaret_ml.resolve import run_resolve
 from lazaret_ml.runs import (
@@ -34,6 +36,7 @@ from lazaret_ml.runs import (
     StepId,
     new_run,
 )
+from lazaret_ml.sandbox import DockerSandbox, Sandbox, SandboxSetupError
 from lazaret_ml.source import SourceError, parse_model_ref
 
 TESTING_WARNING = "Testing, not promotable"
@@ -50,6 +53,9 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+
+sandbox_app = typer.Typer(help="Build and check the gVisor sandbox.", no_args_is_help=True)
+app.add_typer(sandbox_app, name="sandbox")
 
 JsonOption = Annotated[bool, typer.Option("--json", help="Print JSON instead of text.")]
 
@@ -143,6 +149,9 @@ def request(
     hub = _hub(settings)
     try:
         run_resolve(run, settings.config, settings.secrets, hub)
+        store.save(run)
+        quarantine = store.path(run.run_id).parent / "quarantine"
+        run_download(run, settings.config, settings.secrets, hub, _sandbox(settings), quarantine)
     finally:
         store.save(run)
         close = getattr(hub, "close", None)
@@ -151,7 +160,55 @@ def request(
 
     _report(run, settings, json_out)
     if not json_out:
-        typer.echo("Steps after resolve are not built yet.", err=True)
+        typer.echo("Steps after download are not built yet.", err=True)
+
+
+@sandbox_app.command("build")
+def sandbox_build(ctx: typer.Context, json_out: JsonOption = False) -> None:
+    """Build the worker image from this copy of lazaret-ml."""
+    settings = _settings(ctx, json_out)
+    sandbox = DockerSandbox(settings.config.sandbox)
+    try:
+        image = sandbox.build_image()
+    except SandboxSetupError as exc:
+        _fail(str(exc), json_out)
+    if json_out:
+        _print_json({"image": image})
+    else:
+        typer.echo(f"Built {image}")
+
+
+@sandbox_app.command("check")
+def sandbox_check(ctx: typer.Context, json_out: JsonOption = False) -> None:
+    """Start a sandbox and run its self-test, without touching any model."""
+    settings = _settings(ctx, json_out)
+    sandbox = _sandbox(settings)
+    with tempfile.TemporaryDirectory(prefix="lazaret-check-") as scratch:
+        try:
+            description = sandbox.describe()
+            output = sandbox.run_task({"task": "selftest"}, Path(scratch) / "q", egress=True)
+        except SandboxSetupError as exc:
+            _fail(str(exc), json_out, code=1)
+    result = output.result or {}
+    raw = result.get("checks")
+    checks: list[Any] = raw if isinstance(raw, list) else []
+    ok = output.error is None and result.get("ok") is True and bool(checks)
+    if json_out:
+        _print_json({"sandbox": description, "ok": ok, "error": output.error, "checks": checks})
+    else:
+        typer.echo(f"Sandbox  {description}")
+        for check in checks:
+            passed = isinstance(check, dict) and check.get("ok") is True
+            typer.secho(
+                "  ok    " if passed else "  FAIL  ", fg="green" if passed else "red", nl=False
+            )
+            typer.echo(
+                f"{check.get('name')}: {check.get('detail')}" if isinstance(check, dict) else check
+            )
+        if output.error:
+            typer.secho(f"  error: {output.error}", fg=typer.colors.RED)
+    if not ok:
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -228,6 +285,11 @@ def _hub(settings: Settings) -> HubClient:
     return HttpHubClient(token=settings.secrets.get("HF_TOKEN"))
 
 
+def _sandbox(settings: Settings) -> Sandbox:
+    """The sandbox for a command. Tests replace this."""
+    return DockerSandbox(settings.config.sandbox)
+
+
 def _parse_skip(skip: str | None) -> list[StepId]:
     if not skip:
         return []
@@ -262,9 +324,19 @@ def _report(run: RunState, settings: Settings, json_out: bool) -> None:
             typer.secho(f"{check.status.value:<8}", fg=STATUS_COLORS.get(check.status), nl=False)
             typer.echo(f" {check.detail}")
     if run.excluded_files:
-        typer.echo("Left out (other formats; never downloaded or promoted):")
+        typer.echo("Left out (other formats; never promoted):")
+        _, not_scanned = files_to_download(run, settings.config)
+        too_large = {f.path for f in not_scanned}
+        downloaded = {f.path for f in run.files if f.downloaded}
         for path in run.excluded_files:
-            typer.echo(f"  {path}")
+            note = (
+                " (not scanned)"
+                if path in too_large
+                else " (downloaded for scanning)"
+                if path in downloaded
+                else ""
+            )
+            typer.echo(f"  {path}{note}")
     if run.stopped:
         typer.secho(f"Stopped: {run.stopped}", fg=typer.colors.RED)
     if blockers:

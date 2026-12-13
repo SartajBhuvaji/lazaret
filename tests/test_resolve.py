@@ -5,7 +5,7 @@ from datetime import timedelta
 
 import pytest
 
-from fakes import ACCOUNT, COMMIT, CONFIG, INFO, NOW, SHA, FakeHub, file
+from fakes import ACCOUNT, COMMIT, CONFIG, INFO, NOW, FakeHub, file, sha256_of
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub import Account, HubError
 from lazaret_ml.resolve import alternative_format, classify, run_resolve
@@ -455,7 +455,7 @@ def test_pinned_file_list_recorded() -> None:
         "model.onnx",
     }
     assert pinned["model.safetensors"].kind == "safetensors"
-    assert pinned["model.safetensors"].sha256 == SHA
+    assert pinned["model.safetensors"].sha256 == sha256_of("model.safetensors")
     assert pinned["config.json"].kind == "data"
     assert pinned["model.onnx"].left_out is True
     assert pinned["model.onnx"].kind == "onnx"

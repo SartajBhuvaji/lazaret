@@ -12,11 +12,31 @@ from lazaret_ml.sandbox import SandboxSetupError, TaskOutput
 
 NOW = datetime(2026, 12, 12, tzinfo=UTC)
 COMMIT = "607a30d783dfa663caf39e06633721c8d4cfcd7e"
-SHA = "c" * 64
+
+
+def git_blob(data: bytes) -> str:
+    return hashlib.sha1(f"blob {len(data)}\0".encode() + data, usedforsecurity=False).hexdigest()
+
+
+def content(path: str) -> bytes:
+    """What the fake Hub serves for a file."""
+    return f"content of {path}".encode()
+
+
+def sha256_of(path: str) -> str:
+    return hashlib.sha256(content(path)).hexdigest()
 
 
 def file(path: str) -> RepoFile:
-    return RepoFile(path=path, size=10, blob_id="b", sha256=SHA if "." in path else None)
+    """A Hub listing entry whose hashes match :func:`content`. Weights are LFS files."""
+    data = content(path)
+    lfs = path.endswith((".safetensors", ".gguf", ".bin", ".onnx", ".h5"))
+    return RepoFile(
+        path=path,
+        size=len(data),
+        blob_id=git_blob(b"lfs pointer") if lfs else git_blob(data),
+        sha256=sha256_of(path) if lfs else None,
+    )
 
 
 INFO = ModelInfo(
@@ -107,10 +127,6 @@ SELFTEST_OK = {
     ],
 }
 HUB_LOG = [{"host": "huggingface.co", "port": 443, "allowed": True, "reason": "allowed"}]
-
-
-def git_blob(data: bytes) -> str:
-    return hashlib.sha1(f"blob {len(data)}\0".encode() + data, usedforsecurity=False).hexdigest()
 
 
 @dataclass

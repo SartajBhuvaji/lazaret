@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from fakes import COMMIT, INFO, FakeHub, file
+from fakes import COMMIT, INFO, FakeHub, FakeSandbox, content, file
 from lazaret_ml import __version__, cli
 from lazaret_ml.cli import TESTING_WARNING, app
 from lazaret_ml.config import load_settings
@@ -242,12 +242,74 @@ def test_hub_client_gets_token_from_secrets(config: Path, monkeypatch: pytest.Mo
     assert seen == [SECRET]
 
 
-def test_left_out_files_are_listed(config: Path, fake_hub: FakeHub) -> None:
+def test_left_out_files_are_listed(
+    config: Path, fake_hub: FakeHub, fake_sandbox: FakeSandbox
+) -> None:
     fake_hub.info = replace(INFO, files=(*INFO.files, file("model.onnx"), file("tf_model.h5")))
+    fake_sandbox.contents.update({p: content(p) for p in ("model.onnx", "tf_model.h5")})
     text = run(config, "request", "org/model")
     assert text.exit_code == 0, text.output
-    assert "Left out (other formats; never downloaded or promoted):" in text.stdout
-    assert "  model.onnx" in text.stdout
+    assert "Left out (other formats; never promoted):" in text.stdout
+    assert "  model.onnx (downloaded for scanning)" in text.stdout
     data = json.loads(run(config, "request", "org/model", "--json").stdout)
     assert data["excluded_files"] == ["model.onnx", "tf_model.h5"]
     assert data["promotable"] is False
+
+
+def test_request_downloads_into_the_run_folder(config: Path, fake_sandbox: FakeSandbox) -> None:
+    data = json.loads(run(config, "request", "org/model", "--json").stdout)
+    download = next(s for s in data["steps"] if s["id"] == "download")
+    assert download["status"] == "passed", download
+    assert [c["name"] for c in download["checks"]] == [
+        "sandbox",
+        "download",
+        "hashes",
+        "files",
+        "egress",
+    ]
+    quarantine = config.parent / "runs" / data["run_id"] / "quarantine" / "files"
+    assert (quarantine / "model.safetensors").read_bytes() == content("model.safetensors")
+    assert all(f["downloaded"] for f in data["files"])
+
+
+def test_request_without_a_sandbox_fails_closed(config: Path, fake_sandbox: FakeSandbox) -> None:
+    fake_sandbox.setup_error = "docker is not installed or not on PATH"
+    data = json.loads(run(config, "request", "org/model", "--json").stdout)
+    download = next(s for s in data["steps"] if s["id"] == "download")
+    assert download["status"] == "failed"
+    assert download["checks"][0]["detail"] == "setup: docker is not installed or not on PATH"
+    assert "check download/sandbox is failed" in data["blockers"]
+
+
+def test_stopped_run_does_not_start_a_sandbox(
+    config: Path, fake_hub: FakeHub, fake_sandbox: FakeSandbox
+) -> None:
+    fake_hub.info = replace(INFO, license="proprietary")
+    data = json.loads(run(config, "request", "org/model", "--json").stdout)
+    assert data["stopped"]
+    assert fake_sandbox.jobs == []
+
+
+def test_sandbox_check(config: Path, fake_sandbox: FakeSandbox) -> None:
+    result = run(config, "sandbox", "check")
+    assert result.exit_code == 0, result.output
+    assert "gvisor: kernel 4.19.0-gvisor" in result.stdout
+    data = json.loads(run(config, "sandbox", "check", "--json").stdout)
+    assert data["ok"] is True
+    assert data["sandbox"] == "fake sandbox"
+
+
+def test_sandbox_check_failures(config: Path, fake_sandbox: FakeSandbox) -> None:
+    fake_sandbox.selftest = {
+        "task": "selftest",
+        "ok": False,
+        "checks": [{"name": "gvisor", "ok": False, "detail": "kernel 6.6.87"}],
+    }
+    result = run(config, "sandbox", "check")
+    assert result.exit_code == 1
+    assert "FAIL" in result.stdout
+
+    fake_sandbox.setup_error = "gVisor (runsc) is not registered with docker"
+    result = run(config, "sandbox", "check", "--json")
+    assert result.exit_code == 1
+    assert "runsc" in json.loads(result.stdout)["error"]
