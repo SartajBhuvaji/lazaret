@@ -167,3 +167,32 @@ def test_load_settings(tmp_path: Path) -> None:
     assert settings.config_path == path
     assert settings.secrets.is_set("HF_TOKEN")
     assert "hf_x" not in repr(settings)
+
+
+def test_scan_and_sandbox_defaults(tmp_path: Path) -> None:
+    config = load_config(write(tmp_path, VALID))
+    assert config.scan.left_out_files is True
+    assert config.scan.left_out_max_gb == 20
+    assert config.sandbox.image is None
+    assert config.sandbox.memory_gb == 4
+    assert config.sandbox.timeout_minutes == 120
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "scan:\n  left_out_max_gb: -1\n",
+        "sandbox:\n  memory_gb: 0\n",
+        "sandbox:\n  runtime: runc\n",
+    ],
+)
+def test_bad_scan_or_sandbox_settings(tmp_path: Path, extra: str) -> None:
+    with pytest.raises(ConfigError):
+        load_config(write(tmp_path, VALID + extra))
+
+
+def test_sandbox_dns(tmp_path: Path) -> None:
+    config = load_config(write(tmp_path, VALID + "sandbox:\n  dns: [1.1.1.1, '2606:4700::1111']\n"))
+    assert [str(s) for s in config.sandbox.dns or []] == ["1.1.1.1", "2606:4700::1111"]
+    with pytest.raises(ConfigError):
+        load_config(write(tmp_path, VALID + "sandbox:\n  dns: [not-an-ip]\n"))

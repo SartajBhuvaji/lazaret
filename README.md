@@ -22,7 +22,8 @@ promotion.
 
 ## Status
 
-Early. `lazaret request` runs step 1, resolve and pin. The later steps are not built yet.
+Early. `lazaret request` runs step 1, resolve and pin, and step 2, the sandboxed download.
+The later steps are not built yet.
 
 Each check ends as passed, warning, failed or skipped. A warning means suspicious but not
 necessarily wrong: the run carries on, but it cannot be promoted until an approver signs off.
@@ -36,6 +37,23 @@ pip install lazaret-ml
 
 The package is `lazaret-ml` on PyPI and `lazaret_ml` in Python, because the name `lazaret` is
 taken by an unrelated package. The command-line tool is `lazaret`.
+
+## Sandbox
+
+Anything that touches model files runs in a Docker container under
+[gVisor](https://gvisor.dev): non-root, read-only root filesystem, no capabilities, no
+secrets, and write access to the run's quarantine folder only. Downloads go through a proxy
+that only reaches Hugging Face; every other step has no network. Each sandboxed step starts
+with a self-test, and if Docker or gVisor is missing the check fails. Nothing falls back to
+running on the host.
+
+This needs Linux. On Windows, use WSL2 with Ubuntu and run Lazaret inside it:
+
+```bash
+bash scripts/setup-wsl-sandbox.sh   # Docker Engine and gVisor, asks for sudo
+lazaret sandbox build               # build the worker image
+lazaret sandbox check               # start a sandbox and run its self-test
+```
 
 ## Usage
 
@@ -54,8 +72,10 @@ Every command takes `--json`.
 
 | Path | Contents |
 | --- | --- |
-| `src/lazaret_ml/` | package: `cli.py`, `config.py`, `runs.py`, `source.py`, `hub.py`, `resolve.py` |
-| `tests/` | pytest suite |
+| `src/lazaret_ml/` | package: `cli.py`, `config.py`, `runs.py`, `source.py`, `hub.py`, `resolve.py`, `download.py` |
+| `src/lazaret_ml/` | sandbox: `sandbox.py` (host side), `worker.py` and `proxy.py` (inside containers) |
+| `scripts/` | `setup-wsl-sandbox.sh` |
+| `tests/` | pytest suite; `tox -e sandbox` runs the tests that start real containers |
 
 ## Development
 

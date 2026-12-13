@@ -15,7 +15,14 @@ from typing import Literal
 
 import yaml
 from dotenv import dotenv_values
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    IPvAnyAddress,
+    ValidationError,
+    model_validator,
+)
 
 DEFAULT_CONFIG_PATH = Path("lazaret.yaml")
 DEFAULT_ENV_FILE = Path(".env")
@@ -80,10 +87,29 @@ class ApprovalsConfig(_Strict):
         return self
 
 
+class ScanConfig(_Strict):
+    # Also download and scan other runtimes' copies of the weights (never promoted).
+    left_out_files: bool = True
+    # Left-out files larger than this are not downloaded, and are marked "not scanned".
+    left_out_max_gb: float = Field(default=20, ge=0)
+
+
+class SandboxConfig(_Strict):
+    # Docker image for sandboxed work; build it with `lazaret sandbox build`.
+    image: str | None = None
+    memory_gb: float = Field(default=4, gt=0)
+    cpus: float = Field(default=2, gt=0)
+    timeout_minutes: int = Field(default=120, ge=1)
+    # DNS servers for the egress proxy. Unset: the host's own, as Docker would use.
+    dns: list[IPvAnyAddress] | None = None
+
+
 class Config(_Strict):
     storage: StorageConfig
     policy: PolicyConfig
     approvals: ApprovalsConfig = ApprovalsConfig()
+    scan: ScanConfig = ScanConfig()
+    sandbox: SandboxConfig = SandboxConfig()
     review_model: str | None = None
     runs_dir: Path = Path("runs")
 

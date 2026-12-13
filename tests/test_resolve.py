@@ -5,7 +5,7 @@ from datetime import timedelta
 
 import pytest
 
-from fakes import ACCOUNT, COMMIT, CONFIG, INFO, NOW, FakeHub, file
+from fakes import ACCOUNT, COMMIT, CONFIG, INFO, NOW, FakeHub, file, sha256_of
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub import Account, HubError
 from lazaret_ml.resolve import alternative_format, classify, run_resolve
@@ -440,3 +440,29 @@ def test_unsafe_path_is_checked_before_leaving_a_file_out() -> None:
 )
 def test_alternative_format(path: str, runtime: str | None) -> None:
     assert alternative_format(path) == runtime
+
+
+def test_pinned_file_list_recorded() -> None:
+    info = replace(INFO, files=(*INFO.files, file("model.onnx"), file("../evil.gguf")))
+    run = resolve(FakeHub(info=info))
+    pinned = {f.path: f for f in run.files}
+    assert set(pinned) == {
+        ".gitattributes",
+        "README.md",
+        "config.json",
+        "tokenizer.json",
+        "model.safetensors",
+        "model.onnx",
+    }
+    assert pinned["model.safetensors"].kind == "safetensors"
+    assert pinned["model.safetensors"].sha256 == sha256_of("model.safetensors")
+    assert pinned["config.json"].kind == "data"
+    assert pinned["model.onnx"].left_out is True
+    assert pinned["model.onnx"].kind == "onnx"
+    assert not any(f.downloaded for f in run.files)
+
+
+def test_gated_and_private_recorded() -> None:
+    run = resolve(FakeHub(info=replace(INFO, gated=True, private=True)))
+    assert run.source.gated is True
+    assert run.source.private is True

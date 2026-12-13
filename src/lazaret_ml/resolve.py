@@ -28,7 +28,7 @@ from pathlib import PurePosixPath
 
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub import HubClient, HubError, ModelInfo, RepoFile
-from lazaret_ml.runs import Check, RunState, Status
+from lazaret_ml.runs import Check, PinnedFile, RunState, Status
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 
@@ -133,6 +133,9 @@ def run_resolve(
     record("commit", commit)
     if commit.status is not Status.FAILED:
         run.source.commit = info.commit
+    run.source.gated = info.gated
+    run.source.private = info.private
+    run.files = _pin_files(info.files)
 
     record("access", _check_access(info, secrets))
     record("author", _check_author(run.source.repo_id, info, hub, config.policy.recent_days, now))
@@ -281,6 +284,26 @@ def _check_remote_code(info: ModelInfo) -> _Outcome:
     if found:
         return _Outcome(Status.WARNING, f"remote code needs human sign-off: {', '.join(found)}")
     return _Outcome(Status.PASSED, "no remote code")
+
+
+def _pin_files(files: Iterable[RepoFile]) -> list[PinnedFile]:
+    """Record the commit's file list. Files with unsafe paths are never recorded."""
+    pinned = []
+    for file in files:
+        if not _safe_path(file.path):
+            continue
+        other = alternative_format(file.path)
+        pinned.append(
+            PinnedFile(
+                path=file.path,
+                size=file.size,
+                blob_id=file.blob_id,
+                sha256=file.sha256,
+                kind=other or classify(file.path) or "unsupported",
+                left_out=other is not None,
+            )
+        )
+    return pinned
 
 
 def alternative_format(path: str) -> str | None:

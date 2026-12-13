@@ -67,6 +67,9 @@ include = ["src/", "tests/", "README.md", "CHANGELOG.md", "LICENSE", "lazaret.ex
 testpaths = ["tests"]
 pythonpath = ["tests"]
 addopts = "-q --strict-markers --strict-config"
+markers = [
+    "sandbox: real Docker + gVisor containers; run with LAZARET_SANDBOX_TESTS=1 (tox -e sandbox)",
+]
 
 [tool.coverage.run]
 branch = true

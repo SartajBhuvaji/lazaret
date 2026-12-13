@@ -15,6 +15,20 @@ policy:
   # Accounts, namespaces and repos younger than this many days get a warning.
   recent_days: 30
 
+scan:
+  # Also download and scan other runtimes' copies of the weights (ONNX, Keras, ...).
+  # They are never promoted; a finding in one fails the run.
+  left_out_files: true
+  # Larger left-out files are not downloaded and are marked "not scanned".
+  left_out_max_gb: 20
+
+sandbox:
+  # Built with `lazaret sandbox build`. Leave unset to use the default tag.
+  # image: lazaret-worker:0.4.0
+  memory_gb: 4
+  cpus: 2
+  timeout_minutes: 120
+
 approvals:
   required: 1
   approvers: [you@example.com]
