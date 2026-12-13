@@ -118,6 +118,14 @@ class Approval(_Model):
     warnings_digest: str = ""
 
 
+class Rejection(_Model):
+    """A person's decision that this run is never promoted. It cannot be undone."""
+
+    by: str
+    at: datetime
+    reason: str
+
+
 class Source(_Model):
     repo_id: str
     requested_revision: str
@@ -184,6 +192,7 @@ class RunState(_Model):
     source: Source
     steps: list[Step]
     approvals: list[Approval] = Field(default_factory=list)
+    rejected: Rejection | None = None
     stopped: str | None = None
     # Other runtimes' copies of the weights: never promoted. Downloaded only to be
     # scanned, when the scan settings allow it.
@@ -250,6 +259,8 @@ class RunState(_Model):
         blockers: list[str] = []
         if self.mode is Mode.TESTING:
             blockers.append("run is in testing mode")
+        if self.rejected is not None:
+            blockers.append(f"rejected by {self.rejected.by}: {self.rejected.reason}")
         if self.stopped is not None:
             blockers.append(f"run stopped: {self.stopped}")
         if self.source.commit is None:
