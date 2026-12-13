@@ -317,6 +317,12 @@ def _canonical_outcome(
             hidden.append(f"{cleanup['hidden_padding']} non-zero byte(s) in padding")
         if cleanup.get("trailing_nonzero"):
             hidden.append(f"{cleanup['trailing']} byte(s) after the last tensor")
+        dropped = cleanup.get("dropped_metadata")
+        if isinstance(dropped, dict) and dropped.get("count"):
+            names = ", ".join(str(k) for k in dropped.get("keys", []))
+            more = dropped["count"] - len(dropped.get("keys", []))
+            names += f" (+{more} more)" if more > 0 else ""
+            warns.append(f"{target}: {dropped['count']} unknown metadata key(s) dropped: {names}")
         if hidden:
             warns.append(f"{target}: {', '.join(hidden)}, cleared")
         if cleanup.get("negative_zero"):
