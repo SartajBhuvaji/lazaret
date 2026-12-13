@@ -107,7 +107,8 @@ Every weight file is written again by Lazaret, in a sandbox, under `quarantine/r
 - Safetensors files are written again, sorted and packed.
 - GGUF files are written in canonical form: 32-byte alignment, zeroed padding, nothing after
   the last tensor, negative-zero scales set to +0, and the quants under a zero scale
-  cleared. Tensor types without a known block layout (the IQ types, for now) fail.
+  cleared. This covers the float, integer, legacy, K, IQ and TQ types; others (MXFP4,
+  for now) fail.
 
 Each tensor's name, dtype, shape and SHA256 are recorded while reading the source, then a
 second container with quarantine read-only parses the rebuilt files and hashes them again.

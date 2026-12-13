@@ -5,6 +5,13 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The GGUF rebuild handles the IQ types (IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS,
+  IQ3_S, IQ4_NL, IQ4_XS) and the ternary TQ1_0 and TQ2_0, with the same zero-scale
+  cleanup as the other quantised types. IQ1_M keeps its scale in the top nibbles of its
+  sub-scales, and is read the way llama.cpp reads it.
+
 ## [0.9.1] - 2026-12-13
 
 ### Added
