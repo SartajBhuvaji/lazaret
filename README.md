@@ -98,7 +98,9 @@ Every weight file is written again by Lazaret, in a sandbox, under `quarantine/r
 
 - PyTorch pickle checkpoints become safetensors. They are read with an unpickler that only
   knows the functions PyTorch uses to rebuild tensors, so any other code in the pickle is an
-  error rather than something that runs. `pytorch_model.bin` becomes `model.safetensors`
+  error rather than something that runs. Both the zip format and the older format from
+  before torch 1.6 are read; storage views and bytes after the last storage are refused.
+  `pytorch_model.bin` becomes `model.safetensors`
   (shards keep their numbering, with a new `model.safetensors.index.json`). Where a folder
   also has safetensors weights, its pickle files are dropped and the safetensors copy is
   used.
