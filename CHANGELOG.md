@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-13
+
 ### Added
 
 - Resolve and pin step, run by `lazaret request`. Using Hub metadata only, it pins the
