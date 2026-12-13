@@ -5,6 +5,27 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Download step, run by `lazaret request` after resolve. Files are fetched into
+  `runs/<run_id>/quarantine` inside a Docker container under gVisor, through a proxy that
+  only reaches Hugging Face. The host then checks every file against the Hub's hashes at the
+  pinned commit, checks that nothing else was written, and fails the run if the proxy refused
+  any connection.
+- A sandbox self-test at the start of each sandboxed step: gVisor, non-root, no secrets,
+  read-only root, no direct route out, and the proxy reaching only Hugging Face. Missing
+  Docker or gVisor is a failed check, never a fallback to the host.
+- Gated and private models: the host gets short-lived signed links, so `HF_TOKEN` never
+  enters the sandbox. Small files without a signed link are fetched by the host as bytes.
+- `lazaret sandbox build` and `lazaret sandbox check`, `scripts/setup-wsl-sandbox.sh`, and
+  `scan` and `sandbox` config sections.
+
+### Changed
+
+- Left-out files (other runtimes' copies of the weights) are now downloaded so the scan step
+  can check them, when `scan.left_out_files` is on and they are under
+  `scan.left_out_max_gb`. They are still never promoted.
+
 ## [0.3.0] - 2026-12-13
 
 ### Added
