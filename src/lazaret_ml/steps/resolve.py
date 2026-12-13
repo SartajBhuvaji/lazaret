@@ -27,6 +27,13 @@ Checks, in order:
   knows the model brings its own GPU code. Compiled kernel files (``.so``, ``.cu``,
   ``.ptx``, ``.cubin`` and so on) are not a recognized format and fail ``formats``.
 
+- ``adapter-base`` (PEFT adapters only): each ``adapter_config.json`` names the base
+  model the adapter is loaded on, by repo name. That base is pinned to a commit and
+  recorded in the run and the manifest, so the adapter is used on the base that was
+  checked, not whatever the name points to later. A base that is not on the Hub, or
+  cannot be read, fails. A local path is replaced by the model card's single base, with
+  a warning; a base that differs from the model card's is a warning.
+
 A check that finds a problem with the model stops the run. A check that cannot run
 because of setup (Hub unreachable, missing token) is failed, and the run continues.
 """
@@ -42,7 +49,7 @@ from pathlib import PurePosixPath
 
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import HubClient, HubError, ModelInfo, RepoFile
-from lazaret_ml.runs import Check, PinnedFile, RunState, Status
+from lazaret_ml.runs import AdapterBase, Check, PinnedFile, RunState, Status
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 
@@ -162,7 +169,87 @@ def run_resolve(
     formats, run.excluded_files = _check_formats(info.files, config.policy.allowed_formats)
     record("formats", formats)
     record("remote-code", _check_remote_code(run.source.repo_id, info, hub))
+    adapters = sorted(f.path for f in info.files if PurePosixPath(f.path).name == ADAPTER_CONFIG)
+    if adapters:
+        outcome, run.source.adapter_bases = _check_adapter_base(info, adapters, hub)
+        record("adapter-base", outcome)
     step.finish()
+
+
+ADAPTER_CONFIG = "adapter_config.json"
+MAX_ADAPTERS = 20
+_HUB_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
+
+
+def _check_adapter_base(
+    info: ModelInfo, configs: list[str], hub: HubClient
+) -> tuple[_Outcome, list[AdapterBase]]:
+    """Pin the base model each PEFT adapter config names."""
+    if len(configs) > MAX_ADAPTERS:
+        return _Outcome(
+            Status.FAILED, f"{len(configs)} adapter configs; at most {MAX_ADAPTERS}"
+        ), []
+    sizes = {f.path: f.size for f in info.files}
+    pinned: list[AdapterBase] = []
+    notes: list[str] = []
+    for path in configs:
+        if sizes.get(path, 0) > MAX_CONFIG_BYTES:
+            return _Outcome(Status.FAILED, f"{path} is larger than {MAX_CONFIG_BYTES} bytes"), []
+        try:
+            data = json.loads(hub.fetch_small(info.repo_id, info.commit, path, MAX_CONFIG_BYTES))
+        except HubError as exc:
+            return _Outcome(Status.FAILED, f"cannot read {path}: {exc}"), []
+        except ValueError:
+            return _Outcome(Status.FAILED, f"{path} is not valid JSON"), []
+        if not isinstance(data, dict):
+            return _Outcome(Status.FAILED, f"{path} is not a JSON object"), []
+        named = data.get("base_model_name_or_path")
+        revision = data.get("revision")
+        revision = revision if isinstance(revision, str) and revision.strip() else "main"
+        if not isinstance(named, str) or not named.strip():
+            return _Outcome(Status.FAILED, f"{path} names no base model", stop=True), []
+        repo = named.strip()
+        if not _HUB_REPO.fullmatch(repo) or ".." in repo:
+            if len(info.base_models) != 1:
+                return (
+                    _Outcome(
+                        Status.FAILED,
+                        f"{path} names {repo[:120]!r}, not a Hub repo, and the model card does "
+                        "not name a single base to use instead",
+                        stop=True,
+                    ),
+                    [],
+                )
+            notes.append(f"{path} names {repo[:120]!r}, not a Hub repo; using the card's base")
+            repo, revision = info.base_models[0], "main"
+        elif info.base_models and repo.lower() not in {b.lower() for b in info.base_models}:
+            notes.append(f"{path} names {repo}, the model card {', '.join(info.base_models)}")
+        if repo.lower() == info.repo_id.lower():
+            return _Outcome(Status.FAILED, f"{path} names the model itself as its base", True), []
+        try:
+            base = hub.model_info(repo, revision)
+        except HubError as exc:
+            if exc.kind == "not_found":
+                detail = f"the base {repo}@{revision} that {path} names is not on the Hub"
+                return _Outcome(Status.FAILED, detail, stop=True), []
+            if exc.kind == "unauthorized":
+                detail = (
+                    f"the base {repo} is gated or private: set HF_TOKEN for an account with access"
+                )
+                return _Outcome(Status.FAILED, detail), []
+            return _Outcome(Status.FAILED, f"cannot read the base {repo}: {exc}"), []
+        if _COMMIT.fullmatch(revision) and base.commit != revision:
+            detail = f"{path} asks for {repo}@{revision} but the Hub returned {base.commit}"
+            return _Outcome(Status.FAILED, detail, stop=True), []
+        if base.repo_id.lower() != repo.lower():
+            notes.append(f"{repo} now redirects to {base.repo_id}")
+        pinned.append(
+            AdapterBase(config=path, repo_id=base.repo_id, revision=revision, commit=base.commit)
+        )
+    shown = "; ".join(f"{b.repo_id} pinned at {b.commit[:12]}" for b in pinned)
+    if notes:
+        return _Outcome(Status.WARNING, f"{shown}; " + "; ".join(notes)), pinned
+    return _Outcome(Status.PASSED, f"{shown} ({len(pinned)} adapter config(s))"), pinned
 
 
 def _check_commit(repo_id: str, revision: str, info: ModelInfo) -> _Outcome:
