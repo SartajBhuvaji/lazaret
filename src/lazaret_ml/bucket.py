@@ -4,8 +4,10 @@ Two kinds:
 
 - ``s3://bucket/prefix/``: every object is written once. Before uploading, the bucket
   must have versioning on and, when ``storage.require_object_lock`` is set, object lock
-  with a default retention rule. Each object is written with ``If-None-Match: *``, so an
-  existing object is never replaced, and with a SHA-256 checksum that S3 checks.
+  with a default retention rule and a bucket policy that makes write-once hold for
+  everyone, not only for Lazaret (see :data:`WRITE_ONCE_POLICY`). Each object is written
+  with ``If-None-Match: *``, so an existing object is never replaced, and with the
+  SHA-256 taken when it was staged, which S3 checks against the bytes it receives.
 - ``file:///path/``: a folder, for local use and tests. No object lock, so it needs
   ``require_object_lock: false``. Files are created exclusively and never replaced.
 
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import re
 from pathlib import Path
@@ -33,14 +36,111 @@ class BucketError(Exception):
     """The bucket is unusable, refused a write, or already holds the target."""
 
 
+# The bucket policy statements that make write-once hold for every principal. A Deny is
+# needed: an Allow in a bucket policy does not limit what other principals' own IAM
+# policies grant. Following AWS's "enforce conditional writes" guidance, the put rule
+# applies only to object-creating requests (PutObject, CompleteMultipartUpload), so
+# CreateMultipartUpload and UploadPart, which cannot carry the header, still work.
+# Denying deletes stops a delete marker from making a key look free again.
+WRITE_ONCE_POLICY = [
+    {
+        "Sid": "LazaretWriteOnce",
+        "Effect": "Deny",
+        "Principal": "*",
+        "Action": "s3:PutObject",
+        "Resource": "arn:aws:s3:::BUCKET/PREFIX*",
+        "Condition": {
+            "Null": {"s3:if-none-match": "true"},
+            "Bool": {"s3:ObjectCreationOperation": "true"},
+        },
+    },
+    {
+        "Sid": "LazaretNoDeletes",
+        "Effect": "Deny",
+        "Principal": "*",
+        "Action": ["s3:DeleteObject", "s3:DeleteObjectVersion"],
+        "Resource": "arn:aws:s3:::BUCKET/PREFIX*",
+    },
+]
+
+
+def _listed(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _everyone(principal: object) -> bool:
+    return principal == "*" or (
+        isinstance(principal, dict) and "*" in _listed(principal.get("AWS"))
+    )
+
+
+def _covers(statement: dict[str, object], action: str, arn: str) -> bool:
+    actions = [a.lower() for a in _listed(statement.get("Action"))]
+    if not any(a in {action.lower(), "s3:*", "*"} for a in actions):
+        return False
+    resources = _listed(statement.get("Resource"))
+    return any(r == arn or (r.endswith("*") and arn.startswith(r[:-1])) for r in resources)
+
+
+def _condition(statement: dict[str, object], operator: str, key: str) -> str | None:
+    condition = statement.get("Condition")
+    if not isinstance(condition, dict):
+        return None
+    for op, values in condition.items():
+        if op.lower() == operator.lower() and isinstance(values, dict):
+            for k, v in values.items():
+                if k.lower() == key.lower():
+                    return str(_listed(v)[0] if isinstance(v, list) and v else v).lower()
+    return None
+
+
+def write_once_problems(policy_text: str, bucket: str, prefix: str) -> list[str]:
+    """What the bucket policy lacks to make the prefix write-once for everyone."""
+    try:
+        policy = json.loads(policy_text)
+    except ValueError:
+        return ["the bucket policy is not valid JSON"]
+    statements = policy.get("Statement", []) if isinstance(policy, dict) else []
+    statements = [statements] if isinstance(statements, dict) else statements
+    denies = [
+        st
+        for st in statements
+        if isinstance(st, dict) and st.get("Effect") == "Deny" and _everyone(st.get("Principal"))
+    ]
+    arn = f"arn:aws:s3:::{bucket}/{prefix}"
+    problems = []
+    if not any(
+        _covers(st, "s3:PutObject", arn)
+        and _condition(st, "Null", "s3:if-none-match") == "true"
+        and _condition(st, "Bool", "s3:ObjectCreationOperation") == "true"
+        and len(st.get("Condition", {})) == 2
+        for st in denies
+    ):
+        problems.append("no Deny on writes without If-None-Match for everyone")
+    if not any(
+        _covers(st, "s3:DeleteObject", arn)
+        and _covers(st, "s3:DeleteObjectVersion", arn)
+        and not st.get("Condition")
+        for st in denies
+    ):
+        problems.append("no Deny on deletes for everyone")
+    return problems
+
+
 class Bucket(Protocol):
     def describe(self) -> str:
         """Check the bucket is fit to hold promoted models; say what it is."""
         ...
 
-    def has_any(self, prefix: str) -> bool: ...
-
     def put(self, key: str, path: Path, sha256: str) -> None: ...
+
+    def matches(self, key: str, path: Path, sha256: str) -> bool | None:
+        """Whether an object already at ``key`` holds the same bytes as ``path`` (whose
+        SHA-256 is ``sha256``): None if there is no object. Raises BucketError if one is
+        there but cannot be compared."""
+        ...
 
     def url(self, key: str) -> str: ...
 
@@ -56,10 +156,6 @@ class FileBucket:
     def describe(self) -> str:
         self.root.mkdir(parents=True, exist_ok=True)
         return f"folder {self.root} (no object lock)"
-
-    def has_any(self, prefix: str) -> bool:
-        folder = self.root / prefix
-        return folder.exists() and any(folder.iterdir())
 
     def put(self, key: str, path: Path, sha256: str) -> None:
         target = self.root / key
@@ -77,6 +173,18 @@ class FileBucket:
         if digest.hexdigest() != sha256:
             raise BucketError(f"{key} changed while it was being copied")
         os.chmod(target, 0o444)
+
+    def matches(self, key: str, path: Path, sha256: str) -> bool | None:
+        target = self.root / key
+        if not target.exists():
+            return None
+        if not target.is_file():
+            raise BucketError(f"{key} is in the bucket and is not a file")
+        digest = hashlib.sha256()
+        with target.open("rb") as handle:
+            while chunk := handle.read(1024 * 1024):
+                digest.update(chunk)
+        return digest.hexdigest() == sha256
 
     def url(self, key: str) -> str:
         return self.root.resolve().as_uri().rstrip("/") + "/" + key
@@ -116,16 +224,22 @@ class S3Bucket:
             )
         period = retention.get("Days") or retention.get("Years")
         unit = "days" if retention.get("Days") else "years"
-        return f"s3://{self.bucket}, versioned, object lock {retention['Mode']} {period} {unit}"
-
-    def has_any(self, prefix: str) -> bool:
         try:
-            found = self.client.list_objects_v2(
-                Bucket=self.bucket, Prefix=self.prefix + prefix, MaxKeys=1
+            policy = self.client.get_bucket_policy(Bucket=self.bucket)["Policy"]
+        except Exception as exc:  # NoSuchBucketPolicy is an error response
+            raise BucketError(
+                f"bucket {self.bucket} has no write-once bucket policy: {_reason(exc)}"
+            ) from None
+        problems = write_once_problems(policy, self.bucket, self.prefix)
+        if problems:
+            raise BucketError(
+                f"bucket {self.bucket} policy does not make {self.prefix or '/'} write-once: "
+                + "; ".join(problems)
             )
-        except Exception as exc:
-            raise BucketError(f"cannot list the bucket: {_reason(exc)}") from None
-        return bool(found.get("KeyCount"))
+        return (
+            f"s3://{self.bucket}, versioned, object lock {retention['Mode']} {period} {unit}, "
+            "write-once policy"
+        )
 
     def put(self, key: str, path: Path, sha256: str) -> None:
         full = self.prefix + key
@@ -140,7 +254,7 @@ class S3Bucket:
                         IfNoneMatch="*",
                     )
             else:
-                self._put_parts(full, path)
+                self._put_parts(full, path, sha256)
         except BucketError:
             raise
         except Exception as exc:
@@ -150,16 +264,36 @@ class S3Bucket:
                 ) from None
             raise BucketError(f"upload of {key} failed: {_reason(exc)}") from None
 
-    def _put_parts(self, key: str, path: Path) -> None:
+    def matches(self, key: str, path: Path, sha256: str) -> bool | None:
+        try:
+            head = self.client.head_object(
+                Bucket=self.bucket, Key=self.prefix + key, ChecksumMode="ENABLED"
+            )
+        except Exception as exc:
+            if _reason(exc).split(":")[0] in {"404", "NoSuchKey", "NotFound"}:
+                return None
+            raise BucketError(f"cannot check {key}: {_reason(exc)}") from None
+        checksum = head.get("ChecksumSHA256")
+        if not isinstance(checksum, str):
+            raise BucketError(f"{key} is in the bucket without a SHA-256 checksum")
+        if head.get("ContentLength") != path.stat().st_size:
+            return False
+        if "-" in checksum:  # a multipart object: a checksum of its parts' checksums
+            return checksum == _parts_checksum(path)
+        return checksum == _sha256_b64(sha256)
+
+    def _put_parts(self, key: str, path: Path, sha256: str) -> None:
         upload = self.client.create_multipart_upload(
             Bucket=self.bucket, Key=key, ChecksumAlgorithm="SHA256"
         )
         upload_id = upload["UploadId"]
         parts = []
+        whole = hashlib.sha256()
         try:
             with path.open("rb") as handle:
                 number = 1
                 while chunk := handle.read(PART_SIZE):
+                    whole.update(chunk)
                     digest = base64.b64encode(hashlib.sha256(chunk).digest()).decode()
                     done = self.client.upload_part(
                         Bucket=self.bucket,
@@ -173,6 +307,8 @@ class S3Bucket:
                         {"PartNumber": number, "ETag": done["ETag"], "ChecksumSHA256": digest}
                     )
                     number += 1
+            if whole.hexdigest() != sha256:
+                raise BucketError(f"{key} changed after it was staged")
             self.client.complete_multipart_upload(
                 Bucket=self.bucket,
                 Key=key,
@@ -186,6 +322,17 @@ class S3Bucket:
 
     def url(self, key: str) -> str:
         return f"s3://{self.bucket}/{self.prefix}{key}"
+
+
+def _parts_checksum(path: Path) -> str:
+    """The checksum S3 reports for a file uploaded in PART_SIZE parts with SHA-256."""
+    digests = b""
+    count = 0
+    with path.open("rb") as handle:
+        while chunk := handle.read(PART_SIZE):
+            digests += hashlib.sha256(chunk).digest()
+            count += 1
+    return f"{base64.b64encode(hashlib.sha256(digests).digest()).decode()}-{count}"
 
 
 def _reason(exc: Exception) -> str:
