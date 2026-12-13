@@ -5,6 +5,16 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The gated Llama and Gemma chat templates in `known_templates.json`.
+
+### Changed
+
+- TensorBoard training logs (`events.out.tfevents.*`) are left out and listed instead of
+  failing the resolve step. Like other runtimes' copies of the weights they are never
+  promoted, and since nothing loads them as a model they are not downloaded or scanned.
+
 ## [0.7.0] - 2026-12-13
 
 ### Added
