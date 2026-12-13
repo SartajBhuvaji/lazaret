@@ -131,6 +131,24 @@ hidden system prompt, so the approver sees it. A lint finding of a threat, or a 
 the Jinja sandbox blocked, fails the run in every case. Template texts are saved to
 `runs/<id>/templates/` for review.
 
+## PEFT adapters
+
+A PEFT adapter (LoRA and the like) is loaded on top of a base model that its
+`adapter_config.json` names by repo name only, so it would be used with whatever that
+name points to on the day it is loaded. Step 1 pins it: the `adapter-base` check reads
+each adapter config, resolves the base to a commit, and records `repo@commit` in the run
+and the manifest (`lazaret:adapter_base`).
+
+- A base that is not on the Hub, a config that names no base, or a pinned revision that
+  does not match fails and stops the run. A base that cannot be read (gated, no
+  `HF_TOKEN`) fails without stopping it.
+- A base given as a local path is replaced by the model card's `base_model` when the
+  card names exactly one, with a warning; a base that differs from the card's is a
+  warning too.
+
+Load the base at the pinned commit (`revision=` in transformers), and run the base
+through Lazaret as well: the adapter's checks do not cover the base's own files.
+
 ## Weight diff
 
 For a fine-tune, step 5 compares the weights with the base model its card names. It pins

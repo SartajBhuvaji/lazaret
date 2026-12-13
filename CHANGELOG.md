@@ -5,6 +5,13 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- PEFT adapters: the base model each `adapter_config.json` names is pinned to a commit
+  in step 1 (`adapter-base` check) and recorded in the run and the manifest. A base that
+  is missing from the Hub or names nothing fails; a local path or a base that differs
+  from the model card is a warning.
+
 ## [0.20.0] - 2026-12-13
 
 ### Added
