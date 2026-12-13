@@ -8,6 +8,7 @@ from typing import Any
 
 from lazaret_ml.config import Config
 from lazaret_ml.hub import Account, HubError, ModelInfo, RepoFile
+from lazaret_ml.monitor import Event, MonitorReport
 from lazaret_ml.sandbox import SandboxSetupError, TaskOutput
 
 NOW = datetime(2026, 12, 12, tzinfo=UTC)
@@ -127,6 +128,33 @@ SELFTEST_OK = {
     ],
 }
 HUB_LOG = [{"host": "huggingface.co", "port": 443, "allowed": True, "reason": "allowed"}]
+SELFTEST_CID = "1" * 64
+DOWNLOAD_CID = "2" * 64
+PROXY = "172.18.0.2:3128"
+
+
+def selftest_events() -> list[Event]:
+    return [
+        Event(
+            "start", SELFTEST_CID, "python", {"args": ["python", "-I", "-m", "lazaret_ml.worker"]}
+        ),
+        Event("socket", SELFTEST_CID, "python", {"family": "inet"}),
+        Event("connect", SELFTEST_CID, "python", {"address": "169.254.169.254:80"}),
+        Event("open", SELFTEST_CID, "python", {"path": "/etc/lazaret-selftest", "flags": 0o101}),
+    ]
+
+
+def download_events() -> list[Event]:
+    return [
+        Event(
+            "start", DOWNLOAD_CID, "python", {"args": ["python", "-I", "-m", "lazaret_ml.worker"]}
+        ),
+        Event("thread", DOWNLOAD_CID, "python", {"flags": 0x10000}),
+        Event("socket", DOWNLOAD_CID, "python", {"family": "inet"}),
+        Event("connect", DOWNLOAD_CID, "python", {"address": PROXY}),
+        Event("open", DOWNLOAD_CID, "python", {"path": "/quarantine/files/x", "flags": 0o1101}),
+        Event("open", DOWNLOAD_CID, "python", {"path": "/usr/lib/ssl/cert.pem", "flags": 0}),
+    ]
 
 
 @dataclass
@@ -139,6 +167,12 @@ class FakeSandbox:
     proxy_log: list[dict[str, Any]] = field(default_factory=lambda: list(HUB_LOG))
     extra_files: dict[str, bytes] = field(default_factory=dict)
     jobs: list[dict[str, Any]] = field(default_factory=list)
+    selftest_report: MonitorReport = field(
+        default_factory=lambda: MonitorReport(events=selftest_events(), connections=1)
+    )
+    download_report: MonitorReport = field(
+        default_factory=lambda: MonitorReport(events=download_events(), connections=1)
+    )
 
     def describe(self) -> str:
         if self.setup_error:
@@ -148,7 +182,9 @@ class FakeSandbox:
     def run_task(self, job: dict[str, Any], quarantine: Path, egress: bool) -> TaskOutput:
         self.jobs.append(job)
         if job["task"] == "selftest":
-            return TaskOutput(self.selftest)
+            return TaskOutput(
+                self.selftest, monitor=self.selftest_report, container_id=SELFTEST_CID
+            )
         results = []
         for spec in job["files"]:
             path = quarantine / "files" / spec["path"]
@@ -162,4 +198,11 @@ class FakeSandbox:
             (quarantine / rel).parent.mkdir(parents=True, exist_ok=True)
             (quarantine / rel).write_bytes(data)
         ok = all(r["ok"] for r in results)
-        return TaskOutput({"task": "download", "ok": ok, "files": results}, None, self.proxy_log)
+        return TaskOutput(
+            {"task": "download", "ok": ok, "files": results},
+            None,
+            self.proxy_log,
+            monitor=self.download_report,
+            container_id=DOWNLOAD_CID,
+            proxy_address=PROXY,
+        )
