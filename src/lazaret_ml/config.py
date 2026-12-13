@@ -33,6 +33,7 @@ SECRET_NAMES = (
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
     "REVIEW_MODEL_API_KEY",
+    "LAZARET_SIGNING_KEY_PASSWORD",
 )
 
 Format = Literal["safetensors", "gguf", "pytorch-pickle"]
@@ -60,10 +61,14 @@ class StorageConfig(_Strict):
 
     @model_validator(mode="after")
     def _check_buckets(self) -> StorageConfig:
-        trusted = _s3_prefix(self.trusted_bucket, "trusted_bucket")
-        quarantine = _s3_prefix(self.quarantine_bucket, "quarantine_bucket")
+        trusted = _bucket_prefix(self.trusted_bucket, "trusted_bucket")
+        quarantine = _bucket_prefix(self.quarantine_bucket, "quarantine_bucket")
         if trusted.startswith(quarantine) or quarantine.startswith(trusted):
             raise ValueError("trusted_bucket and quarantine_bucket must not overlap")
+        if trusted.startswith("file://") and self.require_object_lock:
+            raise ValueError(
+                "a file:// trusted_bucket has no object lock; set require_object_lock: false"
+            )
         return self
 
 
@@ -112,6 +117,19 @@ class SandboxConfig(_Strict):
     monitor_config: Path = Path("/etc/lazaret/gvisor-trace.json")
 
 
+class SigningConfig(_Strict):
+    # key: an elliptic-curve private key in PEM (encrypted keys read their password
+    # from LAZARET_SIGNING_KEY_PASSWORD). sigstore: keyless, with ambient OIDC
+    # credentials such as a CI job's.
+    method: Literal["key", "sigstore"] = "key"
+    key_file: Path | None = None
+    # For checking the signature before upload. With method key, derived from
+    # key_file when unset. With sigstore, the expected signer and its issuer.
+    public_key_file: Path | None = None
+    identity: str | None = None
+    oidc_issuer: str | None = None
+
+
 class Config(_Strict):
     storage: StorageConfig
     policy: PolicyConfig
@@ -119,6 +137,7 @@ class Config(_Strict):
     scan: ScanConfig = ScanConfig()
     templates: TemplateConfig = TemplateConfig()
     sandbox: SandboxConfig = SandboxConfig()
+    signing: SigningConfig = SigningConfig()
     review_model: str | None = None
     runs_dir: Path = Path("runs")
 
@@ -211,10 +230,13 @@ def load_settings(
     )
 
 
-def _s3_prefix(url: str, name: str) -> str:
-    if not url.startswith("s3://") or len(url) <= len("s3://"):
-        raise ValueError(f"{name} must be an s3:// URL")
-    return url if url.endswith("/") else url + "/"
+def _bucket_prefix(url: str, name: str) -> str:
+    """An s3:// URL, or a file:// URL with an absolute path for local use."""
+    if url.startswith("s3://") and len(url) > len("s3://"):
+        return url if url.endswith("/") else url + "/"
+    if url.startswith("file:///") or (url.startswith("file://") and url[7:8].isalpha()):
+        return url if url.endswith("/") else url + "/"
+    raise ValueError(f"{name} must be an s3:// URL, or file:// with an absolute path")
 
 
 def _reject_secrets(node: object, path: Path, where: str = "") -> None:

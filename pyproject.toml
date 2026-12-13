@@ -34,7 +34,16 @@ Changelog = "https://github.com/SartajBhuvaji/lazaret/blob/main/CHANGELOG.md"
 Issues = "https://github.com/SartajBhuvaji/lazaret/issues"
 
 [project.optional-dependencies]
+# The promote step: signing and the S3 trusted bucket. Only that step imports these.
+promote = [
+    "boto3>=1.35",
+    "model-signing>=1.1",
+    # model-signing imports OpenSSL but does not declare it.
+    "pyopenssl>=24",
+]
 dev = [
+    "lazaret-ml[promote]",
+    "cyclonedx-python-lib[json-validation]>=11",
     "ruff>=0.14",
     "mypy>=1.13",
     "pytest>=8.0",
@@ -118,3 +127,12 @@ strict = true
 warn_unreachable = true
 pretty = true
 plugins = ["pydantic.mypy"]
+
+# boto3 ships no types, and model-signing's Config constructors are unannotated.
+[[tool.mypy.overrides]]
+module = ["boto3", "boto3.*", "botocore.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["lazaret_ml.promote", "test_promote"]
+disallow_untyped_calls = false
