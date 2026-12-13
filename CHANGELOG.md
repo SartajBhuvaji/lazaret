@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-13
+
 ### Fixed
 
 - Approvals were counted as entries: one person approving twice met `required: 2`, anyone
