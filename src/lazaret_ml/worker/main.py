@@ -40,7 +40,7 @@ import httpx
 
 from lazaret_ml.formats import headers
 from lazaret_ml.formats.tensors import TensorError
-from lazaret_ml.worker import rebuild, templates, weightdiff
+from lazaret_ml.worker import detonate, rebuild, templates, weightdiff
 
 QUARANTINE = Path("/quarantine")
 FILES_DIR = "files"
@@ -324,6 +324,13 @@ def main(argv: list[str] | None = None) -> int:
             }
         except (OSError, ValueError, TensorError, headers.HeaderError) as exc:
             output = {"task": task, "ok": False, "error": str(exc)[:500]}
+    elif task == "detonate":
+        name = str(job["file"])
+        target = (QUARANTINE / FILES_DIR / name).resolve()
+        if not target.is_relative_to((QUARANTINE / FILES_DIR).resolve()):
+            raise SystemExit(f"file {name!r} is outside the quarantine")
+        seconds = int(job.get("seconds", 60))
+        output = {"task": task, "file": name, **detonate.detonate(target, seconds)}
     else:
         output = {"task": task, "ok": False, "error": f"unknown task {task!r}"}
     sys.stdout.write(json.dumps(output) + "\n")
