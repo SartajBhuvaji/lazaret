@@ -1,0 +1,291 @@
+"""Step 2: download the pinned files into quarantine, inside the sandbox.
+
+Checks:
+
+- ``sandbox``: the sandbox is set up and its self-test passes (gVisor, not root, no
+  secrets, read-only root, no direct route out, proxy reaches only Hugging Face).
+- ``download``: every file to be checked was fetched.
+- ``hashes``: the host hashes each file again and compares it with the Hub's listing
+  at the pinned commit: sha256 for large (LFS) files, the git blob id for the rest.
+- ``files``: quarantine holds exactly the expected files: nothing extra, no links.
+- ``egress``: every connection the download tried went to Hugging Face.
+
+The files are written and hashed, never parsed. A failure in any check is never a pass;
+a sandbox that cannot be set up is a setup failure, and nothing falls back to the host.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from lazaret_ml.config import Config, Secrets
+from lazaret_ml.hub import HubClient, HubError, resolve_url
+from lazaret_ml.runs import Check, PinnedFile, RunState, Status
+from lazaret_ml.sandbox import Sandbox, SandboxSetupError
+
+FILES_DIR = "files"
+CHECKS = ("sandbox", "download", "hashes", "files", "egress")
+# Small files of gated models are fetched by the host, as bytes only, up to this size.
+HOST_FETCH_MAX_BYTES = 10 * 1024 * 1024
+GB = 1024**3
+# Proxy log reasons that are network trouble rather than a refused destination.
+NETWORK_TROUBLE = frozenset({"allowed", "cannot resolve", "cannot connect"})
+
+
+@dataclass
+class _Outcome:
+    status: Status
+    detail: str
+
+
+def files_to_download(run: RunState, config: Config) -> tuple[list[PinnedFile], list[PinnedFile]]:
+    """Files to fetch, and left-out files that are too large to scan."""
+    wanted, not_scanned = [], []
+    limit = config.scan.left_out_max_gb * GB
+    for file in run.files:
+        if file.kind == "unsupported":
+            continue
+        if file.left_out and (not config.scan.left_out_files or file.size > limit):
+            not_scanned.append(file)
+            continue
+        wanted.append(file)
+    return wanted, not_scanned
+
+
+def run_download(
+    run: RunState,
+    config: Config,
+    secrets: Secrets,
+    hub: HubClient,
+    sandbox: Sandbox,
+    quarantine: Path,
+) -> None:
+    step = run.step("download")
+    if step.status is Status.SKIPPED or run.stopped is not None or run.source.commit is None:
+        return
+    commit = run.source.commit
+    step.status = Status.RUNNING
+    step.checks = []
+    results: dict[str, _Outcome] = {}
+
+    def record(name: str, outcome: _Outcome) -> None:
+        results[name] = outcome
+        step.checks.append(Check(name=name, status=outcome.status, detail=outcome.detail))
+
+    def not_run(reason: str) -> None:
+        for name in CHECKS:
+            if name not in results:
+                record(name, _Outcome(Status.FAILED, f"not run: {reason}"))
+        step.finish()
+
+    wanted, not_scanned = files_to_download(run, config)
+
+    # 1. The sandbox, proved before any untrusted byte arrives.
+    try:
+        description = sandbox.describe()
+        selftest = sandbox.run_task({"task": "selftest"}, quarantine, egress=True)
+    except SandboxSetupError as exc:
+        record("sandbox", _Outcome(Status.FAILED, f"setup: {exc}"))
+        not_run("no sandbox")
+        return
+    record("sandbox", _selftest_outcome(description, selftest.result, selftest.error))
+    if results["sandbox"].status is Status.FAILED:
+        not_run("sandbox self-test failed")
+        return
+
+    # 2. Links. Public files use the plain resolve link; gated and private models get
+    # signed links from the host, so the token never enters the sandbox.
+    needs_token = run.source.gated or run.source.private
+    jobs: list[dict[str, Any]] = []
+    host_fetch: list[PinnedFile] = []
+    if needs_token and secrets.get("HF_TOKEN") is None:
+        record("download", _Outcome(Status.FAILED, "setup: gated or private model needs HF_TOKEN"))
+        not_run("no HF_TOKEN")
+        return
+    try:
+        for file in wanted:
+            url = resolve_url(run.source.repo_id, commit, file.path)
+            if needs_token:
+                signed = hub.signed_url(run.source.repo_id, commit, file.path)
+                if signed is None:
+                    host_fetch.append(file)
+                    continue
+                url = signed
+            jobs.append({"path": file.path, "size": file.size, "url": url})
+    except HubError as exc:
+        record("download", _Outcome(Status.FAILED, f"cannot get download links: {exc}"))
+        not_run("no download links")
+        return
+
+    # 3. Download in the sandbox; small gated files as bytes on the host.
+    errors: list[str] = []
+    proxy_log: list[dict[str, Any]] = []
+    if jobs:
+        try:
+            output = sandbox.run_task({"task": "download", "files": jobs}, quarantine, egress=True)
+        except SandboxSetupError as exc:
+            record("download", _Outcome(Status.FAILED, f"setup: {exc}"))
+            not_run("no sandbox")
+            return
+        proxy_log = output.proxy_log
+        if output.error or output.result is None:
+            errors.append(output.error or "no result")
+        else:
+            for item in output.result.get("files", []):
+                if isinstance(item, dict) and not item.get("ok"):
+                    errors.append(f"{item.get('path')}: {item.get('error')}")
+    errors.extend(_host_fetch(hub, run.source.repo_id, commit, host_fetch, quarantine))
+
+    detail = f"{len(wanted)} file(s), {_size(sum(f.size for f in wanted))}"
+    if host_fetch:
+        detail += f"; {len(host_fetch)} small gated file(s) fetched by the host as bytes"
+    if not_scanned:
+        detail += f"; {len(not_scanned)} left-out file(s) too large, not scanned"
+    if errors:
+        record("download", _Outcome(Status.FAILED, "; ".join(errors[:5])))
+    else:
+        record("download", _Outcome(Status.PASSED, detail))
+
+    # 4. Checked again on the host, whatever the sandbox said.
+    record("hashes", _check_hashes(wanted, quarantine / FILES_DIR))
+    record("files", _check_files(wanted, quarantine))
+    record("egress", _check_egress(proxy_log))
+
+    verified = results["hashes"].status is Status.PASSED
+    for file in wanted:
+        file.downloaded = verified
+    step.finish()
+
+
+def _selftest_outcome(
+    description: str, result: dict[str, Any] | None, error: str | None
+) -> _Outcome:
+    if error or result is None:
+        return _Outcome(Status.FAILED, f"self-test did not finish: {error or 'no result'}")
+    checks = result.get("checks")
+    if not isinstance(checks, list) or not checks:
+        return _Outcome(Status.FAILED, "self-test returned no checks")
+    if not all(isinstance(c, dict) for c in checks):
+        return _Outcome(Status.FAILED, "self-test result is malformed")
+    failed = [
+        f"{c.get('name')}: {c.get('detail')}"
+        for c in checks
+        if not (isinstance(c, dict) and c.get("ok") is True)
+    ]
+    if failed or result.get("ok") is not True:
+        return _Outcome(Status.FAILED, "self-test failed: " + "; ".join(failed or ["not ok"]))
+    kernel = next((c.get("detail") for c in checks if c.get("name") == "gvisor"), "")
+    return _Outcome(Status.PASSED, f"{description}; {kernel}; {len(checks)} self-checks passed")
+
+
+def _host_fetch(
+    hub: HubClient, repo_id: str, commit: str, files: list[PinnedFile], quarantine: Path
+) -> list[str]:
+    errors = []
+    base = quarantine / FILES_DIR
+    for file in files:
+        if file.size > HOST_FETCH_MAX_BYTES:
+            errors.append(f"{file.path}: no signed link and too large to fetch on the host")
+            continue
+        target = base / file.path
+        if base.resolve() not in target.resolve().parents:
+            errors.append(f"{file.path}: path leaves the quarantine folder")
+            continue
+        try:
+            data = hub.fetch_small(repo_id, commit, file.path, HOST_FETCH_MAX_BYTES)
+        except HubError as exc:
+            errors.append(f"{file.path}: {exc}")
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            with os.fdopen(os.open(target, flags, 0o640), "wb") as out:
+                out.write(data)
+        except OSError as exc:
+            errors.append(f"{file.path}: cannot write: {exc.strerror}")
+    return errors
+
+
+def hash_file(path: Path, size: int) -> tuple[int, str, str]:
+    """Bytes read, sha256, and git blob sha1 (as if the file were ``size`` long)."""
+    sha256 = hashlib.sha256()
+    blob = hashlib.sha1(f"blob {size}\0".encode(), usedforsecurity=False)
+    total = 0
+    with path.open("rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            total += len(chunk)
+            sha256.update(chunk)
+            blob.update(chunk)
+    return total, sha256.hexdigest(), blob.hexdigest()
+
+
+def _check_hashes(files: list[PinnedFile], base: Path) -> _Outcome:
+    bad = []
+    for file in files:
+        path = base / file.path
+        if path.is_symlink() or not path.is_file():
+            bad.append(f"{file.path}: missing")
+            continue
+        size, sha256, blob = hash_file(path, file.size)
+        if size != file.size:
+            bad.append(f"{file.path}: {size} bytes, expected {file.size}")
+        elif file.sha256 is not None:
+            if sha256 != file.sha256:
+                bad.append(f"{file.path}: sha256 does not match the Hub")
+        elif blob != file.blob_id:
+            bad.append(f"{file.path}: git blob id does not match the Hub")
+    if bad:
+        more = f" (+{len(bad) - 5} more)" if len(bad) > 5 else ""
+        return _Outcome(Status.FAILED, "; ".join(bad[:5]) + more)
+    return _Outcome(Status.PASSED, f"{len(files)} file(s) match the pinned commit")
+
+
+def _check_files(files: list[PinnedFile], quarantine: Path) -> _Outcome:
+    expected = {f"{FILES_DIR}/{f.path}" for f in files}
+    found, links = set(), []
+    for root, dirs, names in os.walk(quarantine, followlinks=False):
+        for name in [*dirs, *names]:
+            path = Path(root) / name
+            rel = path.relative_to(quarantine).as_posix()
+            if path.is_symlink():
+                links.append(rel)
+            elif path.is_file():
+                found.add(rel)
+    extra = sorted(found - expected)
+    problems = []
+    if links:
+        problems.append("links in quarantine: " + ", ".join(sorted(links)[:5]))
+    if extra:
+        problems.append("unexpected files: " + ", ".join(extra[:5]))
+    if problems:
+        return _Outcome(Status.FAILED, "; ".join(problems))
+    return _Outcome(Status.PASSED, "quarantine holds only the expected files")
+
+
+def _check_egress(log: list[dict[str, Any]]) -> _Outcome:
+    refused = sorted(
+        {
+            f"{e.get('host')}:{e.get('port')} ({e.get('reason')})"
+            for e in log
+            if e.get("allowed") is not True and e.get("reason") not in NETWORK_TROUBLE
+        }
+    )
+    allowed = sorted({str(e.get("host")) for e in log if e.get("allowed") is True})
+    if refused:
+        return _Outcome(Status.FAILED, "tried to reach: " + ", ".join(refused[:10]))
+    if not log:
+        return _Outcome(Status.PASSED, "no connections")
+    return _Outcome(Status.PASSED, f"{len(log)} connection(s), only to {', '.join(allowed)}")
+
+
+def _size(n: int) -> str:
+    value = float(n)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024 or unit == "GB":
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{n} B"  # pragma: no cover
