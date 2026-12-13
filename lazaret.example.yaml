@@ -22,6 +22,11 @@ scan:
   # Larger left-out files are not downloaded and are marked "not scanned".
   left_out_max_gb: 20
 
+templates:
+  # A file of approved chat template hashes, one sha256 per line ('#' starts a
+  # comment), for example template-allowlist.txt. null: no approved templates yet.
+  allowlist: null
+
 sandbox:
   # Built with `lazaret sandbox build`. Leave unset to use the default tag.
   # image: lazaret-worker:0.4.0

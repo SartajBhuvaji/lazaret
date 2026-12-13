@@ -22,8 +22,8 @@ promotion.
 
 ## Status
 
-Early. `lazaret request` runs steps 1 to 3: resolve and pin, the sandboxed download, and the
-static scans. The later steps are not built yet.
+Early. `lazaret request` runs steps 1 to 4: resolve and pin, the sandboxed download, the
+static scans and the chat template check. The later steps are not built yet.
 
 Each check ends as passed, warning, failed or skipped. A warning means suspicious but not
 necessarily wrong: the run carries on, but it cannot be promoted until an approver signs off.
@@ -72,6 +72,23 @@ and GGUF needs gguf-radar and ModelAudit. A scanner that errors, times out or pr
 something unreadable fails. Left-out files in other runtimes' formats are scanned by
 ModelAudit, and a finding in one fails the run.
 
+## Chat templates
+
+Every chat template in the model (`tokenizer_config.json`, `chat_template.jinja`,
+`chat_template.json`, `additional_chat_templates/`, GGUF metadata) is checked in the sandbox.
+A template passes if it is the base model's template (from the model card's `base_model`), a
+known family's template once whitespace is ignored (`src/lazaret_ml/known_templates.json`,
+built by `scripts/known-templates.py`), or on the approved list in `templates.allowlist`.
+Anything else is a warning that needs sign-off.
+
+Every template is also linted and test-rendered. The lint uses gguf-radar's template analyser
+plus Lazaret's own rules: no loading other templates, no private attributes, no names that
+reach the OS. The test conversations are rendered in Jinja's sandbox. For a new template, the
+report lists any text the template adds besides the messages and special tokens, such as a
+hidden system prompt, so the approver sees it. A lint finding of a threat, or a render that
+the Jinja sandbox blocked, fails the run in every case. Template texts are saved to
+`runs/<id>/templates/` for review.
+
 ## Running the sandbox
 
 This needs Linux. On Windows, use WSL2 with Ubuntu and run Lazaret inside it:
@@ -101,8 +118,9 @@ Every command takes `--json`.
 | --- | --- |
 | `src/lazaret_ml/` | package: `cli.py`, `config.py`, `runs.py`, `source.py`, `hub.py`, `resolve.py`, `download.py`, `scan.py` |
 | `src/lazaret_ml/` | scans: `scanners.py` (adapters), `headers.py` (safetensors checks), `worker-requirements.txt` (image packages, hash-locked) |
+| `src/lazaret_ml/` | templates: `template_check.py` (the step), `templates.py` and `gguf_meta.py` (inside the sandbox), `known_templates.json` |
 | `src/lazaret_ml/` | sandbox: `sandbox.py` and `monitor.py` (host side), `worker.py` and `proxy.py` (inside containers) |
-| `scripts/` | `setup-wsl-sandbox.sh`, `gvisor-trace.json` (what gVisor reports) |
+| `scripts/` | `setup-wsl-sandbox.sh`, `gvisor-trace.json` (what gVisor reports), `known-templates.py` |
 | `tests/` | pytest suite; `tox -e sandbox` runs the tests that start real containers |
 
 ## Development
