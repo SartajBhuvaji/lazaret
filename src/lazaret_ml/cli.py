@@ -25,6 +25,7 @@ from lazaret_ml.config import (
 )
 from lazaret_ml.download import files_to_download, run_download
 from lazaret_ml.hub import HttpHubClient, HubClient
+from lazaret_ml.rebuild_step import run_rebuild
 from lazaret_ml.resolve import TRAINING_LOG_KIND, run_resolve
 from lazaret_ml.runs import (
     STEP_IDS,
@@ -160,6 +161,8 @@ def request(
         store.save(run)
         templates_dir = store.path(run.run_id).parent / "templates"
         run_template(run, settings.config, hub, sandbox, quarantine, templates_dir)
+        store.save(run)
+        run_rebuild(run, sandbox, quarantine)
     finally:
         store.save(run)
         close = getattr(hub, "close", None)
@@ -168,7 +171,7 @@ def request(
 
     _report(run, settings, json_out)
     if not json_out:
-        typer.echo("Steps after the template check are not built yet.", err=True)
+        typer.echo("The weight diff, GPU test and promote steps are not built yet.", err=True)
 
 
 @sandbox_app.command("build")

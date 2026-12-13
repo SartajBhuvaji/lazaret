@@ -85,9 +85,15 @@ class _Activity:
 def prove_read_only_sandbox(sandbox: Sandbox, quarantine: Path) -> _Outcome:
     """Self-test a sandbox with no network and quarantine read-only. Raises
     SandboxSetupError if it cannot start."""
+    return prove_sandbox(sandbox, quarantine, read_only=True)
+
+
+def prove_sandbox(sandbox: Sandbox, quarantine: Path, read_only: bool) -> _Outcome:
+    """Self-test a sandbox with no network, and quarantine read-only or writable as the
+    task will have it. Raises SandboxSetupError if it cannot start."""
     description = sandbox.describe()
     selftest = sandbox.run_task(
-        {"task": "selftest", "read_only": True}, quarantine, egress=False, read_only=True
+        {"task": "selftest", "read_only": read_only}, quarantine, egress=False, read_only=read_only
     )
     outcome = _selftest_outcome(description, selftest.result, selftest.error)
     if outcome.status is Status.PASSED:

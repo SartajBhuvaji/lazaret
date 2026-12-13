@@ -22,8 +22,9 @@ promotion.
 
 ## Status
 
-Early. `lazaret request` runs steps 1 to 4: resolve and pin, the sandboxed download, the
-static scans and the chat template check. The later steps are not built yet.
+Early. `lazaret request` runs steps 1 to 4 and step 7: resolve and pin, the sandboxed
+download, the static scans, the chat template check and the rebuild. The weight diff, GPU
+test and promote steps are not built yet.
 
 Each check ends as passed, warning, failed or skipped. A warning means suspicious but not
 necessarily wrong: the run carries on, but it cannot be promoted until an approver signs off.
@@ -91,6 +92,26 @@ hidden system prompt, so the approver sees it. A lint finding of a threat, or a 
 the Jinja sandbox blocked, fails the run in every case. Template texts are saved to
 `runs/<id>/templates/` for review.
 
+## Rebuild
+
+Every weight file is written again by Lazaret, in a sandbox, under `quarantine/rebuilt/`:
+
+- PyTorch pickle checkpoints become safetensors. They are read with an unpickler that only
+  knows the functions PyTorch uses to rebuild tensors, so any other code in the pickle is an
+  error rather than something that runs. `pytorch_model.bin` becomes `model.safetensors`
+  (shards keep their numbering, with a new `model.safetensors.index.json`). Where a folder
+  also has safetensors weights, its pickle files are dropped and the safetensors copy is
+  used.
+- Safetensors files are written again, sorted and packed.
+- GGUF files are written in canonical form: 32-byte alignment, zeroed padding, nothing after
+  the last tensor, negative-zero scales set to +0, and the quants under a zero scale
+  cleared. Tensor types without a known block layout (the IQ types, for now) fail.
+
+Each tensor's name, dtype, shape and SHA256 are recorded while reading the source, then a
+second container with quarantine read-only parses the rebuilt files and hashes them again.
+Any difference fails the run. Hidden bytes found in a GGUF file (data under a zero scale, in
+padding or after the last tensor) are cleared, and are a warning that needs sign-off.
+
 ## Running the sandbox
 
 This needs Linux. On Windows, use WSL2 with Ubuntu and run Lazaret inside it:
@@ -121,6 +142,7 @@ Every command takes `--json`.
 | `src/lazaret_ml/` | package: `cli.py`, `config.py`, `runs.py`, `source.py`, `hub.py`, `resolve.py`, `download.py`, `scan.py` |
 | `src/lazaret_ml/` | scans: `scanners.py` (adapters), `headers.py` (safetensors checks), `worker-requirements.txt` (image packages, hash-locked) |
 | `src/lazaret_ml/` | templates: `template_check.py` (the step), `templates.py` and `gguf_meta.py` (inside the sandbox), `known_templates.json` |
+| `src/lazaret_ml/` | rebuild: `rebuild_step.py` (the step), `rebuild.py`, `tensors.py` and `gguf_file.py` (inside the sandbox) |
 | `src/lazaret_ml/` | sandbox: `sandbox.py` and `monitor.py` (host side), `worker.py` and `proxy.py` (inside containers) |
 | `scripts/` | `setup-wsl-sandbox.sh`, `gvisor-trace.json` (what gVisor reports), `known-templates.py` |
 | `tests/` | pytest suite; `tox -e sandbox` runs the tests that start real containers |
