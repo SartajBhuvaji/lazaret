@@ -22,8 +22,11 @@ promotion.
 
 ## Status
 
-Early. The command line, config loading and run state are in place. No checks yet: a run is
-recorded but stays pending.
+Early. `lazaret request` runs step 1, resolve and pin. The later steps are not built yet.
+
+Each check ends as passed, warning, failed or skipped. A warning means suspicious but not
+necessarily wrong: the run carries on, but it cannot be promoted until an approver signs off.
+A failure or a skipped check always blocks promotion.
 
 ## Install
 
@@ -51,7 +54,7 @@ Every command takes `--json`.
 
 | Path | Contents |
 | --- | --- |
-| `src/lazaret_ml/` | package: `cli.py`, `config.py`, `runs.py`, `source.py` |
+| `src/lazaret_ml/` | package: `cli.py`, `config.py`, `runs.py`, `source.py`, `hub.py`, `resolve.py` |
 | `tests/` | pytest suite |
 
 ## Development
