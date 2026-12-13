@@ -100,6 +100,11 @@ class ScanConfig(_Strict):
     left_out_max_gb: float = Field(default=20, ge=0)
 
 
+class WeightDiffConfig(_Strict):
+    # Bases larger than this are not downloaded: the diff is "not applicable", a warning.
+    max_base_gb: float = Field(default=80, gt=0)
+
+
 class TemplateConfig(_Strict):
     # A text file of approved template sha256 hashes, one per line ('#' starts a comment).
     allowlist: Path | None = None
@@ -136,6 +141,7 @@ class Config(_Strict):
     policy: PolicyConfig
     approvals: ApprovalsConfig = ApprovalsConfig()
     scan: ScanConfig = ScanConfig()
+    weight_diff: WeightDiffConfig = WeightDiffConfig()
     templates: TemplateConfig = TemplateConfig()
     sandbox: SandboxConfig = SandboxConfig()
     signing: SigningConfig = SigningConfig()
