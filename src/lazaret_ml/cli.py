@@ -208,6 +208,29 @@ def sandbox_build(ctx: typer.Context, json_out: JsonOption = False) -> None:
         _print_json({"image": image})
     else:
         typer.echo(f"Built {image}")
+        if sandbox.image != image:
+            typer.echo(f"Runs use {sandbox.image}; set sandbox.image: {image} to use this build.")
+
+
+@sandbox_app.command("pull")
+def sandbox_pull(ctx: typer.Context, json_out: JsonOption = False) -> None:
+    """Pull the worker image this release published, pinned by digest."""
+    settings = _settings(ctx, json_out)
+    sandbox = DockerSandbox(settings.config.sandbox)
+    if "@sha256:" not in sandbox.image:
+        _fail(
+            f"{sandbox.image} is not pinned by digest; this copy of lazaret-ml has no "
+            "published image, so run `lazaret sandbox build`",
+            json_out,
+        )
+    try:
+        image = sandbox.pull_image()
+    except SandboxSetupError as exc:
+        _fail(str(exc), json_out)
+    if json_out:
+        _print_json({"image": image})
+    else:
+        typer.echo(f"Pulled {image}")
 
 
 @sandbox_app.command("check")

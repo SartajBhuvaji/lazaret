@@ -8,6 +8,7 @@ from typing import ClassVar
 
 import pytest
 
+import lazaret_ml
 from lazaret_ml.config import SandboxConfig
 from lazaret_ml.sandbox.docker import (
     BASE_IMAGE,
@@ -17,6 +18,8 @@ from lazaret_ml.sandbox.docker import (
     default_image,
     dockerfile,
     host_nameservers,
+    local_image,
+    published_image,
 )
 from lazaret_ml.sandbox.monitor import Event, MonitorReport, MonitorSetupError
 
@@ -281,10 +284,91 @@ def test_build_image_copies_the_package(tmp_path: Path) -> None:
         return Completed(0, "", "")
 
     image = DockerSandbox(SandboxConfig(), run=build).build_image()
-    assert image == default_image()
+    assert image == local_image()
     for needed in ("worker/main.py", "sandbox/proxy.py", "data/worker-requirements.txt"):
         assert needed in contexts[0]
     assert not any("__pycache__" in name for name in contexts[0])
+
+
+PINNED = "ghcr.io/sartajbhuvaji/lazaret-worker@sha256:" + "ab" * 32
+
+
+def published(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str | None) -> None:
+    (tmp_path / "data").mkdir(exist_ok=True)
+    if text is not None:
+        (tmp_path / "data" / "worker-image.txt").write_text(text + "\n", encoding="utf-8")
+    monkeypatch.setattr("lazaret_ml.sandbox.docker.package_files", lambda name: tmp_path)
+
+
+def test_a_release_uses_its_published_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    published(tmp_path, monkeypatch, PINNED)
+    assert published_image() == PINNED
+    assert default_image() == PINNED
+    assert DockerSandbox(SandboxConfig()).image == PINNED
+    assert DockerSandbox(SandboxConfig(image="mine:1")).image == "mine:1"
+
+
+def test_a_source_checkout_uses_the_local_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    published(tmp_path, monkeypatch, None)
+    assert published_image() is None
+    assert default_image() == local_image()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ghcr.io/sartajbhuvaji/lazaret-worker:0.16.0",
+        "docker.io/someone/lazaret-worker@sha256:" + "ab" * 32,
+        PINNED + "0",
+    ],
+)
+def test_an_unpinned_published_image_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    published(tmp_path, monkeypatch, text)
+    with pytest.raises(SandboxSetupError, match="digest-pinned"):
+        published_image()
+
+
+def test_pull_and_the_missing_image_hint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def docker(argv: Sequence[str], timeout: float) -> Completed:
+        calls.append(list(argv))
+        return Completed(0, "", "")
+
+    sandbox = DockerSandbox(SandboxConfig(image=PINNED), run=docker)
+    assert sandbox.pull_image() == PINNED
+    assert calls[-1][1:] == ["pull", PINNED]
+    failing = DockerSandbox(
+        SandboxConfig(image=PINNED), run=lambda a, t: Completed(1, "", "denied")
+    )
+    with pytest.raises(SandboxSetupError, match="denied"):
+        failing.pull_image()
+
+
+def test_the_build_leaves_out_the_published_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = Path(lazaret_ml.__file__).parent
+    marker = package / "data" / "worker-image.txt"
+    assert not marker.exists()
+    marker.write_text(PINNED + "\n", encoding="utf-8")
+    seen: list[bool] = []
+
+    def build(argv: Sequence[str], timeout: float) -> Completed:
+        seen.append((Path(argv[-1]) / "lazaret_ml" / "data" / "worker-image.txt").exists())
+        return Completed(0, "", "")
+
+    try:
+        DockerSandbox(SandboxConfig(image="x:1"), run=build).build_image()
+    finally:
+        marker.unlink()
+    assert seen == [False]
 
 
 def test_build_failure_is_a_setup_error() -> None:

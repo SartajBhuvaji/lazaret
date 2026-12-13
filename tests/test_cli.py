@@ -356,3 +356,10 @@ def test_short_state_key_is_refused(config: Path, fake_hub: FakeHub) -> None:
     result = run(config, "request", "org/model", env={"LAZARET_STATE_KEY": "short"})
     assert result.exit_code != 0
     assert "LAZARET_STATE_KEY must be at least 32 characters" in result.output
+
+
+def test_sandbox_pull_needs_a_published_image(config: Path) -> None:
+    # A source checkout has no published image, so there is nothing pinned to pull.
+    result = run(config, "sandbox", "pull")
+    assert result.exit_code != 0
+    assert "lazaret sandbox build" in result.output
