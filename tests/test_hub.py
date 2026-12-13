@@ -84,6 +84,21 @@ def test_license_falls_back_to_tags() -> None:
     assert client(json_response(data)).model_info("o/m", "main").license == "apache-2.0"
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("Qwen/Qwen2.5-7B", ("Qwen/Qwen2.5-7B",)),
+        (["a/b", "c/d", "a/b"], ("a/b", "c/d")),
+        (None, ()),
+        (["../etc", "no-slash", 5, "a/b/c"], ()),
+        ({"repo": "a/b"}, ()),
+    ],
+)
+def test_base_models_from_the_card(value: object, expected: tuple[str, ...]) -> None:
+    data = {**MODEL_INFO, "cardData": {"license": "mit", "base_model": value}}
+    assert client(json_response(data)).model_info("o/m", "main").base_models == expected
+
+
 def test_gated_string_means_gated() -> None:
     data = {**MODEL_INFO, "gated": "manual"}
     assert client(json_response(data)).model_info("o/m", "main").gated is True

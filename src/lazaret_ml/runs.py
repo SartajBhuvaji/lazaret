@@ -118,6 +118,7 @@ class Source(_Model):
     commit: str | None = None
     gated: bool = False
     private: bool = False
+    base_models: list[str] = Field(default_factory=list)
 
 
 class PinnedFile(_Model):
@@ -131,6 +132,16 @@ class PinnedFile(_Model):
     left_out: bool = False
     downloaded: bool = False
     scanned_by: list[str] = Field(default_factory=list)  # checks that covered the file
+
+
+class TemplateRecord(_Model):
+    """A chat template the model holds, and how the template step judged it."""
+
+    name: str
+    sources: list[str]  # file#name, or gguf-file#name
+    sha256: str
+    verdict: str  # base, family, allowlist, new, or failed
+    detail: str = ""
 
 
 class RunState(_Model):
@@ -150,6 +161,7 @@ class RunState(_Model):
     excluded_files: list[str] = Field(default_factory=list)
     files: list[PinnedFile] = Field(default_factory=list)
     scanners: dict[str, str] = Field(default_factory=dict)  # name -> version used
+    templates: list[TemplateRecord] = Field(default_factory=list)
 
     def step(self, step_id: StepId) -> Step:
         for step in self.steps:

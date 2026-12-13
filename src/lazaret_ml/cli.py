@@ -39,6 +39,7 @@ from lazaret_ml.runs import (
 from lazaret_ml.sandbox import DockerSandbox, Sandbox, SandboxSetupError
 from lazaret_ml.scan import run_scan
 from lazaret_ml.source import SourceError, parse_model_ref
+from lazaret_ml.template_check import run_template
 
 TESTING_WARNING = "Testing, not promotable"
 
@@ -156,6 +157,9 @@ def request(
         run_download(run, settings.config, settings.secrets, hub, sandbox, quarantine)
         store.save(run)
         run_scan(run, settings.config, sandbox, quarantine)
+        store.save(run)
+        templates_dir = store.path(run.run_id).parent / "templates"
+        run_template(run, settings.config, hub, sandbox, quarantine, templates_dir)
     finally:
         store.save(run)
         close = getattr(hub, "close", None)
@@ -164,7 +168,7 @@ def request(
 
     _report(run, settings, json_out)
     if not json_out:
-        typer.echo("Steps after the scans are not built yet.", err=True)
+        typer.echo("Steps after the template check are not built yet.", err=True)
 
 
 @sandbox_app.command("build")
