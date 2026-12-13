@@ -2,17 +2,16 @@
 
 Two kinds:
 
-- ``s3://bucket/prefix/``: every object is written once. Before uploading, the bucket
+- ``s3://bucket/prefix/`` on the provider in ``storage.provider`` (see
+  :mod:`lazaret_ml.providers`). On AWS, every object is written once. Before uploading, the bucket
   must have versioning on and, when ``storage.require_object_lock`` is set, object lock
   with a default retention rule and a bucket policy that makes write-once hold for
   everyone, not only for Lazaret (see :data:`WRITE_ONCE_POLICY`). Each object is written
   with ``If-None-Match: *``, so an existing object is never replaced, and with the
   SHA-256 taken when it was staged, which S3 checks against the bytes it receives.
+  Other providers do what their store allows; see their modules.
 - ``file:///path/``: a folder, for local use and tests. No object lock, so it needs
   ``require_object_lock: false``. Files are created exclusively and never replaced.
-
-Credentials come from ``AWS_ACCESS_KEY_ID`` / ``AWS_SECRET_ACCESS_KEY`` when set, else the
-machine's own; with ``storage.promote_role_arn`` the role is assumed first.
 """
 
 from __future__ import annotations
@@ -207,7 +206,7 @@ class S3Bucket:
         try:
             versioning = self.client.get_bucket_versioning(Bucket=self.bucket)
         except Exception as exc:  # botocore raises many types; any of them means unusable
-            raise BucketError(f"cannot read bucket {self.bucket}: {_reason(exc)}") from None
+            raise BucketError(f"cannot read bucket {self.bucket}: {reason(exc)}") from None
         if versioning.get("Status") != "Enabled":
             raise BucketError(f"bucket {self.bucket} does not have versioning on")
         if not self.require_object_lock:
@@ -215,7 +214,7 @@ class S3Bucket:
         try:
             lock = self.client.get_object_lock_configuration(Bucket=self.bucket)
         except Exception as exc:  # no configuration is an error response too
-            raise BucketError(f"bucket {self.bucket} has no object lock: {_reason(exc)}") from None
+            raise BucketError(f"bucket {self.bucket} has no object lock: {reason(exc)}") from None
         config = lock.get("ObjectLockConfiguration", {})
         retention = config.get("Rule", {}).get("DefaultRetention", {})
         if config.get("ObjectLockEnabled") != "Enabled" or not retention.get("Mode"):
@@ -228,7 +227,7 @@ class S3Bucket:
             policy = self.client.get_bucket_policy(Bucket=self.bucket)["Policy"]
         except Exception as exc:  # NoSuchBucketPolicy is an error response
             raise BucketError(
-                f"bucket {self.bucket} has no write-once bucket policy: {_reason(exc)}"
+                f"bucket {self.bucket} has no write-once bucket policy: {reason(exc)}"
             ) from None
         problems = write_once_problems(policy, self.bucket, self.prefix)
         if problems:
@@ -242,27 +241,16 @@ class S3Bucket:
         )
 
     def put(self, key: str, path: Path, sha256: str) -> None:
-        full = self.prefix + key
         try:
-            if path.stat().st_size <= SINGLE_PUT_MAX:
-                with path.open("rb") as body:
-                    self.client.put_object(
-                        Bucket=self.bucket,
-                        Key=full,
-                        Body=body,
-                        ChecksumSHA256=_sha256_b64(sha256),
-                        IfNoneMatch="*",
-                    )
-            else:
-                self._put_parts(full, path, sha256)
+            self._upload(self.prefix + key, path, sha256)
         except BucketError:
             raise
         except Exception as exc:
-            if "PreconditionFailed" in _reason(exc):
+            if "PreconditionFailed" in reason(exc):
                 raise BucketError(
                     f"{key} already exists; promoted files are never replaced"
                 ) from None
-            raise BucketError(f"upload of {key} failed: {_reason(exc)}") from None
+            raise BucketError(f"upload of {key} failed: {reason(exc)}") from None
 
     def matches(self, key: str, path: Path, sha256: str) -> bool | None:
         try:
@@ -270,9 +258,9 @@ class S3Bucket:
                 Bucket=self.bucket, Key=self.prefix + key, ChecksumMode="ENABLED"
             )
         except Exception as exc:
-            if _reason(exc).split(":")[0] in {"404", "NoSuchKey", "NotFound"}:
+            if reason(exc).split(":")[0] in {"404", "NoSuchKey", "NotFound"}:
                 return None
-            raise BucketError(f"cannot check {key}: {_reason(exc)}") from None
+            raise BucketError(f"cannot check {key}: {reason(exc)}") from None
         checksum = head.get("ChecksumSHA256")
         if not isinstance(checksum, str):
             raise BucketError(f"{key} is in the bucket without a SHA-256 checksum")
@@ -282,7 +270,25 @@ class S3Bucket:
             return checksum == _parts_checksum(path)
         return checksum == _sha256_b64(sha256)
 
-    def _put_parts(self, key: str, path: Path, sha256: str) -> None:
+    def _if_absent(self) -> dict[str, str]:
+        """Write only if no object has the key."""
+        return {"IfNoneMatch": "*"}
+
+    def _upload(self, key: str, path: Path, sha256: str) -> str:
+        """Upload with SHA-256 checksums; return the ETag the store gave the object."""
+        if path.stat().st_size <= SINGLE_PUT_MAX:
+            with path.open("rb") as body:
+                done = self.client.put_object(
+                    Bucket=self.bucket,
+                    Key=key,
+                    Body=body,
+                    ChecksumSHA256=_sha256_b64(sha256),
+                    **self._if_absent(),
+                )
+            return str(done.get("ETag", ""))
+        return self._put_parts(key, path, sha256)
+
+    def _put_parts(self, key: str, path: Path, sha256: str) -> str:
         upload = self.client.create_multipart_upload(
             Bucket=self.bucket, Key=key, ChecksumAlgorithm="SHA256"
         )
@@ -309,16 +315,17 @@ class S3Bucket:
                     number += 1
             if whole.hexdigest() != sha256:
                 raise BucketError(f"{key} changed after it was staged")
-            self.client.complete_multipart_upload(
+            done = self.client.complete_multipart_upload(
                 Bucket=self.bucket,
                 Key=key,
                 UploadId=upload_id,
                 MultipartUpload={"Parts": parts},
-                IfNoneMatch="*",
+                **self._if_absent(),
             )
         except Exception:
             self.client.abort_multipart_upload(Bucket=self.bucket, Key=key, UploadId=upload_id)
             raise
+        return str(done.get("ETag", ""))
 
     def url(self, key: str) -> str:
         return f"s3://{self.bucket}/{self.prefix}{key}"
@@ -335,7 +342,7 @@ def _parts_checksum(path: Path) -> str:
     return f"{base64.b64encode(hashlib.sha256(digests).digest()).decode()}-{count}"
 
 
-def _reason(exc: Exception) -> str:
+def reason(exc: Exception) -> str:
     response = getattr(exc, "response", None)
     if isinstance(response, dict):
         error = response.get("Error", {})
@@ -350,39 +357,20 @@ def file_path(url: str) -> Path:
     return Path(path)
 
 
+def bucket_and_prefix(url: str) -> tuple[str, str]:
+    """``s3://bucket/a/b`` -> ``("bucket", "a/b/")``."""
+    bucket, _, prefix = url[len("s3://") :].partition("/")
+    return bucket, prefix if not prefix or prefix.endswith("/") else prefix + "/"
+
+
 def make_bucket(storage: StorageConfig, secrets: Secrets) -> Bucket:
     """The trusted bucket, with credentials. Raises BucketError on setup problems."""
     url = storage.trusted_bucket
     if url.startswith("file://"):
         return FileBucket(file_path(url))
-    try:
-        import boto3
-    except ImportError:
-        raise BucketError("boto3 is not installed; install lazaret-ml[promote]") from None
-    bucket, _, prefix = url[len("s3://") :].partition("/")
-    prefix = prefix if not prefix or prefix.endswith("/") else prefix + "/"
-    keys: dict[str, str] = {}
-    if secrets.is_set("AWS_ACCESS_KEY_ID") and secrets.is_set("AWS_SECRET_ACCESS_KEY"):
-        keys = {
-            "aws_access_key_id": secrets.get("AWS_ACCESS_KEY_ID") or "",
-            "aws_secret_access_key": secrets.get("AWS_SECRET_ACCESS_KEY") or "",
-        }
-    try:
-        session = boto3.Session(region_name=storage.region, **keys)
-        if storage.promote_role_arn:
-            creds = session.client("sts").assume_role(
-                RoleArn=storage.promote_role_arn, RoleSessionName="lazaret-promote"
-            )["Credentials"]
-            session = boto3.Session(
-                region_name=storage.region,
-                aws_access_key_id=creds["AccessKeyId"],
-                aws_secret_access_key=creds["SecretAccessKey"],
-                aws_session_token=creds["SessionToken"],
-            )
-        client = session.client("s3")
-    except Exception as exc:
-        raise BucketError(f"cannot get credentials for the bucket: {_reason(exc)}") from None
-    return S3Bucket(client, bucket, prefix, storage.require_object_lock)
+    from lazaret_ml.providers import object_store
+
+    return object_store(storage, secrets)
 
 
 def copy_file(source: Path, target: Path) -> str:

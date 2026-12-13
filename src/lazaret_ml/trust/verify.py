@@ -28,8 +28,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from lazaret_ml.config import Secrets
+from lazaret_ml.providers import StoreProvider, read_client
 from lazaret_ml.runs import Check, Status
-from lazaret_ml.trust.bucket import BucketError, file_path
+from lazaret_ml.trust.bucket import BucketError, bucket_and_prefix, file_path
 
 if TYPE_CHECKING:
     from model_signing.hashing import Config as HashingConfig
@@ -129,6 +130,8 @@ class S3Reader:
             if len(found) > MAX_OBJECTS or not page.get("IsTruncated"):
                 return sorted(found)
             token = page.get("NextContinuationToken")
+            if not token:  # a store without list pagination: never verify a partial list
+                raise BucketError(f"the listing of s3://{self.bucket}/{self.prefix} was cut short")
 
     def fetch(self, key: str, target: Path) -> str:
         try:
@@ -161,26 +164,17 @@ def parse_location(location: str) -> tuple[str, str]:
     return found["repo"], found["commit"]
 
 
-def make_reader(location: str, region: str | None, secrets: Secrets) -> Reader:
-    """A reader for the folder, with the default AWS credentials for s3://."""
+def make_reader(
+    location: str, region: str | None, secrets: Secrets, provider: StoreProvider = "aws"
+) -> Reader:
+    """A reader for the folder; for s3://, a client for the provider's object store."""
     if location.startswith("file://"):
         return FileReader(file_path(location.rstrip("/")))
+    bucket, prefix = bucket_and_prefix(location)
     try:
-        import boto3
-    except ImportError:
-        raise VerifyError("boto3 is not installed; install lazaret-ml[promote]") from None
-    bucket, _, prefix = location[len("s3://") :].partition("/")
-    prefix = prefix if prefix.endswith("/") else prefix + "/"
-    keys: dict[str, str] = {}
-    if secrets.is_set("AWS_ACCESS_KEY_ID") and secrets.is_set("AWS_SECRET_ACCESS_KEY"):
-        keys = {
-            "aws_access_key_id": secrets.get("AWS_ACCESS_KEY_ID") or "",
-            "aws_secret_access_key": secrets.get("AWS_SECRET_ACCESS_KEY") or "",
-        }
-    try:
-        client = boto3.Session(region_name=region, **keys).client("s3")
-    except Exception as exc:
-        raise VerifyError(f"cannot open the bucket: {type(exc).__name__}") from None
+        client = read_client(provider, region, secrets)
+    except BucketError as exc:
+        raise VerifyError(str(exc)) from None
     return S3Reader(client, bucket, prefix)
 
 

@@ -24,6 +24,8 @@ from pydantic import (
     model_validator,
 )
 
+from lazaret_ml.providers import StoreProvider
+
 DEFAULT_CONFIG_PATH = Path("lazaret.yaml")
 DEFAULT_ENV_FILE = Path(".env")
 
@@ -32,6 +34,8 @@ SECRET_NAMES = (
     "HF_TOKEN",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
+    "SPACES_ACCESS_KEY_ID",
+    "SPACES_SECRET_ACCESS_KEY",
     "REVIEW_MODEL_API_KEY",
     "LAZARET_SIGNING_KEY_PASSWORD",
     "LAZARET_STATE_KEY",
@@ -57,6 +61,7 @@ class StorageConfig(_Strict):
     trusted_bucket: str
     quarantine_bucket: str
     region: str
+    provider: StoreProvider = "aws"
     promote_role_arn: str | None = None
     require_object_lock: bool = True
 
@@ -70,6 +75,13 @@ class StorageConfig(_Strict):
             raise ValueError(
                 "a file:// trusted_bucket has no object lock; set require_object_lock: false"
             )
+        if self.provider == "digitalocean":
+            if self.require_object_lock:
+                raise ValueError(
+                    "DigitalOcean Spaces has no object lock; set require_object_lock: false"
+                )
+            if self.promote_role_arn:
+                raise ValueError("DigitalOcean Spaces has no roles; remove promote_role_arn")
         return self
 
 

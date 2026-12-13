@@ -28,6 +28,7 @@ from lazaret_ml.config import (
 )
 from lazaret_ml.hub.client import HttpHubClient, HubClient
 from lazaret_ml.hub.source import SourceError, parse_model_ref
+from lazaret_ml.providers import StoreProvider
 from lazaret_ml.runs import (
     MIN_STATE_KEY,
     STATE_KEY_NAME,
@@ -331,6 +332,13 @@ def verify(
         Path | None,
         typer.Option(help="Keep the verified copy in this new folder. Default: a temp folder."),
     ] = None,
+    provider: Annotated[
+        StoreProvider | None,
+        typer.Option(help="Object store of an s3:// folder. Default: storage.provider, else aws."),
+    ] = None,
+    region: Annotated[
+        str | None, typer.Option(help="Region of an s3:// folder. Default: storage.region.")
+    ] = None,
     json_out: JsonOption = False,
 ) -> None:
     """Download a promoted model and check its marker, hashes, signature and manifest.
@@ -347,7 +355,12 @@ def verify(
     signer = _signer(public_key, identity, oidc_issuer, config, json_out)
     try:
         parse_location(location)
-        reader = _reader(location, config.storage.region if config else None, secrets)
+        reader = _reader(
+            location,
+            region or (config.storage.region if config else None),
+            secrets,
+            provider or (config.storage.provider if config else "aws"),
+        )
     except VerifyError as exc:
         _fail(str(exc), json_out)
     if to is not None and to.exists() and any(to.iterdir()):
@@ -409,9 +422,9 @@ def _signer(
     return None  # the signature check fails as a setup problem
 
 
-def _reader(location: str, region: str | None, secrets: Secrets) -> Reader:
+def _reader(location: str, region: str | None, secrets: Secrets, provider: StoreProvider) -> Reader:
     """The bucket reader for `verify`. Tests replace this."""
-    return make_reader(location, region, secrets)
+    return make_reader(location, region, secrets, provider)
 
 
 def _settings(ctx: typer.Context, json_out: bool) -> Settings:
