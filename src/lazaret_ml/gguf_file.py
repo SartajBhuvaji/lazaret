@@ -8,9 +8,13 @@ The canonical form:
 - only standard metadata kept: the ``general.``, ``tokenizer.``, ``quantize.``, ``split.``
   and ``adapter.`` namespaces and the model's own architecture prefix, with values outside
   ``tokenizer.`` at most 64 KiB. Any other key is dropped, so it cannot carry data;
-- in quantised blocks, a negative-zero scale is set to +0, and the bytes a zero scale
-  makes meaningless (the quants of a block whose scale is zero) are cleared, so nothing
-  can hide in them.
+- in quantised blocks, a negative-zero scale is set to +0, and the bits a zero scale
+  makes meaningless are cleared, so nothing can hide in them: the quants of a block whose
+  scale is zero, the quants of a sub-block whose own scale is zero (K quants, IQ4_XS),
+  and the sub-scales or sub-mins of a K-quant block whose d or dmin is zero;
+- a NaN or infinite block scale is an error;
+- NaN values in float tensors are set to one plain NaN, so their payload bits carry
+  nothing.
 
 Tensor types without a known block layout are not supported yet: an error, never a pass.
 """
@@ -143,6 +147,10 @@ class Cleanup:
     negative_zero: int = 0  # scale fields set from -0 to +0
     hidden_blocks: int = 0  # blocks with a zero scale whose other bytes were not zero
     dropped_metadata: list[str] = field(default_factory=list)  # metadata keys left out
+    nan_payloads: int = 0  # NaN values in float tensors set to the plain NaN
+    # Blocks with leftover quants under a zero sub-scale. llama.cpp's quantisers leave
+    # these (they skip a sub-block whose scale rounds to zero), so it is not a warning.
+    stale_subblocks: int = 0
 
 
 @dataclass
@@ -293,13 +301,112 @@ def _f16_fields(blocks: np.ndarray, offset: int) -> np.ndarray:
     return blocks[:, offset : offset + 2].view("<u2")[:, 0]
 
 
+# Float types: (numpy dtype, exponent bits, mantissa bits, the plain NaN).
+FLOATS = {
+    "F16": ("<u2", 0x7C00, 0x03FF, 0x7E00),
+    "BF16": ("<u2", 0x7F80, 0x007F, 0x7FC0),
+    "F32": ("<u4", 0x7F800000, 0x007FFFFF, 0x7FC00000),
+    "F64": ("<u8", 0x7FF0000000000000, 0x000FFFFFFFFFFFFF, 0x7FF8000000000000),
+}
+F16_EXPONENT = 0x7C00
+
+# A byte range of a block and the bits in it that hold quants: (start, length, mask).
+Region = tuple[int, int, int]
+
+
+def _plain_nans(data: bytes, name: str, cleanup: Cleanup) -> bytes:
+    dtype, exponent, mantissa, plain = FLOATS[name]
+    values = np.frombuffer(data, dtype=dtype).copy()
+    nan = ((values & exponent) == exponent) & ((values & mantissa) != 0)
+    odd = nan & (values != plain)
+    cleanup.nan_payloads += int(odd.sum())
+    values[nan] = plain
+    return values.tobytes()
+
+
+def _clear(blocks: np.ndarray, zero: np.ndarray, regions: list[Region]) -> np.ndarray:
+    """Clear the quant bits under a zero (sub-)scale; say which blocks held any."""
+    hidden = np.zeros(len(blocks), dtype=bool)
+    for start, length, mask in regions:
+        region = blocks[:, start : start + length]
+        hidden |= zero & (region & mask).any(axis=1)
+        region[zero] &= ~mask & 0xFF
+    return hidden
+
+
+def _k_scales(blocks: np.ndarray, at: int, j: int) -> tuple[np.ndarray, np.ndarray]:
+    """Q4_K / Q5_K: sub-block j's 6-bit scale and min, as get_scale_min_k4 reads them."""
+    q = blocks[:, at : at + 12].astype(np.uint16)
+    if j < 4:
+        return q[:, j] & 63, q[:, j + 4] & 63
+    return (q[:, j + 4] & 0xF) | ((q[:, j - 4] >> 6) << 4), (q[:, j + 4] >> 4) | (
+        (q[:, j] >> 6) << 4
+    )
+
+
+def _subscales(name: str, blocks: np.ndarray) -> np.ndarray:
+    """Clear the quants of sub-blocks whose own scale is zero, per llama.cpp's layouts."""
+    hidden = np.zeros(len(blocks), dtype=bool)
+    if name == "Q2_K":  # scales[16] (low nibble), qs[64] at 16
+        for s in range(16):
+            h, j, part = s // 8, (s % 8) // 2, s % 2
+            zero = (blocks[:, s] & 0xF) == 0
+            hidden |= _clear(blocks, zero, [(16 + 32 * h + 16 * part, 16, 3 << (2 * j))])
+    elif name == "Q3_K":  # hmask[32], qs[64] at 32, scales[12] at 96 (6-bit, minus 32)
+        for s in range(16):
+            h, j, part = s // 8, (s % 8) // 2, s % 2
+            low = (blocks[:, 96 + s % 8] >> (4 * (s // 8))) & 0xF
+            high = (blocks[:, 104 + s % 4] >> (2 * (s // 4))) & 3
+            zero = (low | (high << 4)) == 32
+            regions = [
+                (32 + 32 * h + 16 * part, 16, 3 << (2 * j)),
+                (16 * part, 16, 1 << (4 * h + j)),
+            ]
+            hidden |= _clear(blocks, zero, regions)
+    elif name in {"Q4_K", "Q5_K"}:  # d, dmin, scales[12] at 4, (Q5_K: qh[32] at 16), qs
+        qs = 16 if name == "Q4_K" else 48
+        d_zero = _f16_fields(blocks, 0) == 0
+        min_zero = _f16_fields(blocks, 2) == 0
+        # Scale bits: bytes 4..8 and low nibbles of 12..16. Min bits: 8..12, high nibbles.
+        hidden |= _clear(blocks, d_zero, [(4, 4, 0xFF), (12, 4, 0x0F)])
+        hidden |= _clear(blocks, min_zero, [(8, 4, 0xFF), (12, 4, 0xF0)])
+        for s in range(8):
+            scale, _ = _k_scales(blocks, 4, s)
+            regions = [(qs + 32 * (s // 2), 32, 0x0F if s % 2 == 0 else 0xF0)]
+            if name == "Q5_K":
+                regions.append((16, 32, 1 << s))
+            hidden |= _clear(blocks, scale == 0, regions)
+    elif name == "Q6_K":  # ql[128], qh[64] at 128, int8 scales[16] at 192, d at 208
+        for s in range(16):
+            h, k = s // 8, s % 8
+            g, half = k // 2, k % 2
+            zero = blocks[:, 192 + s] == 0
+            regions = [
+                (64 * h + 32 * (g % 2) + 16 * half, 16, 0x0F if g < 2 else 0xF0),
+                (128 + 32 * h + 16 * half, 16, 3 << (2 * g)),
+            ]
+            hidden |= _clear(blocks, zero, regions)
+    elif name == "IQ4_XS":  # d, scales_h (u16) at 2, scales_l[4] at 4, qs[128] at 8
+        scales_h = blocks[:, 2:4].view("<u2")[:, 0]
+        for ib in range(8):
+            low = (blocks[:, 4 + ib // 2] >> (4 * (ib % 2))) & 0xF
+            ls = low.astype(np.uint16) | (((scales_h >> (2 * ib)) & 3) << 4)
+            hidden |= _clear(blocks, ls == 32, [(8 + 16 * ib, 16, 0xFF)])
+    return hidden
+
+
 def canonical_data(data: bytes, ggml: GgmlType) -> tuple[bytes, Cleanup]:
     """The tensor's bytes with -0 scales set to +0 and zero-scale blocks cleared."""
     cleanup = Cleanup()
+    if ggml.name in FLOATS and data:
+        return _plain_nans(data, ggml.name, cleanup), cleanup
     layout = ggml.layout
     if layout is None or not data:
         return data, cleanup
     blocks = np.frombuffer(data, dtype=np.uint8).reshape(-1, ggml.size).copy()
+    for offset in (*(s for s, _ in layout.scales), *layout.other):
+        if ((_f16_fields(blocks, offset) & F16_EXPONENT) == F16_EXPONENT).any():
+            raise GgufError(f"{ggml.name} block has a NaN or infinite scale")
     hidden = np.zeros(len(blocks), dtype=bool)
     zero_all = np.ones(len(blocks), dtype=bool)
     for offset in (*(s for s, _ in layout.scales), *layout.other):
@@ -328,7 +435,9 @@ def canonical_data(data: bytes, ggml: GgmlType) -> tuple[bytes, Cleanup]:
         blocks[:, begin:end] = region
     if layout.packed_scale is not None:
         hidden |= _packed_scale(blocks, layout.packed_scale, cleanup)
+    stale = _subscales(ggml.name, blocks)
     cleanup.hidden_blocks = int(hidden.sum())
+    cleanup.stale_subblocks = int((stale & ~hidden).sum())
     return blocks.tobytes(), cleanup
 
 
@@ -337,6 +446,8 @@ def _packed_scale(blocks: np.ndarray, at: int, cleanup: Cleanup) -> np.ndarray:
     sc = blocks[:, at : at + 8].view("<u2")
     d = (sc[:, 0] >> 12) | ((sc[:, 1] >> 8) & 0x00F0) | ((sc[:, 2] >> 4) & 0x0F00)
     d |= sc[:, 3] & 0xF000
+    if ((d & F16_EXPONENT) == F16_EXPONENT).any():
+        raise GgufError("IQ1_M block has a NaN or infinite scale")
     negative = d == 0x8000
     cleanup.negative_zero += int(negative.sum())
     sc[negative, 3] &= 0x0FFF
@@ -447,9 +558,14 @@ def write_canonical(
         out.write(b"\0" * (-len(header) % ALIGNMENT))
         written = 0
         for (tensor, data), offset in zip(read_tensors(gguf, source), offsets, strict=True):
-            canon, cleanup = canonical_data(data, GGML_TYPES[tensor.kind])
+            try:
+                canon, cleanup = canonical_data(data, GGML_TYPES[tensor.kind])
+            except GgufError as exc:
+                raise GgufError(f"{tensor.name[:100]}: {exc}") from None
             total.negative_zero += cleanup.negative_zero
             total.hidden_blocks += cleanup.hidden_blocks
+            total.nan_payloads += cleanup.nan_payloads
+            total.stale_subblocks += cleanup.stale_subblocks
             out.write(b"\0" * (offset - written))
             out.write(canon)
             written = offset + len(canon)
