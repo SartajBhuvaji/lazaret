@@ -91,6 +91,52 @@ def run_download(
         step.finish()
 
     wanted, not_scanned = files_to_download(run, config)
+    outcomes = fetch_files(
+        run.source.repo_id,
+        commit,
+        run.source.gated or run.source.private,
+        wanted,
+        secrets,
+        hub,
+        sandbox,
+        quarantine,
+        FILES_DIR,
+        {f"{FILES_DIR}/{f.path}" for f in wanted},
+        not_scanned=len(not_scanned),
+    )
+    for name, outcome in outcomes:
+        record(name, outcome)
+    if len(results) < len(CHECKS):
+        not_run(stopped_reason(outcomes))
+        return
+    verified = results["hashes"].status is Status.PASSED
+    for file in wanted:
+        file.downloaded = verified
+    step.finish()
+
+
+def fetch_files(
+    repo_id: str,
+    commit: str,
+    needs_token: bool,
+    wanted: list[PinnedFile],
+    secrets: Secrets,
+    hub: HubClient,
+    sandbox: Sandbox,
+    quarantine: Path,
+    dest: str,
+    expected: set[str],
+    not_scanned: int = 0,
+) -> list[tuple[str, _Outcome]]:
+    """Fetch pinned files into ``quarantine/dest`` in the sandbox and check them.
+
+    Returns the outcomes of :data:`CHECKS` in order, stopping early (with fewer) when
+    one fails so badly that the rest cannot run. ``expected`` is every file quarantine
+    should then hold, relative to it."""
+    found: list[tuple[str, _Outcome]] = []
+
+    def record(name: str, outcome: _Outcome) -> None:
+        found.append((name, outcome))
 
     # 1. The sandbox, proved before any untrusted byte arrives.
     try:
@@ -98,30 +144,26 @@ def run_download(
         selftest = sandbox.run_task({"task": "selftest"}, quarantine, egress=True)
     except SandboxSetupError as exc:
         record("sandbox", _Outcome(Status.FAILED, f"setup: {exc}"))
-        not_run("no sandbox")
-        return
+        return found
     outcome = _selftest_outcome(description, selftest.result, selftest.error)
     if outcome.status is Status.PASSED:
         outcome = _monitor_sees(selftest, outcome)
     record("sandbox", outcome)
-    if results["sandbox"].status is Status.FAILED:
-        not_run("sandbox self-test failed")
-        return
+    if outcome.status is Status.FAILED:
+        return found
 
     # 2. Links. Public files use the plain resolve link; gated and private models get
     # signed links from the host, so the token never enters the sandbox.
-    needs_token = run.source.gated or run.source.private
     jobs: list[dict[str, Any]] = []
     host_fetch: list[PinnedFile] = []
     if needs_token and secrets.get("HF_TOKEN") is None:
         record("download", _Outcome(Status.FAILED, "setup: gated or private model needs HF_TOKEN"))
-        not_run("no HF_TOKEN")
-        return
+        return found
     try:
         for file in wanted:
-            url = resolve_url(run.source.repo_id, commit, file.path)
+            url = resolve_url(repo_id, commit, file.path)
             if needs_token:
-                signed = hub.signed_url(run.source.repo_id, commit, file.path)
+                signed = hub.signed_url(repo_id, commit, file.path)
                 if signed is None:
                     host_fetch.append(file)
                     continue
@@ -129,8 +171,7 @@ def run_download(
             jobs.append({"path": file.path, "size": file.size, "url": url})
     except HubError as exc:
         record("download", _Outcome(Status.FAILED, f"cannot get download links: {exc}"))
-        not_run("no download links")
-        return
+        return found
 
     # 3. Download in the sandbox; small gated files as bytes on the host.
     errors: list[str] = []
@@ -138,11 +179,12 @@ def run_download(
     activity = _Outcome(Status.PASSED, "nothing ran in the sandbox: no files to fetch")
     if jobs:
         try:
-            output = sandbox.run_task({"task": "download", "files": jobs}, quarantine, egress=True)
+            output = sandbox.run_task(
+                {"task": "download", "files": jobs, "dest": dest}, quarantine, egress=True
+            )
         except SandboxSetupError as exc:
             record("download", _Outcome(Status.FAILED, f"setup: {exc}"))
-            not_run("no sandbox")
-            return
+            return found
         proxy_log = output.proxy_log
         activity = _check_activity(output)
         if output.error or output.result is None:
@@ -151,28 +193,36 @@ def run_download(
             for item in output.result.get("files", []):
                 if isinstance(item, dict) and not item.get("ok"):
                     errors.append(f"{item.get('path')}: {item.get('error')}")
-    errors.extend(_host_fetch(hub, run.source.repo_id, commit, host_fetch, quarantine))
+    errors.extend(_host_fetch(hub, repo_id, commit, host_fetch, quarantine / dest))
 
     detail = f"{len(wanted)} file(s), {_size(sum(f.size for f in wanted))}"
     if host_fetch:
         detail += f"; {len(host_fetch)} small gated file(s) fetched by the host as bytes"
     if not_scanned:
-        detail += f"; {len(not_scanned)} left-out file(s) too large, not scanned"
+        detail += f"; {not_scanned} left-out file(s) too large, not scanned"
     if errors:
         record("download", _Outcome(Status.FAILED, "; ".join(errors[:5])))
     else:
         record("download", _Outcome(Status.PASSED, detail))
 
     # 4. Checked again on the host, whatever the sandbox said.
-    record("hashes", _check_hashes(wanted, quarantine / FILES_DIR))
-    record("files", _check_files(wanted, quarantine))
+    record("hashes", _check_hashes(wanted, quarantine / dest))
+    record("files", _check_files(expected, quarantine))
     record("egress", _check_egress(proxy_log))
     record("activity", activity)
+    return found
 
-    verified = results["hashes"].status is Status.PASSED
-    for file in wanted:
-        file.downloaded = verified
-    step.finish()
+
+def stopped_reason(outcomes: list[tuple[str, _Outcome]]) -> str:
+    """Why :func:`fetch_files` stopped early, for the checks it did not run."""
+    name, outcome = outcomes[-1]
+    if outcome.detail.startswith("setup: gated"):
+        return "no HF_TOKEN"
+    if outcome.detail.startswith("setup:"):
+        return "no sandbox"
+    if name == "sandbox":
+        return "sandbox self-test failed"
+    return "no download links"
 
 
 def _selftest_outcome(
@@ -231,10 +281,9 @@ def _check_activity(output: TaskOutput) -> _Outcome:
 
 
 def _host_fetch(
-    hub: HubClient, repo_id: str, commit: str, files: list[PinnedFile], quarantine: Path
+    hub: HubClient, repo_id: str, commit: str, files: list[PinnedFile], base: Path
 ) -> list[str]:
     errors = []
-    base = quarantine / FILES_DIR
     for file in files:
         if file.size > HOST_FETCH_MAX_BYTES:
             errors.append(f"{file.path}: no signed link and too large to fetch on the host")
@@ -292,8 +341,7 @@ def _check_hashes(files: list[PinnedFile], base: Path) -> _Outcome:
     return _Outcome(Status.PASSED, f"{len(files)} file(s) match the pinned commit")
 
 
-def _check_files(files: list[PinnedFile], quarantine: Path) -> _Outcome:
-    expected = {f"{FILES_DIR}/{f.path}" for f in files}
+def _check_files(expected: set[str], quarantine: Path) -> _Outcome:
     found, links = set(), []
     for root, dirs, names in os.walk(quarantine, followlinks=False):
         for name in [*dirs, *names]:
