@@ -22,9 +22,9 @@ promotion.
 
 ## Status
 
-Early. `lazaret request` runs steps 1 to 4, 7 and 8: resolve and pin, the sandboxed
-download, the static scans, the chat template check, the rebuild, and promotion. The weight
-diff and GPU test steps are not built yet, so promotion waits on them for now.
+Early. `lazaret request` runs steps 1 to 5, 7 and 8: resolve and pin, the sandboxed
+download, the static scans, the chat template check, the weight diff, the rebuild, and
+promotion. The GPU test step is not built yet, so promotion waits on it for now.
 
 Each check ends as passed, warning, failed or skipped. A warning means suspicious but not
 necessarily wrong: the run carries on, but it cannot be promoted until an approver signs off.
@@ -105,6 +105,29 @@ report lists any text the template adds besides the messages and special tokens,
 hidden system prompt, so the approver sees it. A lint finding of a threat, or a render that
 the Jinja sandbox blocked, fails the run in every case. Template texts are saved to
 `runs/<id>/templates/` for review.
+
+## Weight diff
+
+For a fine-tune, step 5 compares the weights with the base model its card names. It pins
+the base to a commit, downloads its top-level safetensors into quarantine `base/` with the
+same sandboxed download as step 2, and compares every tensor the two share in a second
+container with quarantine read-only. Then `base/` is deleted.
+
+- `lineage`: most tensors must match the base by name and shape, and the matrices must
+  stay close to it (median cosine similarity 0.9 or more). A model that names a base it was
+  not trained from is a warning.
+- `changes`: a tensor whose change is more than 5 times the median of the same tensor in
+  the other layers is a warning. Several backdoor methods edit one layer, and this is what
+  that looks like. Tensors not in the base, shape changes other than a resized vocabulary,
+  and NaN or infinite values are warnings too.
+- When the diff cannot apply, the step records "not applicable" and why, as a warning that
+  needs sign-off. That covers: no base model named, several (a merge), a base that is
+  missing or unreadable, GGUF or pickle weights, PEFT adapters, pre-quantised weights, and
+  bases over `weight_diff.max_base_gb` (80 by default). Leaving `base_model` out of a card
+  therefore does not skip the diff quietly.
+
+These are heuristics. They catch a model that is not what it claims, and narrow edits; they
+do not rule out a backdoor spread thinly over every layer.
 
 ## Rebuild
 
