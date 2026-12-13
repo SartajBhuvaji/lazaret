@@ -1,0 +1,155 @@
+"""Object store providers: AWS S3 and DigitalOcean Spaces."""
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from lazaret_ml.config import Config, Secrets, StorageConfig
+from lazaret_ml.providers import digitalocean
+from lazaret_ml.providers.digitalocean import SpacesBucket, md5_etag
+from lazaret_ml.trust import bucket as bucket_module
+from lazaret_ml.trust.bucket import BucketError, make_bucket
+from lazaret_ml.trust.verify import S3Reader, VerifyError, make_reader
+from test_promote import FakeS3, md5, sha
+
+KEYS = Secrets({"SPACES_ACCESS_KEY_ID": "id", "SPACES_SECRET_ACCESS_KEY": "secret"})
+
+
+class FakeSpaces(FakeS3):
+    """Spaces: no object lock, no If-None-Match on writes, no checksums on HEAD."""
+
+    def __init__(self, versioning: str = "Enabled", stores: bytes | None = None) -> None:
+        super().__init__(versioning=versioning)
+        self.stores = stores  # bytes to store instead of the upload, to test the ETag check
+
+    def head_object(self, **kw: Any) -> dict[str, Any]:
+        assert "ChecksumMode" not in kw
+        head = super().head_object(**kw)
+        del head["ChecksumSHA256"]
+        return head
+
+    def put_object(self, **kw: Any) -> dict[str, str]:
+        assert "IfNoneMatch" not in kw
+        done = super().put_object(**kw)
+        if self.stores is not None:
+            self.objects[kw["Key"]] = self.stores
+            self.etags[kw["Key"]] = done["ETag"] = f'"{md5(self.stores)}"'
+        return done
+
+    def complete_multipart_upload(self, **kw: Any) -> dict[str, str]:
+        assert "IfNoneMatch" not in kw
+        return super().complete_multipart_upload(**kw)
+
+
+def storage(**extra: Any) -> StorageConfig:
+    return StorageConfig.model_validate(
+        {
+            "trusted_bucket": "s3://b/models/",
+            "quarantine_bucket": "s3://b/quarantine/",
+            "region": "nyc3",
+            "provider": "digitalocean",
+            "require_object_lock": False,
+            **extra,
+        }
+    )
+
+
+def test_aws_is_the_default_provider() -> None:
+    config = Config.model_validate(
+        {
+            "storage": {
+                "trusted_bucket": "s3://b/models/",
+                "quarantine_bucket": "s3://b/q/",
+                "region": "us-west-2",
+            },
+            "policy": {"allowed_formats": ["safetensors"], "allowed_licenses": ["mit"]},
+        }
+    )
+    assert config.storage.provider == "aws"
+
+
+def test_spaces_config_refuses_object_lock_and_roles() -> None:
+    with pytest.raises(ValidationError, match="Spaces has no object lock"):
+        storage(require_object_lock=True)
+    with pytest.raises(ValidationError, match="no roles"):
+        storage(promote_role_arn="arn:aws:iam::1:role/x")
+    with pytest.raises(ValidationError):
+        storage(provider="lambda")
+
+
+def test_spaces_client_needs_a_region_and_keys() -> None:
+    with pytest.raises(BucketError, match="not a Spaces region"):
+        digitalocean.client("us-west-2", KEYS)
+    with pytest.raises(BucketError, match="SPACES_ACCESS_KEY_ID"):
+        digitalocean.client("nyc3", Secrets())
+    client = digitalocean.client("nyc3", KEYS)
+    assert client.meta.endpoint_url == "https://nyc3.digitaloceanspaces.com"
+
+
+def test_make_bucket_uses_the_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(digitalocean, "client", lambda region, secrets: FakeSpaces())
+    found = make_bucket(storage(), KEYS)
+    assert isinstance(found, SpacesBucket)
+    assert "not enforced by the store" in found.describe()
+
+
+def test_spaces_needs_versioning() -> None:
+    with pytest.raises(BucketError, match="versioning"):
+        SpacesBucket(FakeSpaces(versioning="Suspended"), "b", "", "nyc3").describe()
+
+
+def test_spaces_put_checks_the_key_is_new_and_the_etag(tmp_path: Path) -> None:
+    client = FakeSpaces()
+    bucket = SpacesBucket(client, "b", "models/", "nyc3")
+    source = tmp_path / "f"
+    source.write_bytes(b"weights")
+    assert bucket.matches("k", source, sha(b"weights")) is None
+    bucket.put("k", source, sha(b"weights"))
+    assert client.objects["models/k"] == b"weights"
+    assert client.calls[0][1]["ChecksumSHA256"]  # Spaces checks SHA-256 on upload
+    assert bucket.matches("k", source, sha(b"weights")) is True
+    with pytest.raises(BucketError, match="already exists"):
+        bucket.put("k", source, sha(b"weights"))
+    other = tmp_path / "g"
+    other.write_bytes(b"weightz")
+    assert bucket.matches("k", other, sha(b"weightz")) is False
+
+
+def test_spaces_refuses_an_upload_it_stored_differently(tmp_path: Path) -> None:
+    source = tmp_path / "f"
+    source.write_bytes(b"weights")
+    bucket = SpacesBucket(FakeSpaces(stores=b"tampered"), "b", "", "nyc3")
+    with pytest.raises(BucketError, match="stored different bytes"):
+        bucket.put("k", source, sha(b"weights"))
+
+
+def test_spaces_large_files_go_up_in_parts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bucket_module, "SINGLE_PUT_MAX", 4)
+    monkeypatch.setattr(bucket_module, "PART_SIZE", 3)
+    client = FakeSpaces()
+    bucket = SpacesBucket(client, "b", "", "nyc3")
+    source = tmp_path / "f"
+    source.write_bytes(b"abcdefgh")
+    assert md5_etag(source).endswith("-3")
+    bucket.put("k", source, sha(b"abcdefgh"))
+    assert client.objects["k"] == b"abcdefgh"
+    assert bucket.matches("k", source, sha(b"abcdefgh")) is True
+
+
+def test_a_listing_cut_short_is_an_error() -> None:
+    class Truncated:
+        def list_objects_v2(self, **kw: Any) -> dict[str, Any]:
+            return {"Contents": [{"Key": "m/a"}], "IsTruncated": True}
+
+    with pytest.raises(BucketError, match="cut short"):
+        S3Reader(Truncated(), "b", "m/").keys()
+
+
+def test_verify_reads_spaces_with_spaces_keys() -> None:
+    with pytest.raises(VerifyError, match="SPACES_ACCESS_KEY_ID"):
+        make_reader("s3://b/models/o/m/" + "a" * 40 + "/", "nyc3", Secrets(), "digitalocean")
+    reader = make_reader("s3://b/models/o/m/" + "a" * 40 + "/", "nyc3", KEYS, "digitalocean")
+    assert isinstance(reader, S3Reader)
+    assert reader.prefix == "models/o/m/" + "a" * 40 + "/"

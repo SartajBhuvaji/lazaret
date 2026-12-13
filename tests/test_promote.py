@@ -335,6 +335,10 @@ def test_file_bucket_never_replaces(tmp_path: Path) -> None:
         bucket.put("../outside", source, sha(b"x"))
 
 
+def md5(data: bytes) -> str:
+    return hashlib.md5(data, usedforsecurity=False).hexdigest()
+
+
 def error(code: str) -> RuntimeError:
     exc = RuntimeError()
     exc.response = {"Error": {"Code": code, "Message": code}}  # type: ignore[attr-defined]
@@ -362,6 +366,7 @@ class FakeS3:
         self.policy = policy if policy is not None else policy_for()
         self.objects: dict[str, bytes] = {}
         self.checksums: dict[str, str] = {}
+        self.etags: dict[str, str] = {}
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def get_bucket_policy(self, **kw: Any) -> dict[str, Any]:
@@ -375,6 +380,7 @@ class FakeS3:
         return {
             "ContentLength": len(self.objects[kw["Key"]]),
             "ChecksumSHA256": self.checksums[kw["Key"]],
+            "ETag": self.etags[kw["Key"]],
         }
 
     def get_bucket_versioning(self, **kw: Any) -> dict[str, Any]:
@@ -388,18 +394,22 @@ class FakeS3:
     def list_objects_v2(self, **kw: Any) -> dict[str, Any]:
         return {"KeyCount": sum(1 for k in self.objects if k.startswith(kw["Prefix"]))}
 
-    def _store(self, key: str, data: bytes, kw: dict[str, Any], checksum: str) -> None:
+    def _store(
+        self, key: str, data: bytes, kw: dict[str, Any], checksum: str, etag: str
+    ) -> dict[str, str]:
         if kw.get("IfNoneMatch") == "*" and key in self.objects:
             raise error("PreconditionFailed")
         self.objects[key] = data
         self.checksums[key] = checksum
+        self.etags[key] = f'"{etag}"'
+        return {"ETag": self.etags[key]}
 
-    def put_object(self, **kw: Any) -> None:
+    def put_object(self, **kw: Any) -> dict[str, str]:
         self.calls.append(("put_object", kw))
         data = kw["Body"].read()
         if kw["ChecksumSHA256"] != b64sha(data):  # S3 checks the bytes it received
             raise error("BadDigest")
-        self._store(kw["Key"], data, kw, kw["ChecksumSHA256"])
+        return self._store(kw["Key"], data, kw, kw["ChecksumSHA256"], md5(data))
 
     def create_multipart_upload(self, **kw: Any) -> dict[str, str]:
         self.calls.append(("create_multipart_upload", kw))
@@ -412,13 +422,15 @@ class FakeS3:
         self.parts.append(kw["Body"])
         return {"ETag": f"e{kw['PartNumber']}"}
 
-    def complete_multipart_upload(self, **kw: Any) -> None:
+    def complete_multipart_upload(self, **kw: Any) -> dict[str, str]:
         self.calls.append(("complete_multipart_upload", kw))
         digests = b"".join(hashlib.sha256(p).digest() for p in self.parts)
         composite = (
             f"{base64.b64encode(hashlib.sha256(digests).digest()).decode()}-{len(self.parts)}"
         )
-        self._store(kw["Key"], b"".join(self.parts), kw, composite)
+        md5s = b"".join(hashlib.md5(p, usedforsecurity=False).digest() for p in self.parts)
+        etag = f"{hashlib.md5(md5s, usedforsecurity=False).hexdigest()}-{len(self.parts)}"
+        return self._store(kw["Key"], b"".join(self.parts), kw, composite, etag)
 
     def abort_multipart_upload(self, **kw: Any) -> None:
         self.calls.append(("abort_multipart_upload", kw))
