@@ -29,6 +29,8 @@ from lazaret_ml.promote import run_promote
 from lazaret_ml.rebuild_step import run_rebuild
 from lazaret_ml.resolve import TRAINING_LOG_KIND, run_resolve
 from lazaret_ml.runs import (
+    MIN_STATE_KEY,
+    STATE_KEY_NAME,
     STEP_IDS,
     Mode,
     RunState,
@@ -232,11 +234,14 @@ def promote(
     run_id: Annotated[str, typer.Argument(help="Run id from `lazaret request`.")],
     json_out: JsonOption = False,
 ) -> None:
-    """Promote a run whose checks have all passed or been signed off."""
+    """Promote a run whose checks have all passed or been signed off.
+
+    The run is read back from disk, so its MAC must match: set LAZARET_STATE_KEY before
+    the run starts and keep it set."""
     settings = _settings(ctx, json_out)
-    store = _store(settings)
     try:
-        run = store.load(run_id)
+        store = _store(settings)
+        run = store.load(run_id, require_mac=True)
     except RunStateError as exc:
         _fail(str(exc), json_out)
     run_dir = store.path(run.run_id).parent
@@ -317,7 +322,10 @@ def _store(settings: Settings) -> RunStore:
     runs_dir = settings.config.runs_dir
     if not runs_dir.is_absolute():
         runs_dir = settings.config_path.parent / runs_dir
-    return RunStore(runs_dir)
+    key = settings.secrets.get(STATE_KEY_NAME)
+    if key is not None and len(key) < MIN_STATE_KEY:
+        raise RunStateError(f"{STATE_KEY_NAME} must be at least {MIN_STATE_KEY} characters")
+    return RunStore(runs_dir, key)
 
 
 def _hub(settings: Settings) -> HubClient:
@@ -341,7 +349,8 @@ def _parse_skip(skip: str | None) -> list[StepId]:
 
 
 def _report(run: RunState, settings: Settings, json_out: bool) -> None:
-    blockers = run.promotion_blockers(settings.config.approvals.required)
+    approvals = settings.config.approvals
+    blockers = run.promotion_blockers(approvals.required, approvals.approvers)
     if run.mode is Mode.TESTING:
         typer.secho(TESTING_WARNING, fg=typer.colors.YELLOW, err=True)
     if json_out:

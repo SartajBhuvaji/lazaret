@@ -34,6 +34,7 @@ SECRET_NAMES = (
     "AWS_SECRET_ACCESS_KEY",
     "REVIEW_MODEL_API_KEY",
     "LAZARET_SIGNING_KEY_PASSWORD",
+    "LAZARET_STATE_KEY",
 )
 
 Format = Literal["safetensors", "gguf", "pytorch-pickle"]
