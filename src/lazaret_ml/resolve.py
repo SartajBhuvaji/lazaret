@@ -13,7 +13,14 @@ Checks, in order:
   are left out: never promoted, and listed in the run. So are TensorBoard training logs,
   which are also never downloaded. Any other file Lazaret does not recognize fails the
   check.
-- ``remote-code``: ``.py`` files or ``auto_map`` are a warning that needs sign-off.
+- ``remote-code``: ``.py`` files or ``auto_map`` are a warning that needs sign-off. The
+  text of each ``.py`` file is fetched (read as text, never run) and searched for code
+  that loads custom kernels: Hub kernel repos (``get_kernel``, the ``kernels`` package,
+  ``use_kernel_forward_from_hub``), compiled extensions (``torch.utils.cpp_extension``,
+  ``load_inline``, ``torch.ops.load_library``), Triton or CuPy kernels, and native
+  libraries through ``ctypes``. These are named in the warning, so whoever signs off
+  knows the model brings its own GPU code. Compiled kernel files (``.so``, ``.cu``,
+  ``.ptx``, ``.cubin`` and so on) are not a recognized format and fail ``formats``.
 
 A check that finds a problem with the model stops the run. A check that cannot run
 because of setup (Hub unreachable, missing token) is failed, and the run continues.
@@ -148,7 +155,7 @@ def run_resolve(
     record("license", _check_license(info, config.policy.allowed_licenses))
     formats, run.excluded_files = _check_formats(info.files, config.policy.allowed_formats)
     record("formats", formats)
-    record("remote-code", _check_remote_code(info))
+    record("remote-code", _check_remote_code(run.source.repo_id, info, hub))
     step.finish()
 
 
@@ -288,16 +295,62 @@ def _check_formats(files: Iterable[RepoFile], allowed: Iterable[str]) -> tuple[_
     return _Outcome(Status.PASSED, detail), left_out_files
 
 
-def _check_remote_code(info: ModelInfo) -> _Outcome:
-    found = sorted(f.path for f in info.files if f.path.lower().endswith(".py"))
+# Code that loads GPU kernels or native code from somewhere other than the file itself.
+KERNEL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("get_kernel", re.compile(r"\bget_(?:local_)?kernel\s*\(")),
+    ("kernels package", re.compile(r"^\s*(?:from\s+kernels\b|import\s+kernels\b)", re.M)),
+    ("use_kernel_forward_from_hub", re.compile(r"\buse_kernel_forward_from_hub\b")),
+    ("kernelize", re.compile(r"\bkernelize\s*\(")),
+    ("cpp_extension", re.compile(r"\bcpp_extension\b")),
+    ("load_inline", re.compile(r"\bload_inline\s*\(")),
+    ("load_library", re.compile(r"\b(?:ops|classes)\.load_library\s*\(")),
+    ("triton", re.compile(r"@triton\.(?:jit|autotune)|^\s*(?:import|from)\s+triton\b", re.M)),
+    ("cupy kernel", re.compile(r"\bRaw(?:Kernel|Module)\s*\(")),
+    ("ctypes", re.compile(r"\bctypes\b|\b(?:cdll|CDLL|windll|WinDLL)\b")),
+)
+KERNEL_REPO = re.compile(r"\bkernels-community/[\w.-]+")
+MAX_CODE_FILES = 50
+MAX_CODE_BYTES = 2 * 1024 * 1024
+
+
+def kernel_loading(text: str) -> list[str]:
+    """What in this Python source loads custom kernels or native code."""
+    found = [name for name, pattern in KERNEL_PATTERNS if pattern.search(text)]
+    found += sorted(set(KERNEL_REPO.findall(text)))
+    return found
+
+
+def _check_remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> _Outcome:
+    code = sorted(f.path for f in info.files if f.path.lower().endswith(".py"))
+    found = list(code)
     if "auto_map" in info.config:
         found.append("auto_map in config.json")
     tokenizer_config = info.config.get("tokenizer_config")
     if isinstance(tokenizer_config, dict) and "auto_map" in tokenizer_config:
         found.append("auto_map in tokenizer_config.json")
-    if found:
-        return _Outcome(Status.WARNING, f"remote code needs human sign-off: {', '.join(found)}")
-    return _Outcome(Status.PASSED, "no remote code")
+    kernels = [
+        f"config.json ({repo})" for repo in sorted(set(KERNEL_REPO.findall(str(info.config))))
+    ]
+    if len(code) > MAX_CODE_FILES:
+        return _Outcome(
+            Status.FAILED,
+            f"{len(code)} Python files; more than {MAX_CODE_FILES} cannot be checked for kernels",
+        )
+    for path in code:
+        try:
+            raw = hub.fetch_small(repo_id, info.commit, path, MAX_CODE_BYTES)
+        except HubError as exc:
+            return _Outcome(Status.FAILED, f"cannot read {path} to check for kernels: {exc}")
+        hits = kernel_loading(raw.decode("utf-8", errors="replace"))
+        if hits:
+            kernels.append(f"{path} ({', '.join(hits)})")
+    if not found and not kernels:
+        return _Outcome(Status.PASSED, "no remote code")
+    detail = f"remote code needs human sign-off: {', '.join(found)}" if found else ""
+    if kernels:
+        loads = f"loads custom kernels: {'; '.join(kernels)}"
+        detail = f"{detail}; {loads}" if detail else f"needs human sign-off: {loads}"
+    return _Outcome(Status.WARNING, detail)
 
 
 def _pin_files(files: Iterable[RepoFile]) -> list[PinnedFile]:
