@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-13
+
 ### Added
 
 - The remote-code check reads each `.py` file's text and names code that loads custom
