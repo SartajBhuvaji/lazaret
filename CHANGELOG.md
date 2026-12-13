@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-13
+
 ### Added
 
 - Step 7, the rebuild. Every weight file is written again in a sandbox: PyTorch pickle
