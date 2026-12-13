@@ -172,20 +172,6 @@ def test_status_rejects_path_traversal(config: Path) -> None:
     assert "not a valid run id" in json.loads(result.stdout)["error"]
 
 
-@pytest.mark.parametrize(
-    "args",
-    [
-        ["checks", "20261212T103000Z-0123abcd"],
-        ["approve", "20261212T103000Z-0123abcd", "--reason", "ok"],
-        ["reject", "20261212T103000Z-0123abcd", "--reason", "no"],
-    ],
-)
-def test_unbuilt_commands_exit_1(config: Path, args: list[str]) -> None:
-    result = run(config, *args, "--json")
-    assert result.exit_code == 1
-    assert "not built yet" in json.loads(result.stdout)["error"]
-
-
 def test_verify_needs_a_commit_folder(config: Path) -> None:
     result = run(config, "verify", "s3://bucket/models/org/model/abc/", "--json")
     assert result.exit_code == 2
