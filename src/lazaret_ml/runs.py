@@ -116,6 +116,20 @@ class Source(_Model):
     requested_revision: str
     url: str
     commit: str | None = None
+    gated: bool = False
+    private: bool = False
+
+
+class PinnedFile(_Model):
+    """A file in the pinned commit, as the Hub listed it at resolve time."""
+
+    path: str
+    size: int
+    blob_id: str
+    sha256: str | None = None  # LFS files only; others are checked by blob_id
+    kind: str  # a weight format, data, docs, code, or the runtime of a left-out file
+    left_out: bool = False
+    downloaded: bool = False
 
 
 class RunState(_Model):
@@ -130,8 +144,10 @@ class RunState(_Model):
     steps: list[Step]
     approvals: list[Approval] = Field(default_factory=list)
     stopped: str | None = None
-    # Other runtimes' copies of the weights: never downloaded, never promoted.
+    # Other runtimes' copies of the weights: never promoted. Downloaded only to be
+    # scanned, when the scan settings allow it.
     excluded_files: list[str] = Field(default_factory=list)
+    files: list[PinnedFile] = Field(default_factory=list)
 
     def step(self, step_id: StepId) -> Step:
         for step in self.steps:
