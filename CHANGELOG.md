@@ -5,6 +5,15 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The rebuild copied safetensors `__metadata__` and GGUF metadata through unchanged, so
+  arbitrary data could ride along into the promoted, signed files. Safetensors now keep only
+  `format`. GGUF files keep only the `general.`, `tokenizer.`, `quantize.`, `split.` and
+  `adapter.` namespaces and the model's architecture prefix, with values outside
+  `tokenizer.` at most 64 KiB. Dropped keys are a warning that needs sign-off, and the
+  verify container refuses a rebuilt file that still has them.
+
 ## [0.9.4] - 2026-12-13
 
 ### Fixed

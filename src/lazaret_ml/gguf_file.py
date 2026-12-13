@@ -5,6 +5,9 @@ The canonical form:
 - metadata copied key by key as parsed; ``general.alignment`` set to 32 if present;
 - tensor data aligned to 32 bytes, in the order of the tensor list, with zeroed padding
   and nothing after the last tensor;
+- only standard metadata kept: the ``general.``, ``tokenizer.``, ``quantize.``, ``split.``
+  and ``adapter.`` namespaces and the model's own architecture prefix, with values outside
+  ``tokenizer.`` at most 64 KiB. Any other key is dropped, so it cannot carry data;
 - in quantised blocks, a negative-zero scale is set to +0, and the bytes a zero scale
   makes meaningless (the quants of a block whose scale is zero) are cleared, so nothing
   can hide in them.
@@ -16,7 +19,7 @@ from __future__ import annotations
 
 import struct
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import BinaryIO
 
@@ -32,6 +35,9 @@ MAX_DIMS = 4
 MAX_NAME = 1024
 UINT32 = 4
 CHUNK = 1024 * 1024
+KEPT_NAMESPACES = ("general.", "tokenizer.", "quantize.", "split.", "adapter.")
+ARCHITECTURE_KEY = "general.architecture"
+MAX_META_ENTRY = 64 * 1024  # bytes of one encoded entry, outside tokenizer.*
 
 
 @dataclass(frozen=True)
@@ -136,6 +142,7 @@ class Cleanup:
 
     negative_zero: int = 0  # scale fields set from -0 to +0
     hidden_blocks: int = 0  # blocks with a zero scale whose other bytes were not zero
+    dropped_metadata: list[str] = field(default_factory=list)  # metadata keys left out
 
 
 @dataclass
@@ -398,15 +405,43 @@ def canonical_offsets(tensors: list[TensorInfo]) -> list[int]:
     return offsets
 
 
+def _string_value(raw: bytes) -> str | None:
+    """The value of an encoded metadata entry, if it is a string."""
+    (key_length,) = struct.unpack_from("<Q", raw, 0)
+    at = 8 + key_length
+    (kind,) = struct.unpack_from("<I", raw, at)
+    if kind != STRING:
+        return None
+    (length,) = struct.unpack_from("<Q", raw, at + 4)
+    return raw[at + 12 : at + 12 + length].decode("utf-8", errors="replace")
+
+
+def keep_metadata(kv: list[tuple[str, bytes]]) -> tuple[list[tuple[str, bytes]], list[str]]:
+    """Split the metadata into the entries kept in a rebuild and the keys dropped."""
+    arch = next((_string_value(raw) for key, raw in kv if key == ARCHITECTURE_KEY), None)
+    prefixes = KEPT_NAMESPACES + ((f"{arch}.",) if arch else ())
+    kept, dropped = [], []
+    for key, raw in kv:
+        known = key.startswith(prefixes)
+        too_big = len(raw) > MAX_META_ENTRY and not key.startswith("tokenizer.")
+        if known and not too_big:
+            kept.append((key, raw))
+        else:
+            dropped.append(key)
+    return kept, dropped
+
+
 def write_canonical(
     gguf: GgufFile, source: Path, target: Path
 ) -> tuple[dict[str, TensorHash], Cleanup]:
     """Write ``source`` again in canonical form; return the hash of each tensor as
     written, and what canonicalising changed."""
+    kept, dropped = keep_metadata(gguf.kv)
+    gguf = replace(gguf, kv=kept)
     offsets = canonical_offsets(gguf.tensors)
     header = encode_header(gguf, offsets)
     hashes: dict[str, TensorHash] = {}
-    total = Cleanup()
+    total = Cleanup(dropped_metadata=dropped)
     with target.open("xb") as out:
         out.write(header)
         out.write(b"\0" * (-len(header) % ALIGNMENT))
@@ -430,6 +465,9 @@ def verify_canonical(path: Path) -> tuple[dict[str, TensorHash], list[str]]:
         problems.append(f"version {gguf.version}, not 3")
     if gguf.alignment != ALIGNMENT:
         problems.append(f"alignment {gguf.alignment}, not {ALIGNMENT}")
+    _, extra = keep_metadata(gguf.kv)
+    if extra:
+        problems.append(f"{len(extra)} metadata key(s) a rebuild leaves out")
     if gguf.data_start != _align(header_size(gguf, path), ALIGNMENT):
         problems.append("data does not start at the first aligned offset")
     if [t.offset for t in gguf.tensors] != canonical_offsets(gguf.tensors):

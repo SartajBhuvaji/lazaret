@@ -5,7 +5,7 @@ Two tasks, in two containers:
 - ``rebuild`` (quarantine writable): each planned job reads one source file from
   ``files/`` and writes one file under ``rebuilt/``. Pickle checkpoints become
   safetensors written fresh from the parsed tensors, safetensors files are written again
-  packed and sorted, and GGUF files are written in canonical form (see
+  packed and sorted with only known metadata (``format``), and GGUF files are written in canonical form (see
   :mod:`lazaret_ml.gguf_file`). It reports the hash of every tensor it read.
 - ``verify-rebuilt`` (quarantine read-only): parses each rebuilt file strictly and hashes
   its tensors again, independently of the container that wrote it.
@@ -24,8 +24,22 @@ from lazaret_ml.gguf_meta import GgufError as GgufMetaError
 
 REBUILT_DIR = "rebuilt"  # also in lazaret_ml.rebuild_step
 MAX_ERRORS = 10
-# Kept from a safetensors source: plain strings that loaders read.
+# Written into safetensors converted from pickle.
 CONVERTED_METADATA = {"format": "pt"}
+# The only safetensors metadata kept: loaders read it, and nothing else should be there.
+KEPT_METADATA = {"format": frozenset({"pt", "tf", "flax", "np", "mlx"})}
+SHOWN_KEYS = 5
+
+
+def keep_metadata(metadata: dict[str, str] | None) -> tuple[dict[str, str], list[str]]:
+    kept, dropped = {}, []
+    for key, value in (metadata or {}).items():
+        if value in KEPT_METADATA.get(key, ()):
+            kept[key] = value
+        else:
+            dropped.append(key)
+    return kept, dropped
+
 
 Errors = (
     tensors.TensorError,
@@ -72,7 +86,10 @@ def rebuild_one(files: Path, out: Path, job: dict[str, Any]) -> dict[str, Any]:
                 for name, entry in header.items()
                 if name != "__metadata__"
             ]
-            found = tensors.write_safetensors_from(dst, layout, items, metadata)
+            kept, dropped = keep_metadata(metadata)
+            found = tensors.write_safetensors_from(dst, layout, items, kept)
+            if dropped:
+                result["cleanup"] = {"dropped_metadata": _shown(dropped)}
         elif kind == "gguf":
             parsed = gguf_file.parse(src)
             report = gguf_file.gaps(parsed, src)
@@ -83,6 +100,7 @@ def rebuild_one(files: Path, out: Path, job: dict[str, Any]) -> dict[str, Any]:
                 "hidden_padding": report.hidden_padding,
                 "trailing": report.trailing,
                 "trailing_nonzero": report.trailing_nonzero,
+                "dropped_metadata": _shown(cleanup.dropped_metadata),
             }
         else:
             raise ValueError(f"cannot rebuild {kind!r} files")
@@ -118,12 +136,21 @@ def verify_one(out: Path, job: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _shown(keys: list[str]) -> dict[str, Any]:
+    """The count of dropped keys and the first few names, cut short."""
+    return {"count": len(keys), "keys": [k[:60] for k in keys[:SHOWN_KEYS]]}
+
+
 def _safetensors_layout(path: Path) -> list[str]:
-    """A rebuilt safetensors file holds its tensors in name order."""
+    """A rebuilt safetensors file holds its tensors in name order, and known metadata only."""
     header, _ = headers.read_header(path)
     names = [n for n in header if n != "__metadata__"]
     starts = [header[n]["data_offsets"][0] for n in sorted(names)]
-    return [] if starts == sorted(starts) else ["tensors are not stored in name order"]
+    problems = [] if starts == sorted(starts) else ["tensors are not stored in name order"]
+    _, extra = keep_metadata(header.get("__metadata__"))
+    if extra:
+        problems.append(f"{len(extra)} metadata key(s) a rebuild leaves out")
+    return problems
 
 
 def _message(exc: BaseException) -> str:
