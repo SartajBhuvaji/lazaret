@@ -22,8 +22,8 @@ promotion.
 
 ## Status
 
-Early. The repo has the scaffold only: package skeleton, tests, CI and the release workflow that
-publishes to PyPI. No checks yet.
+Early. The command line, config loading and run state are in place. No checks yet: a run is
+recorded but stays pending.
 
 ## Install
 
@@ -32,13 +32,26 @@ pip install lazaret-ml
 ```
 
 The package is `lazaret-ml` on PyPI and `lazaret_ml` in Python, because the name `lazaret` is
-taken by an unrelated package. The command-line tool will be `lazaret`.
+taken by an unrelated package. The command-line tool is `lazaret`.
+
+## Usage
+
+Copy `lazaret.example.yaml` to `lazaret.yaml` and `.env.example` to `.env`, then:
+
+```bash
+lazaret config                                    # loaded settings, and which secrets are set
+lazaret request https://huggingface.co/org/model  # start a run
+lazaret request org/model --testing --skip gpu-test,weight-diff   # testing mode, never promotable
+lazaret status <run-id>
+```
+
+Every command takes `--json`.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
-| `src/lazaret_ml/` | package |
+| `src/lazaret_ml/` | package: `cli.py`, `config.py`, `runs.py`, `source.py` |
 | `tests/` | pytest suite |
 
 ## Development
