@@ -3,6 +3,9 @@
 # secret makes Lazaret refuse the file.
 
 storage:
+  # Where promoted models go: s3://, or file:///path for local use (then set
+  # require_object_lock: false). An S3 bucket needs versioning, and object lock with
+  # a default retention rule when require_object_lock is true.
   trusted_bucket: s3://your-bucket/models/
   quarantine_bucket: s3://your-bucket/quarantine/
   region: us-west-2
@@ -33,6 +36,18 @@ sandbox:
   memory_gb: 4
   cpus: 2
   timeout_minutes: 120
+
+signing:
+  # key: an elliptic-curve private key in PEM, kept outside the repo. An encrypted
+  # key reads its password from LAZARET_SIGNING_KEY_PASSWORD.
+  # sigstore: keyless signing with ambient OIDC credentials, for example in CI.
+  method: key
+  key_file: /etc/lazaret/signing.pem
+  # Checked before upload. Unset with method key: derived from key_file.
+  # public_key_file: /etc/lazaret/signing.pub.pem
+  # With sigstore, the expected signer, to check the signature before upload:
+  # identity: you@example.com
+  # oidc_issuer: https://token.actions.githubusercontent.com
 
 approvals:
   required: 1

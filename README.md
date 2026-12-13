@@ -22,9 +22,9 @@ promotion.
 
 ## Status
 
-Early. `lazaret request` runs steps 1 to 4 and step 7: resolve and pin, the sandboxed
-download, the static scans, the chat template check and the rebuild. The weight diff, GPU
-test and promote steps are not built yet.
+Early. `lazaret request` runs steps 1 to 4, 7 and 8: resolve and pin, the sandboxed
+download, the static scans, the chat template check, the rebuild, and promotion. The weight
+diff and GPU test steps are not built yet, so promotion waits on them for now.
 
 Each check ends as passed, warning, failed or skipped. A warning means suspicious but not
 necessarily wrong: the run carries on, but it cannot be promoted until an approver signs off.
@@ -112,6 +112,25 @@ second container with quarantine read-only parses the rebuilt files and hashes t
 Any difference fails the run. Hidden bytes found in a GGUF file (data under a zero scale, in
 padding or after the last tensor) are cleared, and are a warning that needs sign-off.
 
+## Promote
+
+The last step writes a CycloneDX 1.6 ML-BOM (`lazaret.cdx.json`), signs the model folder
+with OpenSSF model-signing, and uploads it to the trusted bucket at
+`<trusted_bucket>/<org>/<model>/<commit>/model/`, with the signature at `.../<commit>/model.sig`.
+It is the only step with bucket credentials or the signing key, and it needs
+`pip install lazaret-ml[promote]`.
+
+- It refuses a run in testing mode, or with any failed or skipped check. A run still waiting
+  on a step or on approvals stays pending; run `lazaret promote <run-id>` later.
+- The promoted files are the kept files from the pinned commit that are not weights, plus
+  the rebuilt weights. Each is hashed again as it is staged and must match.
+- The manifest lists the source and commit, every promoted file with its SHA-256 (and the
+  original's, for rebuilt weights), files left out or dropped, scanner versions, every
+  check result, template verdicts, and every warning with its approvals.
+- The signature is checked before anything is uploaded. S3 uploads need versioning and,
+  with `require_object_lock`, object lock with a default retention rule. Every object is
+  written once (`If-None-Match: *`) with a SHA-256 checksum, the signature last.
+
 ## Running the sandbox
 
 This needs Linux. On Windows, use WSL2 with Ubuntu and run Lazaret inside it:
@@ -131,6 +150,7 @@ lazaret config                                    # loaded settings, and which s
 lazaret request https://huggingface.co/org/model  # start a run
 lazaret request org/model --testing --skip gpu-test,weight-diff   # testing mode, never promotable
 lazaret status <run-id>
+lazaret promote <run-id>                          # once nothing blocks it
 ```
 
 Every command takes `--json`.
@@ -143,6 +163,7 @@ Every command takes `--json`.
 | `src/lazaret_ml/` | scans: `scanners.py` (adapters), `headers.py` (safetensors checks), `worker-requirements.txt` (image packages, hash-locked) |
 | `src/lazaret_ml/` | templates: `template_check.py` (the step), `templates.py` and `gguf_meta.py` (inside the sandbox), `known_templates.json` |
 | `src/lazaret_ml/` | rebuild: `rebuild_step.py` (the step), `rebuild.py`, `tensors.py` and `gguf_file.py` (inside the sandbox) |
+| `src/lazaret_ml/` | promote: `promote.py` (the step), `manifest.py` (CycloneDX ML-BOM), `bucket.py` (trusted bucket) |
 | `src/lazaret_ml/` | sandbox: `sandbox.py` and `monitor.py` (host side), `worker.py` and `proxy.py` (inside containers) |
 | `scripts/` | `setup-wsl-sandbox.sh`, `gvisor-trace.json` (what gVisor reports), `known-templates.py` |
 | `tests/` | pytest suite; `tox -e sandbox` runs the tests that start real containers |

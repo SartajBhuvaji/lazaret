@@ -5,6 +5,17 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Step 8, promotion. A run that nothing blocks gets a CycloneDX 1.6 ML-BOM manifest, is
+  signed with OpenSSF model-signing (an elliptic-curve key, or Sigstore in CI), and is
+  uploaded to the trusted bucket write-once. S3 buckets must have versioning and, by
+  default, object lock with a retention rule. Testing mode and failed or skipped checks are
+  refused; a run waiting on steps or approvals stays pending.
+- `lazaret promote <run-id>` to promote a run later.
+- `file://` trusted buckets for local use, `signing` settings, and the
+  `lazaret-ml[promote]` extra (boto3, model-signing).
+
 ## [0.8.0] - 2026-12-13
 
 ### Added
