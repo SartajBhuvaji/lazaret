@@ -5,6 +5,13 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The rebuild reads PyTorch checkpoints in the format used before torch 1.6 (for example
+  `sshleifer/tiny-gpt2`), with the same restricted unpickler. The pickles around the state
+  dict may hold plain values only. Storage views and bytes after the last storage are
+  refused.
+
 ## [0.9.0] - 2026-12-13
 
 ### Added
