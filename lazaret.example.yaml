@@ -12,6 +12,8 @@ storage:
 policy:
   allowed_formats: [safetensors, gguf, pytorch-pickle]
   allowed_licenses: [apache-2.0, mit, llama3, gemma]
+  # Accounts, namespaces and repos younger than this many days get a warning.
+  recent_days: 30
 
 approvals:
   required: 1

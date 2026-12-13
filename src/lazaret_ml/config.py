@@ -63,6 +63,8 @@ class StorageConfig(_Strict):
 class PolicyConfig(_Strict):
     allowed_formats: list[Format] = Field(min_length=1)
     allowed_licenses: list[str] = Field(min_length=1)
+    # Accounts, namespaces and repos younger than this get a warning.
+    recent_days: int = Field(default=30, ge=0)
 
 
 class ApprovalsConfig(_Strict):
