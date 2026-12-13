@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-13
+
 ### Added
 
 - Each release publishes the worker image to `ghcr.io/sartajbhuvaji/lazaret-worker`,
