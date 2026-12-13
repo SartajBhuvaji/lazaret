@@ -141,7 +141,9 @@ padding or after the last tensor) are cleared, and are a warning that needs sign
 
 The last step writes a CycloneDX 1.6 ML-BOM (`lazaret.cdx.json`), signs the model folder
 with OpenSSF model-signing, and uploads it to the trusted bucket at
-`<trusted_bucket>/<org>/<model>/<commit>/model/`, with the signature at `.../<commit>/model.sig`.
+`<trusted_bucket>/<org>/<model>/<commit>/model/`, with the signature at `.../<commit>/model.sig`
+and a marker, `.../<commit>/promoted.json`, written last. A commit folder without the
+marker is an unfinished promotion: do not use it.
 It is the only step with bucket credentials or the signing key, and it needs
 `pip install lazaret-ml[promote]`.
 
@@ -159,9 +161,28 @@ It is the only step with bucket credentials or the signing key, and it needs
 - The manifest lists the source and commit, every promoted file with its SHA-256 (and the
   original's, for rebuilt weights), files left out or dropped, scanner versions, every
   check result, template verdicts, and every warning with its approvals.
-- The signature is checked before anything is uploaded. S3 uploads need versioning and,
-  with `require_object_lock`, object lock with a default retention rule. Every object is
-  written once (`If-None-Match: *`) with a SHA-256 checksum, the signature last.
+- The signature is checked before anything is uploaded. Sigstore signing needs
+  `signing.identity` and `signing.oidc_issuer`; without them promotion fails as a setup
+  problem, since the signature could not be checked.
+- Every object is written once (`If-None-Match: *`) with the SHA-256 taken when it was
+  staged, so the bucket refuses bytes that changed after staging. Model files go first,
+  then the manifest, the signature and the marker. If an upload stops partway, run
+  `lazaret promote` again: objects already there are kept when their hashes match, and the
+  run fails if any differs.
+- S3 uploads need versioning. With `require_object_lock`, they also need object lock with a
+  default retention rule and a bucket policy that holds write-once for everyone, not only
+  for Lazaret. Lazaret checks the policy has these two statements (from AWS's guidance on
+  enforcing conditional writes), with your bucket and prefix in `Resource`:
+
+  ```json
+  {"Sid": "LazaretWriteOnce", "Effect": "Deny", "Principal": "*", "Action": "s3:PutObject",
+   "Resource": "arn:aws:s3:::your-bucket/models/*",
+   "Condition": {"Null": {"s3:if-none-match": "true"},
+                 "Bool": {"s3:ObjectCreationOperation": "true"}}},
+  {"Sid": "LazaretNoDeletes", "Effect": "Deny", "Principal": "*",
+   "Action": ["s3:DeleteObject", "s3:DeleteObjectVersion"],
+   "Resource": "arn:aws:s3:::your-bucket/models/*"}
+  ```
 
 ## Running the sandbox
 
