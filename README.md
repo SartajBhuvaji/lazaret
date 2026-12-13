@@ -147,6 +147,13 @@ It is the only step with bucket credentials or the signing key, and it needs
 
 - It refuses a run in testing mode, or with any failed or skipped check. A run still waiting
   on a step or on approvals stays pending; run `lazaret promote <run-id>` later.
+- Warnings need `approvals.required` distinct people from `approvals.approvers`. Each
+  approval covers the warnings as they were when it was given, so a new or changed warning
+  needs a new sign-off.
+- With `LAZARET_STATE_KEY` set, every save of `run.json` writes an HMAC beside it.
+  `lazaret promote` reads the run back and refuses it if the HMAC is missing or does not
+  match, so a run edited on disk cannot be promoted. Without the key it fails as a setup
+  problem. The key never enters a sandbox.
 - The promoted files are the kept files from the pinned commit that are not weights, plus
   the rebuilt weights. Each is hashed again as it is staged and must match.
 - The manifest lists the source and commit, every promoted file with its SHA-256 (and the

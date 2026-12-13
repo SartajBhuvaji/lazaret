@@ -5,6 +5,20 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Approvals were counted as entries: one person approving twice met `required: 2`, anyone
+  could approve, and an approval kept counting after the warnings changed. Now only
+  distinct people listed in `approvals.approvers` count, and each approval records a digest
+  of the warnings it covers; a new or changed warning voids it. With no approvers listed,
+  warnings cannot be signed off. The manifest records each approval's digest.
+
+### Added
+
+- `LAZARET_STATE_KEY`: run state is saved with an HMAC, and `lazaret promote` refuses a run
+  whose `run.json` was changed outside Lazaret or has no HMAC. Without the key, promote
+  fails as a setup problem.
+
 ## [0.9.6] - 2026-12-13
 
 ### Fixed

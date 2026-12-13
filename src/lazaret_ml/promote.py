@@ -77,7 +77,7 @@ def run_promote(
         record("gate", _Outcome(Status.PASSED, f"already promoted to {run.promoted.location}"))
         not_run("already promoted")
         return
-    blockers = run.promotion_blockers(config.approvals.required)
+    blockers = run.promotion_blockers(config.approvals.required, config.approvals.approvers)
     if blockers:
         detail = "; ".join(blockers[:SHOWN]) + (
             f" (+{len(blockers) - SHOWN} more)" if len(blockers) > SHOWN else ""

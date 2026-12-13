@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from lazaret_ml.runs import (
+    MAC_FILE,
     STEP_IDS,
     Approval,
     Check,
@@ -160,39 +161,83 @@ def test_list_ids_ignores_other_folders(tmp_path: Path) -> None:
     assert RunStore(tmp_path / "missing").list_ids() == []
 
 
-def approval() -> Approval:
-    return Approval(by="you@example.com", at=datetime(2026, 12, 12, tzinfo=UTC), reason="checked")
+APPROVERS = ["you@example.com", "ana@example.com"]
+AT = datetime(2026, 12, 12, tzinfo=UTC)
+
+
+def warned_run(detail: str = "new account") -> RunState:
+    run = passed_run()
+    run.step("resolve").checks.append(Check(name="author", status=Status.WARNING, detail=detail))
+    run.step("resolve").finish()
+    return run
 
 
 def test_warning_needs_sign_off() -> None:
-    run = passed_run()
-    run.step("resolve").checks.append(Check(name="author", status=Status.WARNING))
-    run.step("resolve").finish()
-    assert run.promotion_blockers() == ["1 warning(s) need sign-off (0/1 approvals)"]
+    assert warned_run().promotion_blockers(1, APPROVERS) == [
+        "1 warning(s) need sign-off (0/1 approvals)"
+    ]
 
 
 def test_warning_cleared_by_approval() -> None:
-    run = passed_run()
-    run.step("resolve").checks.append(Check(name="author", status=Status.WARNING))
-    run.step("resolve").finish()
-    run.approvals.append(approval())
-    assert run.promotion_blockers() == []
+    run = warned_run()
+    run.sign_off("you@example.com", "checked", AT)
+    assert run.promotion_blockers(1, APPROVERS) == []
 
 
 def test_warning_needs_enough_approvals() -> None:
-    run = passed_run()
-    run.step("resolve").checks.append(Check(name="author", status=Status.WARNING))
-    run.approvals.append(approval())
-    assert run.promotion_blockers(required_approvals=2) == [
-        "1 warning(s) need sign-off (1/2 approvals)"
-    ]
+    run = warned_run()
+    run.sign_off("you@example.com", "checked", AT)
+    assert run.promotion_blockers(2, APPROVERS) == ["1 warning(s) need sign-off (1/2 approvals)"]
+
+
+def test_the_same_person_counts_once() -> None:
+    run = warned_run()
+    run.sign_off("you@example.com", "checked", AT)
+    run.sign_off(" You@Example.com ", "checked again", AT)
+    assert run.counted_approvers(APPROVERS) == ["you@example.com"]
+    blockers = run.promotion_blockers(2, APPROVERS)
+    assert blockers[0].startswith(
+        "1 warning(s) need sign-off (1/2 approvals); 1 approval(s) not counted"
+    )
+    run.sign_off("ana@example.com", "agreed", AT)
+    assert run.promotion_blockers(2, APPROVERS) == []
+
+
+def test_only_listed_approvers_count() -> None:
+    run = warned_run()
+    run.sign_off("mallory@example.com", "looks fine", AT)
+    assert run.counted_approvers(APPROVERS) == []
+    assert run.promotion_blockers(1, APPROVERS) != []
+
+
+def test_no_approvers_configured_means_no_sign_off() -> None:
+    run = warned_run()
+    run.sign_off("you@example.com", "checked", AT)
+    blockers = run.promotion_blockers(1, [])
+    assert blockers[0].endswith("; no approvers are configured")
+
+
+def test_approval_is_void_when_the_warnings_change() -> None:
+    run = warned_run()
+    run.sign_off("you@example.com", "checked", AT)
+    run.step("scan").checks.append(Check(name="modelaudit", status=Status.WARNING, detail="new"))
+    assert run.counted_approvers(APPROVERS) == []
+    changed = warned_run("a different finding")
+    changed.approvals = list(run.approvals)
+    assert changed.counted_approvers(APPROVERS) == []
+
+
+def test_approval_without_a_digest_does_not_count() -> None:
+    run = warned_run()
+    run.approvals.append(Approval(by="you@example.com", at=AT, reason="old format"))
+    assert run.counted_approvers(APPROVERS) == []
 
 
 def test_approval_does_not_clear_failures_or_testing_mode() -> None:
     run = passed_run(Mode.TESTING)
     run.step("scan").checks.append(Check(name="modelscan", status=Status.FAILED))
-    run.approvals.append(approval())
-    blockers = run.promotion_blockers()
+    run.sign_off("you@example.com", "checked", AT)
+    blockers = run.promotion_blockers(1, APPROVERS)
     assert "run is in testing mode" in blockers
     assert "check scan/modelscan is failed" in blockers
 
@@ -220,3 +265,49 @@ def test_step_finish(statuses: list[Status], expected: Status) -> None:
     step.checks = [Check(name=f"c{i}", status=s) for i, s in enumerate(statuses)]
     assert step.finish() is expected
     assert step.status is expected
+
+
+# -- run state MAC ----------------------------------------------------------------------------
+
+KEY = "k" * 40
+
+
+def test_saved_state_carries_a_mac_that_load_checks(tmp_path: Path) -> None:
+    store = RunStore(tmp_path, KEY)
+    run = passed_run()
+    path = store.save(run)
+    assert (path.parent / MAC_FILE).is_file()
+    assert store.load(run.run_id, require_mac=True).run_id == run.run_id
+
+
+def test_changed_state_is_refused(tmp_path: Path) -> None:
+    store = RunStore(tmp_path, KEY)
+    run = passed_run(Mode.TESTING)
+    path = store.save(run)
+    path.write_text(path.read_text().replace('"testing"', '"normal"'))
+    with pytest.raises(RunStateError, match="changed outside Lazaret"):
+        store.load(run.run_id)
+
+
+def test_a_different_key_is_refused(tmp_path: Path) -> None:
+    run = passed_run()
+    RunStore(tmp_path, KEY).save(run)
+    with pytest.raises(RunStateError, match="changed outside Lazaret"):
+        RunStore(tmp_path, "z" * 40).load(run.run_id)
+
+
+def test_require_mac_needs_a_key_and_a_mac(tmp_path: Path) -> None:
+    run = passed_run()
+    RunStore(tmp_path).save(run)
+    with pytest.raises(RunStateError, match="setup: LAZARET_STATE_KEY is not set"):
+        RunStore(tmp_path).load(run.run_id, require_mac=True)
+    with pytest.raises(RunStateError, match="has no MAC"):
+        RunStore(tmp_path, KEY).load(run.run_id, require_mac=True)
+    assert RunStore(tmp_path, KEY).load(run.run_id).run_id == run.run_id  # status still works
+
+
+def test_saving_without_a_key_drops_a_stale_mac(tmp_path: Path) -> None:
+    run = passed_run()
+    path = RunStore(tmp_path, KEY).save(run)
+    RunStore(tmp_path).save(run)
+    assert not (path.parent / MAC_FILE).exists()
