@@ -130,6 +130,8 @@ class RunState(_Model):
     steps: list[Step]
     approvals: list[Approval] = Field(default_factory=list)
     stopped: str | None = None
+    # Other runtimes' copies of the weights: never downloaded, never promoted.
+    excluded_files: list[str] = Field(default_factory=list)
 
     def step(self, step_id: StepId) -> Step:
         for step in self.steps:

@@ -15,6 +15,9 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   yellow, do not stop the run, and block promotion until an approver signs off.
 - `policy.recent_days` (default 30): accounts, namespaces and repos newer than this get a
   warning.
+- Copies of the weights in other runtimes' formats (ONNX, TF Lite, Keras, Flax, CoreML,
+  OpenVINO and others) are left out of the run and listed in it. They are never downloaded or
+  promoted. Any other file Lazaret does not recognize still fails the run.
 
 ## [0.2.0] - 2026-12-13
 

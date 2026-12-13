@@ -8,7 +8,7 @@ import pytest
 from fakes import ACCOUNT, COMMIT, CONFIG, INFO, NOW, FakeHub, file
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub import Account, HubError
-from lazaret_ml.resolve import classify, run_resolve
+from lazaret_ml.resolve import alternative_format, classify, run_resolve
 from lazaret_ml.runs import Mode, RunState, Status, new_run
 from lazaret_ml.source import parse_model_ref
 
@@ -230,14 +230,7 @@ def test_license(license_: str | None, license_name: str | None, expected: Statu
 
 @pytest.mark.parametrize(
     "path",
-    [
-        "model.onnx",
-        "tf_model.h5",
-        "flax_model.msgpack",
-        "model.pkl",
-        "weights.npz",
-        "64-8bits.tflite",
-    ],
+    ["model.pkl", "weights.npz", "model.nemo", "x.joblib", "a.ckpt"],
 )
 def test_unsupported_format_fails_closed(path: str) -> None:
     info = replace(INFO, files=(*INFO.files, file(path)))
@@ -262,7 +255,7 @@ def test_no_weights_fails() -> None:
     info = replace(INFO, files=(file("README.md"), file("config.json")))
     assert check(resolve(FakeHub(info=info)), "formats") == (
         Status.FAILED,
-        "no model weights found",
+        "no supported model weights found",
     )
 
 
@@ -348,3 +341,102 @@ def test_resolve_reruns_cleanly() -> None:
     run_resolve(run, CONFIG, Secrets(), hub, now=NOW)
     run_resolve(run, CONFIG, Secrets(), hub, now=NOW)
     assert len(run.step("resolve").checks) == 6
+
+
+GPT2_FILES = [
+    ".gitattributes", "64-8bits.tflite", "64-fp16.tflite", "64.tflite", "README.md",
+    "config.json", "flax_model.msgpack", "generation_config.json", "merges.txt",
+    "model.safetensors", "onnx/config.json", "onnx/decoder_model.onnx",
+    "onnx/decoder_model_merged.onnx", "onnx/decoder_with_past_model.onnx",
+    "onnx/generation_config.json", "onnx/merges.txt", "onnx/special_tokens_map.json",
+    "onnx/tokenizer.json", "onnx/tokenizer_config.json", "onnx/vocab.json",
+    "pytorch_model.bin", "rust_model.ot", "tf_model.h5", "tokenizer.json",
+    "tokenizer_config.json", "vocab.json",
+]  # fmt: skip
+
+BERT_FILES = [
+    ".gitattributes", "LICENSE", "README.md", "config.json",
+    "coreml/fill-mask/float32_model.mlpackage/Data/com.apple.CoreML/model.mlmodel",
+    "coreml/fill-mask/float32_model.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
+    "coreml/fill-mask/float32_model.mlpackage/Manifest.json", "flax_model.msgpack",
+    "model.onnx", "model.safetensors", "pytorch_model.bin", "rust_model.ot", "tf_model.h5",
+    "tokenizer.json", "tokenizer_config.json", "vocab.txt",
+]  # fmt: skip
+
+
+def test_gpt2_file_list_passes_with_other_formats_left_out() -> None:
+    run = resolve(FakeHub(info=replace(INFO, files=tuple(file(p) for p in GPT2_FILES))))
+    status, detail = check(run, "formats")
+    assert status is Status.PASSED
+    assert detail == (
+        "1 pytorch-pickle, 1 safetensors; "
+        "left out 16 file(s) in other formats (flax, keras, onnx, rust, tflite)"
+    )
+    assert "model.safetensors" not in run.excluded_files
+    assert "onnx/decoder_model.onnx" in run.excluded_files
+    assert "onnx/tokenizer.json" in run.excluded_files
+    assert "tokenizer.json" not in run.excluded_files
+    assert run.stopped is None
+
+
+def test_coreml_weight_bin_is_not_treated_as_pytorch() -> None:
+    run = resolve(FakeHub(info=replace(INFO, files=tuple(file(p) for p in BERT_FILES))))
+    status, detail = check(run, "formats")
+    assert status is Status.PASSED
+    assert detail.startswith("1 pytorch-pickle, 1 safetensors;")
+    weight_bin = "coreml/fill-mask/float32_model.mlpackage/Data/com.apple.CoreML/weights/weight.bin"
+    assert weight_bin in run.excluded_files
+
+
+def test_only_other_formats_fails() -> None:
+    info = replace(INFO, files=(file("config.json"), file("model.onnx"), file("tf_model.h5")))
+    run = resolve(FakeHub(info=info))
+    status, detail = check(run, "formats")
+    assert status is Status.FAILED
+    assert detail == (
+        "no supported model weights found; left out 2 file(s) in other formats (keras, onnx)"
+    )
+    assert run.excluded_files == ["model.onnx", "tf_model.h5"]
+    assert run.stopped is not None
+
+
+def test_unknown_file_still_fails_next_to_other_formats() -> None:
+    info = replace(INFO, files=(*INFO.files, file("model.onnx"), file("payload.pkl")))
+    status, detail = check(resolve(FakeHub(info=info)), "formats")
+    assert status is Status.FAILED
+    assert "not supported yet: payload.pkl" in detail
+
+
+def test_unsafe_path_is_checked_before_leaving_a_file_out() -> None:
+    info = replace(INFO, files=(*INFO.files, file("../model.onnx")))
+    status, detail = check(resolve(FakeHub(info=info)), "formats")
+    assert status is Status.FAILED
+    assert "unsafe file paths" in detail
+
+
+@pytest.mark.parametrize(
+    ("path", "runtime"),
+    [
+        ("model.onnx", "onnx"),
+        ("model.onnx_data", "onnx"),
+        ("model.onnx.data", "onnx"),
+        ("onnx/vocab.json", "onnx"),
+        ("ONNX/model.bin", "onnx"),
+        ("64-8bits.tflite", "tflite"),
+        ("tf_model.h5", "keras"),
+        ("model.keras", "keras"),
+        ("flax_model.msgpack", "flax"),
+        ("rust_model.ot", "rust"),
+        ("saved_model.pb", "tensorflow"),
+        ("x/float32_model.mlpackage/Data/weights/weight.bin", "coreml"),
+        ("openvino_model.bin", "openvino"),
+        ("openvino/openvino_model.xml", "openvino"),
+        ("model.safetensors", None),
+        ("pytorch_model.bin", None),
+        ("onnx", None),
+        ("subdir/onnx/model.bin", None),
+        ("payload.pkl", None),
+    ],
+)
+def test_alternative_format(path: str, runtime: str | None) -> None:
+    assert alternative_format(path) == runtime

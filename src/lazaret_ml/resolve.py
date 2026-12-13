@@ -8,7 +8,10 @@ Checks, in order:
   account, an author with no other models, or a name that looks like a well-known
   org are warnings.
 - ``license``: allowed by policy.
-- ``formats``: every file is a supported, allowed format with a safe path.
+- ``formats``: every file is a supported, allowed format with a safe path. Copies of
+  the weights in other runtimes' formats (ONNX, TF Lite, Keras, Flax, CoreML and so on)
+  are left out: never downloaded, never promoted, and listed in the run. Any other file
+  Lazaret does not recognize fails the check.
 - ``remote-code``: ``.py`` files or ``auto_map`` are a warning that needs sign-off.
 
 A check that finds a problem with the model stops the run. A check that cannot run
@@ -39,6 +42,25 @@ WEIGHT_FORMATS = {
 # Config and tokenizer files. Parsed as data, never executed.
 DATA_SUFFIXES = frozenset({".json", ".txt", ".jinja", ".tiktoken"})
 DATA_NAMES = frozenset({"tokenizer.model", "spiece.model", "sentencepiece.bpe.model"})
+# Other runtimes' copies of the weights. Left out of the run rather than failing it;
+# a serving stack that reads safetensors or GGUF never opens them.
+ALTERNATIVE_SUFFIXES = {
+    ".onnx": "onnx",
+    ".onnx_data": "onnx",
+    ".tflite": "tflite",
+    ".h5": "keras",
+    ".keras": "keras",
+    ".msgpack": "flax",
+    ".ot": "rust",
+    ".mlmodel": "coreml",
+    ".pb": "tensorflow",
+    ".engine": "tensorrt",
+    ".plan": "tensorrt",
+}
+# Folders that hold a whole model in another format, including files such as
+# weight.bin that would otherwise look like PyTorch weights.
+ALTERNATIVE_DIRS = {"onnx": "onnx", "coreml": "coreml", "openvino": "openvino"}
+ALTERNATIVE_DIR_SUFFIXES = {".mlpackage": "coreml", ".mlmodelc": "coreml"}
 # Files no loader reads.
 DOC_SUFFIXES = frozenset({".md", ".png", ".jpg", ".jpeg", ".gif", ".webp"})
 DOC_NAMES = frozenset({".gitattributes", "license", "notice"})
@@ -115,7 +137,8 @@ def run_resolve(
     record("access", _check_access(info, secrets))
     record("author", _check_author(run.source.repo_id, info, hub, config.policy.recent_days, now))
     record("license", _check_license(info, config.policy.allowed_licenses))
-    record("formats", _check_formats(info.files, config.policy.allowed_formats))
+    formats, run.excluded_files = _check_formats(info.files, config.policy.allowed_formats)
+    record("formats", formats)
     record("remote-code", _check_remote_code(info))
     step.finish()
 
@@ -197,17 +220,23 @@ def _check_license(info: ModelInfo, allowed: Iterable[str]) -> _Outcome:
     return _Outcome(Status.PASSED, license_)
 
 
-def _check_formats(files: Iterable[RepoFile], allowed: Iterable[str]) -> _Outcome:
+def _check_formats(files: Iterable[RepoFile], allowed: Iterable[str]) -> tuple[_Outcome, list[str]]:
+    """Return the outcome and the files left out because they are in other formats."""
     allowed_set = set(allowed)
     unsafe: list[str] = []
     unsupported: list[str] = []
     not_allowed: list[str] = []
+    excluded: dict[str, str] = {}
     weights: dict[str, int] = {}
 
     for file in files:
         path = file.path
         if not _safe_path(path):
             unsafe.append(repr(path))
+            continue
+        other = alternative_format(path)
+        if other is not None:
+            excluded[path] = other
             continue
         kind = classify(path)
         if kind is None:
@@ -217,6 +246,11 @@ def _check_formats(files: Iterable[RepoFile], allowed: Iterable[str]) -> _Outcom
                 not_allowed.append(f"{path} ({kind})")
             weights[kind] = weights.get(kind, 0) + 1
 
+    left_out = ""
+    if excluded:
+        formats = ", ".join(sorted(set(excluded.values())))
+        left_out = f"left out {len(excluded)} file(s) in other formats ({formats})"
+
     problems = []
     if unsafe:
         problems.append(f"unsafe file paths: {', '.join(sorted(unsafe))}")
@@ -225,12 +259,16 @@ def _check_formats(files: Iterable[RepoFile], allowed: Iterable[str]) -> _Outcom
     if not_allowed:
         problems.append(f"format not allowed by policy: {', '.join(sorted(not_allowed))}")
     if not weights and not problems:
-        problems.append("no model weights found")
+        problems.append("no supported model weights found")
+        if left_out:
+            problems.append(left_out)
     if problems:
-        return _Outcome(Status.FAILED, "; ".join(problems), stop=True)
-    return _Outcome(
-        Status.PASSED, ", ".join(f"{count} {kind}" for kind, count in sorted(weights.items()))
-    )
+        return _Outcome(Status.FAILED, "; ".join(problems), stop=True), sorted(excluded)
+
+    detail = ", ".join(f"{count} {kind}" for kind, count in sorted(weights.items()))
+    if left_out:
+        detail = f"{detail}; {left_out}"
+    return _Outcome(Status.PASSED, detail), sorted(excluded)
 
 
 def _check_remote_code(info: ModelInfo) -> _Outcome:
@@ -243,6 +281,23 @@ def _check_remote_code(info: ModelInfo) -> _Outcome:
     if found:
         return _Outcome(Status.WARNING, f"remote code needs human sign-off: {', '.join(found)}")
     return _Outcome(Status.PASSED, "no remote code")
+
+
+def alternative_format(path: str) -> str | None:
+    """Return the runtime a file belongs to if it is another runtime's copy of the model."""
+    parts = [part.lower() for part in PurePosixPath(path).parts]
+    if parts and len(parts) > 1 and parts[0] in ALTERNATIVE_DIRS:
+        return ALTERNATIVE_DIRS[parts[0]]
+    for part in parts[:-1]:
+        for suffix, runtime in ALTERNATIVE_DIR_SUFFIXES.items():
+            if part.endswith(suffix):
+                return runtime
+    name = parts[-1] if parts else ""
+    if name.startswith("openvino_"):
+        return "openvino"
+    if name.endswith(".onnx.data"):
+        return "onnx"
+    return ALTERNATIVE_SUFFIXES.get(PurePosixPath(name).suffix)
 
 
 def classify(path: str) -> str | None:

@@ -240,3 +240,14 @@ def test_hub_client_gets_token_from_secrets(config: Path, monkeypatch: pytest.Mo
     settings = load_settings(config, None, {"HF_TOKEN": SECRET})
     REAL_HUB_FACTORY(settings)
     assert seen == [SECRET]
+
+
+def test_left_out_files_are_listed(config: Path, fake_hub: FakeHub) -> None:
+    fake_hub.info = replace(INFO, files=(*INFO.files, file("model.onnx"), file("tf_model.h5")))
+    text = run(config, "request", "org/model")
+    assert text.exit_code == 0, text.output
+    assert "Left out (other formats; never downloaded or promoted):" in text.stdout
+    assert "  model.onnx" in text.stdout
+    data = json.loads(run(config, "request", "org/model", "--json").stdout)
+    assert data["excluded_files"] == ["model.onnx", "tf_model.h5"]
+    assert data["promotable"] is False

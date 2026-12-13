@@ -261,6 +261,10 @@ def _report(run: RunState, settings: Settings, json_out: bool) -> None:
             typer.echo(f"    {check.name:<12} ", nl=False)
             typer.secho(f"{check.status.value:<8}", fg=STATUS_COLORS.get(check.status), nl=False)
             typer.echo(f" {check.detail}")
+    if run.excluded_files:
+        typer.echo("Left out (other formats; never downloaded or promoted):")
+        for path in run.excluded_files:
+            typer.echo(f"  {path}")
     if run.stopped:
         typer.secho(f"Stopped: {run.stopped}", fg=typer.colors.RED)
     if blockers:
