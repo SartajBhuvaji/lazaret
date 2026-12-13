@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-13
+
 ### Changed
 
 - Promotion writes a marker, `promoted.json`, after the signature; a commit folder
