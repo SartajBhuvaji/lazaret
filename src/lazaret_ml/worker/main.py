@@ -55,6 +55,8 @@ SECRET_NAMES = frozenset(
         "AWS_SECRET_ACCESS_KEY",
         "SPACES_ACCESS_KEY_ID",
         "SPACES_SECRET_ACCESS_KEY",
+        "DIGITALOCEAN_TOKEN",
+        "LAMBDA_API_KEY",
         "REVIEW_MODEL_API_KEY",
     }
 )

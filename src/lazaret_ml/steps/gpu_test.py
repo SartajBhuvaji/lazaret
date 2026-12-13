@@ -1,0 +1,304 @@
+"""Step 6: load the model with its serving stack on a GPU, from exactly the promoted files.
+
+It runs after the rebuild, on the files promotion would upload: the kept files from the
+pinned commit plus the rebuilt weights. So a file the model needs but that was left out
+or dropped is caught here, before anything is promoted.
+
+Where it runs is ``gpu_test.provider``: a fresh machine on DigitalOcean, Lambda or AWS,
+created for this run and destroyed afterwards, or this machine (``local``). With
+``none``, the step waits: run ``lazaret gpu-test <run-id>`` once a provider is set. The
+engine is vLLM or SGLang, from an image pinned by digest (see :mod:`lazaret_ml.gpu`).
+
+Checks:
+
+- ``machine``: a working NVIDIA GPU was available. For a model this test does not cover
+  (GGUF weights, or no ``config.json``), this is the only check: "not applicable", a
+  warning that needs sign-off.
+- ``files``: the machine holds exactly the promoted files, with their hashes.
+- ``load``: the engine loaded the model, with remote code off.
+- ``prompts``: every test prompt got an answer. An empty answer is a warning.
+- ``activity``: the container saw only the loopback interface, and ran only the
+  programs a serving stack runs (Python, and the compilers Triton calls). Others are a
+  warning. Its root filesystem and the model are read-only, so it cannot write
+  anywhere but scratch space.
+- ``teardown``: the machine was destroyed. If not, the check fails and says which.
+
+Which provider and GPU were used, and for how long, go to ``gpu_sessions.jsonl`` in the
+runs folder, never into run state or the manifest.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import tempfile
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from lazaret_ml.config import Config, GpuTestConfig, Secrets
+from lazaret_ml.gpu.machine import (
+    GpuSetupError,
+    Job,
+    LocalHost,
+    Machines,
+    Session,
+    rented,
+    run_session,
+)
+from lazaret_ml.runs import Check, RunState, Status
+from lazaret_ml.steps.promote import promoted_files
+
+CHECKS = ("machine", "files", "load", "prompts", "activity", "teardown")
+SESSIONS_FILE = "gpu_sessions.jsonl"
+SHOWN = 60
+# Programs a serving stack runs: the interpreter, and the compilers and loaders Triton
+# and PyTorch call to build GPU kernels.
+_EXPECTED = re.compile(
+    r"(python\d*(\.\d+)?|ptxas|nvcc|cicc|fatbinary|nvlink|gcc(-\d+)?|cc|cc1|cc1plus|as|ld"
+    r"|ld\.bfd|collect2|x86_64-linux-gnu-gcc(-\d+)?|ldconfig(\.real)?|ninja)"
+)
+
+MachinesFactory = Callable[[GpuTestConfig, Secrets], Machines]
+
+
+def _default_machines(config: GpuTestConfig, secrets: Secrets) -> Machines:
+    from lazaret_ml.providers import gpu_machines
+
+    return gpu_machines(config, secrets)
+
+
+def run_gpu_test(
+    run: RunState,
+    config: Config,
+    secrets: Secrets,
+    quarantine: Path,
+    runs_dir: Path,
+    machines: MachinesFactory = _default_machines,
+    local_host: Callable[[Path], Any] = LocalHost,
+) -> None:
+    step = run.step("gpu-test")
+    gpu = config.gpu_test
+    if step.status is Status.SKIPPED or run.stopped is not None or run.source.commit is None:
+        return
+    if gpu.provider == "none":
+        return  # stays pending, which blocks promotion
+    step.status = Status.RUNNING
+    step.checks = []
+
+    def record(name: str, status: Status, detail: str) -> None:
+        step.checks.append(Check(name=name, status=status, detail=detail))
+
+    if run.step("rebuild").status not in (Status.PASSED, Status.WARNING):
+        for name in CHECKS:
+            record(name, Status.FAILED, "not run: the rebuild did not pass")
+        step.finish()
+        return
+
+    chosen = promoted_files(run)
+    not_applicable = _not_applicable([path for path, _ in chosen])
+    if not_applicable:
+        record(
+            "machine",
+            Status.WARNING,
+            f"not applicable: {not_applicable}; the GPU test loads Hugging Face safetensors "
+            "models with vLLM or SGLang; needs sign-off",
+        )
+        step.finish()
+        return
+
+    try:
+        files = [
+            (path, quarantine / source, _sha256(quarantine / source)) for path, source in chosen
+        ]
+    except OSError as exc:
+        for name in CHECKS:
+            record(name, Status.FAILED, f"not run: a promoted file cannot be read: {exc}")
+        step.finish()
+        return
+
+    job = Job(
+        engine=gpu.engine,
+        image=gpu.serving_image(),
+        prompts=list(gpu.prompts),
+        max_tokens=gpu.max_tokens,
+        gpus=gpu.gpus,
+        max_minutes=gpu.max_minutes,
+    )
+    session = Session()
+    try:
+        if gpu.provider == "local":
+            with tempfile.TemporaryDirectory(prefix="lazaret-gpu-") as folder:
+                run_session(local_host(Path(folder)), files, job, session)
+        else:
+            session.teardown = "no machine was created"
+            provider = machines(gpu, secrets)
+            name = f"lazaret-{run.run_id.lower()}"
+            with rented(provider, name, gpu.max_minutes, session) as host:
+                run_session(host, files, job, session)
+    except GpuSetupError as exc:
+        session.error = f"setup: {exc}"
+    finally:
+        if gpu.provider != "local":
+            _log_session(runs_dir, run.run_id, gpu, session)
+
+    _judge(session, job, record)
+    step.finish()
+
+
+def _not_applicable(paths: list[str]) -> str | None:
+    if any(p.lower().endswith(".gguf") for p in paths):
+        return "GGUF weights"
+    if "config.json" not in paths:
+        return "no config.json in the promoted files"
+    if not any(p.endswith(".safetensors") for p in paths):
+        return "no safetensors weights"
+    return None
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _judge(session: Session, job: Job, record: Callable[[str, Status, str], None]) -> None:
+    stages = ("machine", "files", "image", "load")
+    reached = stages.index(session.stage)
+    setup = session.error if session.error and session.error.startswith("setup:") else None
+
+    def not_run(name: str) -> None:
+        record(name, Status.FAILED, f"not run: {setup or 'an earlier check failed'}")
+
+    # machine
+    if setup and reached == 0:
+        record("machine", Status.FAILED, setup)
+    else:
+        count = len(session.gpus)
+        where = "this machine" if session.teardown is None else "a fresh machine for this run"
+        record("machine", Status.PASSED, f"{where}, {count} GPU(s)")
+
+    # files
+    if reached < 1:
+        not_run("files")
+    elif setup and reached == 1:
+        record("files", Status.FAILED, setup)
+    elif not session.files_ok:
+        record("files", Status.FAILED, session.files_detail)
+    else:
+        record("files", Status.PASSED, session.files_detail)
+
+    # load, prompts, activity
+    result = session.result
+    if not session.files_ok or (setup and reached <= 2):
+        for name in ("load", "prompts", "activity"):
+            if setup and reached == 2 and name == "load":
+                record(name, Status.FAILED, setup)
+            else:
+                not_run(name)
+    elif result is None:
+        record("load", Status.FAILED, session.error or "no result")
+        not_run("prompts")
+        not_run("activity")
+    else:
+        _judge_result(result, job, record)
+
+    # teardown
+    if session.teardown is None:
+        record("teardown", Status.PASSED, "nothing to tear down: ran on this machine")
+    elif session.teardown_ok:
+        record("teardown", Status.PASSED, session.teardown)
+    else:
+        record("teardown", Status.FAILED, session.teardown)
+
+
+def _judge_result(
+    result: dict[str, Any], job: Job, record: Callable[[str, Status, str], None]
+) -> None:
+    engine = str(result.get("engine", job.engine))
+    if "load_seconds" not in result:
+        record("load", Status.FAILED, f"{engine} did not load the model: {result.get('error')}")
+        record("prompts", Status.FAILED, "not run: the model did not load")
+    else:
+        record(
+            "load",
+            Status.PASSED,
+            f"{engine} loaded the promoted files in {result['load_seconds']}s, remote code off",
+        )
+        outputs = result.get("outputs")
+        if not result.get("ok") or not isinstance(outputs, list):
+            record("prompts", Status.FAILED, f"generation failed: {result.get('error')}")
+        elif len(outputs) != len(job.prompts):
+            record(
+                "prompts", Status.FAILED, f"{len(outputs)} answer(s) for {len(job.prompts)} prompts"
+            )
+        else:
+            empty = [i + 1 for i, text in enumerate(outputs) if not str(text).strip()]
+            sample = "; ".join(repr(str(t).strip()[:SHOWN]) for t in outputs[:3])
+            if empty:
+                record(
+                    "prompts",
+                    Status.WARNING,
+                    f"empty answer to prompt(s) {', '.join(map(str, empty))}: {sample}",
+                )
+            else:
+                record(
+                    "prompts", Status.PASSED, f"{len(outputs)} of {len(outputs)} answered: {sample}"
+                )
+
+    interfaces = [str(i) for i in result.get("interfaces", [])]
+    programs = sorted({Path(str(p)).name for p in result.get("programs", [])})
+    unexpected = [p for p in programs if not _EXPECTED.fullmatch(p)]
+    if interfaces != ["lo"]:
+        record(
+            "activity",
+            Status.FAILED,
+            f"the container could see network interfaces: {', '.join(interfaces) or 'none'}",
+        )
+    elif result.get("watch_error"):
+        record(
+            "activity",
+            Status.WARNING,
+            f"the programs in the container were not watched: {result['watch_error']}",
+        )
+    elif unexpected:
+        record(
+            "activity",
+            Status.WARNING,
+            f"unexpected program(s) ran in the container: {', '.join(unexpected)}",
+        )
+    else:
+        record(
+            "activity",
+            Status.PASSED,
+            "no network (loopback only), read-only root and model; programs: "
+            + (", ".join(programs) or "none seen"),
+        )
+
+
+def _log_session(runs_dir: Path, run_id: str, gpu: GpuTestConfig, session: Session) -> None:
+    """Provider, machine and GPU time, kept out of run state and the manifest."""
+    machine = {
+        "digitalocean": gpu.digitalocean.size,
+        "lambda": gpu.lambda_cloud.instance_type,
+        "aws": gpu.aws.instance_type,
+    }.get(gpu.provider, "")
+    entry = {
+        "run_id": run_id,
+        "provider": gpu.provider,
+        "machine": machine,
+        "gpus": session.gpus,
+        "minutes": session.minutes,
+        "teardown_ok": session.teardown_ok,
+        "finished": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    try:
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        with (runs_dir / SESSIONS_FILE).open("a", encoding="utf-8") as out:
+            out.write(json.dumps(entry) + "\n")
+    except OSError:
+        pass  # the session log is a record for the operator, not part of the run

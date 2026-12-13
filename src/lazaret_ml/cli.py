@@ -43,6 +43,7 @@ from lazaret_ml.runs import (
 )
 from lazaret_ml.sandbox.docker import DockerSandbox, Sandbox, SandboxSetupError
 from lazaret_ml.steps.download import files_to_download, run_download
+from lazaret_ml.steps.gpu_test import run_gpu_test
 from lazaret_ml.steps.promote import run_promote
 from lazaret_ml.steps.rebuild import run_rebuild
 from lazaret_ml.steps.resolve import TRAINING_LOG_KIND, run_resolve
@@ -182,6 +183,8 @@ def request(
         store.save(run)
         run_rebuild(run, sandbox, quarantine)
         store.save(run)
+        run_gpu_test(run, settings.config, settings.secrets, quarantine, store.root)
+        store.save(run)
         run_dir = store.path(run.run_id).parent
         run_promote(run, settings.config, settings.secrets, quarantine, run_dir / "promote")
     finally:
@@ -191,8 +194,40 @@ def request(
             close()
 
     _report(run, settings, json_out)
-    if not json_out:
-        typer.echo("The weight diff and GPU test steps are not built yet.", err=True)
+    if not json_out and settings.config.gpu_test.provider == "none":
+        typer.echo(
+            "The GPU test has not run: set gpu_test.provider, then run "
+            f"`lazaret gpu-test {run.run_id}`.",
+            err=True,
+        )
+
+
+@app.command("gpu-test")
+def gpu_test(
+    ctx: typer.Context,
+    run_id: Annotated[str, typer.Argument(help="Run id from `lazaret request`.")],
+    json_out: JsonOption = False,
+) -> None:
+    """Run (or run again) step 6, the GPU test, for a run whose rebuild has passed.
+
+    This rents a GPU machine when gpu_test.provider is a cloud provider, and destroys it
+    afterwards."""
+    settings = _settings(ctx, json_out)
+    if settings.config.gpu_test.provider == "none":
+        _fail("set gpu_test.provider in lazaret.yaml first", json_out)
+    try:
+        store = _store(settings)
+        run = store.load(run_id, require_mac=settings.secrets.is_set("LAZARET_STATE_KEY"))
+    except RunStateError as exc:
+        _fail(str(exc), json_out)
+    if run.promoted is not None:
+        _fail("this run is already promoted", json_out)
+    run_dir = store.path(run.run_id).parent
+    try:
+        run_gpu_test(run, settings.config, settings.secrets, run_dir / "quarantine", store.root)
+    finally:
+        store.save(run)
+    _report(run, settings, json_out)
 
 
 @sandbox_app.command("build")
