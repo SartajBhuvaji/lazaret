@@ -20,12 +20,15 @@ from lazaret_ml.config import SandboxConfig, Secrets
 from lazaret_ml.download import run_download
 from lazaret_ml.hub import HttpHubClient
 from lazaret_ml.monitor import Monitor, blind_reason, findings
+from lazaret_ml.rebuild_step import run_rebuild
 from lazaret_ml.resolve import _pin_files
 from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
 from lazaret_ml.sandbox import MONITORED_RUNTIME, DockerSandbox
 from lazaret_ml.scan import run_scan
 from lazaret_ml.source import parse_model_ref
 from lazaret_ml.template_check import run_template
+from weightfiles import ONE, gguf, glob, q8_block, simple_checkpoint, text, tup
+from weightfiles import torch_zip as checkpoint_zip
 
 pytestmark = [
     pytest.mark.sandbox,
@@ -305,4 +308,48 @@ def test_template_step_fails_a_trigger_template(sandbox: DockerSandbox, tmp_path
     assert results["lint"][0] is Status.FAILED
     assert results["render"][0] is Status.FAILED
     assert "blocked by the Jinja sandbox" in results["render"][1]
+    assert results["activity"][0] is Status.PASSED, results["activity"]
+
+
+def rebuild_run(tmp_path: Path, files: dict[str, tuple[str, bytes]]) -> tuple[RunState, Path]:
+    run = new_run(parse_model_ref("org/model"), Mode.NORMAL, skip=None)
+    for step in ("download", "scan"):
+        run.step(step).status = Status.PASSED
+    quarantine = tmp_path / "quarantine"
+    for rel, (kind, data) in files.items():
+        (quarantine / "files" / rel).parent.mkdir(parents=True, exist_ok=True)
+        (quarantine / "files" / rel).write_bytes(data)
+        run.files.append(
+            PinnedFile(path=rel, size=len(data), blob_id="0" * 40, kind=kind, downloaded=True)
+        )
+    return run, quarantine
+
+
+def test_rebuild_step_in_a_real_sandbox(sandbox: DockerSandbox, tmp_path: Path) -> None:
+    checkpoint = simple_checkpoint(tmp_path / "src.bin").read_bytes()
+    blocks = q8_block(ONE, bytes(range(32))) + q8_block(0, b"hidden payload in a zero block!!")
+    model = gguf(tmp_path / "m.gguf", [("q", (64,), 8, blocks)], trailing=b"tail").read_bytes()
+    run, quarantine = rebuild_run(
+        tmp_path, {"pytorch_model.bin": ("pytorch-pickle", checkpoint), "m.gguf": ("gguf", model)}
+    )
+    run_rebuild(run, sandbox, quarantine)
+    results = {c.name: (c.status, c.detail) for c in run.step("rebuild").checks}
+    assert results["sandbox"][0] is Status.PASSED, results
+    assert results["rebuild"][0] is Status.PASSED, results
+    assert results["tensors"][0] is Status.PASSED, results
+    assert results["canonical"][0] is Status.WARNING, results
+    assert "held data under a zero scale" in results["canonical"][1]
+    assert results["activity"][0] is Status.PASSED, results["activity"]
+    assert sorted(f.path for f in run.rebuilt) == ["m.gguf", "model.safetensors"]
+    assert b"hidden payload" not in (quarantine / "rebuilt" / "m.gguf").read_bytes()
+
+
+def test_rebuild_step_refuses_a_malicious_pickle(sandbox: DockerSandbox, tmp_path: Path) -> None:
+    evil = b"\x80\x02" + glob("os", "system") + tup(text("touch /tmp/pwned")) + b"R."
+    checkpoint = checkpoint_zip(tmp_path / "e.bin", evil, {}).read_bytes()
+    run, quarantine = rebuild_run(tmp_path, {"pytorch_model.bin": ("pytorch-pickle", checkpoint)})
+    run_rebuild(run, sandbox, quarantine)
+    results = {c.name: (c.status, c.detail) for c in run.step("rebuild").checks}
+    assert results["rebuild"][0] is Status.FAILED
+    assert "os.system, which is not allowed" in results["rebuild"][1]
     assert results["activity"][0] is Status.PASSED, results["activity"]
