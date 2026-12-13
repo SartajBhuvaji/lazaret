@@ -46,6 +46,9 @@ class BlockLayout:
     all_zero: tuple[tuple[int, int], ...] = ()
     # Nibble rule for Q2_K: scale byte low nibbles follow d, high nibbles follow dmin.
     nibbles: tuple[int, int] | None = None
+    # IQ1_M has no fp16 field: its scale is the top nibbles of four uint16 at this
+    # offset, whose low 12 bits are sub-scales. Everything before them is quants.
+    packed_scale: int | None = None
 
 
 @dataclass(frozen=True)
@@ -78,12 +81,25 @@ GGML_TYPES: dict[int, GgmlType] = {
         "Q5_K", 256, 176, BlockLayout(scales=((0, ((16, 176),)),), other=(2,), all_zero=((4, 16),))
     ),
     14: GgmlType("Q6_K", 256, 210, BlockLayout(scales=((208, ((0, 208),)),))),
+    # The IQ and TQ types, from llama.cpp's ggml-common.h. All but IQ1_M keep one fp16
+    # scale for the whole block, and every other byte means nothing when it is zero.
+    16: GgmlType("IQ2_XXS", 256, 66, BlockLayout(scales=((0, ((2, 66),)),))),
+    17: GgmlType("IQ2_XS", 256, 74, BlockLayout(scales=((0, ((2, 74),)),))),
+    18: GgmlType("IQ3_XXS", 256, 98, BlockLayout(scales=((0, ((2, 98),)),))),
+    19: GgmlType("IQ1_S", 256, 50, BlockLayout(scales=((0, ((2, 50),)),))),
+    20: GgmlType("IQ4_NL", 32, 18, BlockLayout(scales=((0, ((2, 18),)),))),
+    21: GgmlType("IQ3_S", 256, 110, BlockLayout(scales=((0, ((2, 110),)),))),
+    22: GgmlType("IQ2_S", 256, 82, BlockLayout(scales=((0, ((2, 82),)),))),
+    23: GgmlType("IQ4_XS", 256, 136, BlockLayout(scales=((0, ((2, 136),)),))),
     24: GgmlType("I8", 1, 1),
     25: GgmlType("I16", 1, 2),
     26: GgmlType("I32", 1, 4),
     27: GgmlType("I64", 1, 8),
     28: GgmlType("F64", 1, 8),
+    29: GgmlType("IQ1_M", 256, 56, BlockLayout(packed_scale=48)),
     30: GgmlType("BF16", 1, 2),
+    34: GgmlType("TQ1_0", 256, 54, BlockLayout(scales=((52, ((0, 52),)),))),
+    35: GgmlType("TQ2_0", 256, 66, BlockLayout(scales=((64, ((0, 64),)),))),
 }
 
 
@@ -303,8 +319,25 @@ def canonical_data(data: bytes, ggml: GgmlType) -> tuple[bytes, Cleanup]:
         region[d_zero] &= 0xF0
         region[min_zero] &= 0x0F
         blocks[:, begin:end] = region
+    if layout.packed_scale is not None:
+        hidden |= _packed_scale(blocks, layout.packed_scale, cleanup)
     cleanup.hidden_blocks = int(hidden.sum())
     return blocks.tobytes(), cleanup
+
+
+def _packed_scale(blocks: np.ndarray, at: int, cleanup: Cleanup) -> np.ndarray:
+    """IQ1_M: rebuild the fp16 scale as llama.cpp does, then apply the same rules."""
+    sc = blocks[:, at : at + 8].view("<u2")
+    d = (sc[:, 0] >> 12) | ((sc[:, 1] >> 8) & 0x00F0) | ((sc[:, 2] >> 4) & 0x0F00)
+    d |= sc[:, 3] & 0xF000
+    negative = d == 0x8000
+    cleanup.negative_zero += int(negative.sum())
+    sc[negative, 3] &= 0x0FFF
+    zero = (d & 0x7FFF) == 0
+    hidden: np.ndarray = zero & (blocks[:, :at].any(axis=1) | (sc & 0x0FFF).any(axis=1))
+    blocks[zero, :at] = 0
+    sc[zero] &= 0xF000
+    return hidden
 
 
 def read_tensors(gguf: GgufFile, path: Path) -> Iterator[tuple[TensorInfo, bytes]]:
