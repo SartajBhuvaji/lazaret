@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-13
+
 ### Added
 
 - `lazaret approve` signs off a run's warnings, and `lazaret reject` stops a run from
