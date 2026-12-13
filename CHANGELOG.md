@@ -5,6 +5,12 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The release workflow read the image digest under the image's local name and stopped
+  before signing, so v0.16.0 was tagged but never published to PyPI. This is the first
+  release with a published worker image.
+
 ## [0.16.0] - 2026-12-13
 
 ### Added
