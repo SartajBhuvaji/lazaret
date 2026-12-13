@@ -329,3 +329,20 @@ def test_other_arguments_are_not_allowed() -> None:
     assert findings([event], allowed_programs=UNAME) == [
         "started a program: /usr/bin/uname (uname -a)"
     ]
+
+
+SHM = "/dev/shm"  # noqa: S108 - a path inside the container
+
+
+@pytest.mark.parametrize(
+    ("name", "found"),
+    [
+        ("sem.jfBDtj", False),
+        ("sem.mp-4k2ab9xq", False),
+        ("payload.so", True),
+        ("sem.a/../../etc/passwd", True),
+    ],
+)
+def test_semaphores_may_be_created(name: str, found: bool) -> None:
+    event = Event("open", CID, "modelaudit", {"path": f"{SHM}/{name}", "flags": 0o102})
+    assert bool(findings([event])) is found
