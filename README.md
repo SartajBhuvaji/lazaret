@@ -70,7 +70,9 @@ end to end with nothing after them, and a shard index that matches the shards.
 Pickle files need ModelScan and ModelAudit, safetensors need the header check and ModelAudit,
 and GGUF needs gguf-radar and ModelAudit. A scanner that errors, times out or prints
 something unreadable fails. Left-out files in other runtimes' formats are scanned by
-ModelAudit, and a finding in one fails the run.
+ModelAudit, and a finding in one fails the run. TensorBoard training logs
+(`events.out.tfevents.*`) are left out and listed too, but never downloaded or scanned,
+since nothing loads them as a model.
 
 ## Chat templates
 

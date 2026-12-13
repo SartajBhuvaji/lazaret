@@ -104,6 +104,13 @@ def test_left_out_files_are_downloaded_for_scanning(tmp_path: Path) -> None:
     assert "onnx/model.onnx" in {f["path"] for f in sandbox.jobs[1]["files"]}
 
 
+def test_training_logs_are_never_downloaded() -> None:
+    run = make_run()
+    run.files.append(pinned("runs/events.out.tfevents.1.host", b"log", True, "training-log", True))
+    wanted, not_scanned = files_to_download(run, CONFIG)
+    assert "runs/events.out.tfevents.1.host" not in [f.path for f in wanted + not_scanned]
+
+
 def test_left_out_files_can_be_turned_off_or_capped(tmp_path: Path) -> None:
     off = CONFIG.model_copy(
         update={"scan": CONFIG.scan.model_copy(update={"left_out_files": False})}

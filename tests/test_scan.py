@@ -206,6 +206,22 @@ def test_left_out_too_large_is_a_warning(tmp_path: Path) -> None:
     assert onnx.scanned_by == []
 
 
+def test_training_logs_do_not_count_as_not_scanned(tmp_path: Path) -> None:
+    run = make_run()
+    run.files.append(
+        PinnedFile(
+            path="runs/events.out.tfevents.1.host",
+            size=4,
+            blob_id="0" * 40,
+            kind="training-log",
+            left_out=True,
+        )
+    )
+    run.excluded_files.append("runs/events.out.tfevents.1.host")
+    scan(tmp_path, run)
+    assert statuses(run)["coverage"] is Status.PASSED
+
+
 def test_finding_in_a_left_out_file_fails(tmp_path: Path) -> None:
     audit = (
         '{"assets": [{"path": "/quarantine/files/model.safetensors", "type": "safetensors"},'

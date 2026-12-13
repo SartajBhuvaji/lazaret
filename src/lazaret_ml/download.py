@@ -29,6 +29,7 @@ from typing import Any
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub import HubClient, HubError, resolve_url
 from lazaret_ml.monitor import MonitorReport, blind_reason, findings, summary
+from lazaret_ml.resolve import TRAINING_LOG_KIND
 from lazaret_ml.runs import Check, PinnedFile, RunState, Status
 from lazaret_ml.sandbox import Sandbox, SandboxSetupError, TaskOutput
 
@@ -54,7 +55,7 @@ def files_to_download(run: RunState, config: Config) -> tuple[list[PinnedFile], 
     wanted, not_scanned = [], []
     limit = config.scan.left_out_max_gb * GB
     for file in run.files:
-        if file.kind == "unsupported":
+        if file.kind in ("unsupported", TRAINING_LOG_KIND):
             continue
         if file.left_out and (not config.scan.left_out_files or file.size > limit):
             not_scanned.append(file)

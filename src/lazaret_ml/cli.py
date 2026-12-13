@@ -25,7 +25,7 @@ from lazaret_ml.config import (
 )
 from lazaret_ml.download import files_to_download, run_download
 from lazaret_ml.hub import HttpHubClient, HubClient
-from lazaret_ml.resolve import run_resolve
+from lazaret_ml.resolve import TRAINING_LOG_KIND, run_resolve
 from lazaret_ml.runs import (
     STEP_IDS,
     Mode,
@@ -332,13 +332,15 @@ def _report(run: RunState, settings: Settings, json_out: bool) -> None:
             typer.secho(f"{check.status.value:<8}", fg=STATUS_COLORS.get(check.status), nl=False)
             typer.echo(f" {check.detail}")
     if run.excluded_files:
-        typer.echo("Left out (other formats; never promoted):")
+        typer.echo("Left out (other formats and training logs; never promoted):")
         _, not_scanned = files_to_download(run, settings.config)
         too_large = {f.path for f in not_scanned}
         pinned = {f.path: f for f in run.files}
         for path in run.excluded_files:
             file = pinned.get(path)
-            if file is not None and file.scanned_by:
+            if file is not None and file.kind == TRAINING_LOG_KIND:
+                note = " (training log, not downloaded)"
+            elif file is not None and file.scanned_by:
                 note = f" (scanned by {', '.join(file.scanned_by)})"
             elif path in too_large:
                 note = " (not scanned)"
