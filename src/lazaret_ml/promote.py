@@ -1,0 +1,298 @@
+"""Step 8: write the manifest, sign, and promote to the trusted bucket.
+
+This is the only step that holds credentials for the trusted bucket, and the only place
+the signing key is used. Checks:
+
+- ``gate``: nothing blocks promotion (see :meth:`RunState.promotion_blockers`). A run in
+  testing mode, with a skipped or failed check, or that stopped can never pass. A run
+  still waiting on a step or on approvals leaves the step pending, to be run again.
+- ``files``: the promoted set is staged: the kept files from the pinned commit that are
+  not weights, plus the rebuilt weights. Each is hashed again while it is copied and
+  must match the hash pinned at resolve time or recorded by the rebuild.
+- ``manifest``: the CycloneDX ML-BOM is written into the staged model folder.
+- ``signature``: the folder is signed with OpenSSF model-signing and the signature
+  checked before anything is uploaded.
+- ``upload``: the bucket is checked (versioning, object lock), the target must be empty,
+  and every file is written once, with the signature last.
+
+The bucket layout is ``<trusted_bucket>/<org>/<model>/<commit>/model/...`` with the
+signature at ``.../<commit>/model.sig``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import tempfile
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+
+from lazaret_ml import manifest
+from lazaret_ml.bucket import Bucket, BucketError, copy_file, make_bucket
+from lazaret_ml.config import Config, Secrets, SigningConfig, StorageConfig
+from lazaret_ml.download import _Outcome
+from lazaret_ml.rebuild_step import KINDS, REBUILT_DIR
+from lazaret_ml.runs import Check, Promotion, RunState, Status
+
+CHECKS = ("gate", "files", "manifest", "signature", "upload")
+MODEL_DIR = "model"
+SIGNATURE = "model.sig"
+SHOWN = 5
+# Blockers that only mean "not yet": a step or check still to run, or approvals to come.
+WAITING = (" is pending", " need sign-off")
+
+BucketFactory = Callable[[StorageConfig, Secrets], Bucket]
+
+
+class SigningError(Exception):
+    pass
+
+
+def run_promote(
+    run: RunState,
+    config: Config,
+    secrets: Secrets,
+    quarantine: Path,
+    stage: Path,
+    bucket_factory: BucketFactory = make_bucket,
+    now: datetime | None = None,
+) -> None:
+    step = run.step("promote")
+    step.checks = []
+    results: dict[str, _Outcome] = {}
+
+    def record(name: str, outcome: _Outcome) -> None:
+        results[name] = outcome
+        step.checks.append(Check(name=name, status=outcome.status, detail=outcome.detail))
+
+    def not_run(reason: str) -> None:
+        for name in CHECKS:
+            if name not in results:
+                record(name, _Outcome(Status.FAILED, f"not run: {reason}"))
+        step.finish()
+
+    if run.promoted is not None:
+        record("gate", _Outcome(Status.PASSED, f"already promoted to {run.promoted.location}"))
+        not_run("already promoted")
+        return
+    blockers = run.promotion_blockers(config.approvals.required)
+    if blockers:
+        detail = "; ".join(blockers[:SHOWN]) + (
+            f" (+{len(blockers) - SHOWN} more)" if len(blockers) > SHOWN else ""
+        )
+        if all(any(w in b for w in WAITING) for b in blockers):
+            step.checks = [Check(name="gate", status=Status.PENDING, detail=f"waiting: {detail}")]
+            step.status = Status.PENDING
+            return
+        record("gate", _Outcome(Status.FAILED, f"blocked: {detail}"))
+        not_run("promotion is blocked")
+        return
+    record("gate", _Outcome(Status.PASSED, "every check passed or was signed off"))
+
+    shutil.rmtree(stage, ignore_errors=True)
+    model_dir = stage / MODEL_DIR
+    files, problems = stage_files(run, quarantine, model_dir)
+    if problems:
+        record("files", _Outcome(Status.FAILED, _listed(problems)))
+        not_run("the files could not be staged")
+        return
+    size = sum(f.size for f in files)
+    record("files", _Outcome(Status.PASSED, f"{len(files)} file(s), {size} bytes, hashes match"))
+
+    bom = manifest.build(run, files, now)
+    manifest_path = model_dir / manifest.FILE_NAME
+    manifest_path.write_text(json.dumps(bom, indent=2) + "\n", encoding="utf-8")
+    manifest_sha = _sha256(manifest_path)
+    record("manifest", _Outcome(Status.PASSED, f"{manifest.FILE_NAME} ({manifest_sha[:12]})"))
+
+    signature = stage / SIGNATURE
+    try:
+        how = sign(model_dir, signature, config.signing, secrets)
+    except SigningError as exc:
+        record("signature", _Outcome(Status.FAILED, str(exc)))
+        not_run("not signed")
+        return
+    record("signature", _Outcome(Status.PASSED, how))
+
+    prefix = f"{run.source.repo_id}/{run.source.commit}/"
+    uploads = [*sorted(p for p in model_dir.rglob("*") if p.is_file()), signature]
+    written = 0
+    try:
+        bucket = bucket_factory(config.storage, secrets)
+        described = bucket.describe()
+        if bucket.has_any(prefix):
+            raise BucketError(f"{bucket.url(prefix)} already holds files; promotion is write-once")
+        for path in uploads:
+            bucket.put(prefix + path.relative_to(stage).as_posix(), path, _sha256(path))
+            written += 1
+    except BucketError as exc:
+        detail = str(exc)
+        if written:
+            detail += f"; {written} object(s) were already written and stay, without a signature"
+        record("upload", _Outcome(Status.FAILED, detail))
+        step.finish()
+        return
+    location = bucket.url(prefix)
+    record(
+        "upload", _Outcome(Status.PASSED, f"{len(uploads)} object(s) to {location}; {described}")
+    )
+    run.promoted = Promotion(
+        location=location,
+        at=now or datetime.now(UTC),
+        manifest_sha256=manifest_sha,
+        signature_sha256=_sha256(signature),
+        files=len(files),
+    )
+    step.finish()
+
+
+def promoted_files(run: RunState) -> list[tuple[str, str]]:
+    """(path in the model folder, where it is under quarantine) for the promoted set."""
+    chosen: dict[str, str] = {}
+    for file in run.files:
+        if not file.downloaded or file.left_out or file.kind in KINDS or file.path in run.dropped:
+            continue
+        chosen[file.path] = f"files/{file.path}"
+    for rebuilt in run.rebuilt:
+        chosen[rebuilt.path] = f"{REBUILT_DIR}/{rebuilt.path}"
+    return sorted(chosen.items())
+
+
+def stage_files(
+    run: RunState, quarantine: Path, model_dir: Path
+) -> tuple[list[manifest.PromotedFile], list[str]]:
+    pinned = {f.path: f for f in run.files}
+    rebuilt = {r.path: r for r in run.rebuilt}
+    staged: list[manifest.PromotedFile] = []
+    problems: list[str] = []
+    if not run.rebuilt:
+        problems.append("no rebuilt weights to promote")
+    for path, source in promoted_files(run):
+        if path == manifest.FILE_NAME or path.startswith(f"{SIGNATURE}"):
+            problems.append(f"{path} would clash with Lazaret's own files")
+            continue
+        target = model_dir / path
+        try:
+            sha256 = copy_file(quarantine / source, target)
+        except (OSError, BucketError) as exc:
+            problems.append(f"{path}: cannot be copied: {exc}")
+            continue
+        size = target.stat().st_size
+        if path in rebuilt and source.startswith(REBUILT_DIR):
+            record = rebuilt[path]
+            if sha256 != record.sha256 or size != record.size:
+                problems.append(f"{path}: differs from the rebuilt file")
+                continue
+            original = pinned.get(record.source)
+            staged.append(
+                manifest.PromotedFile(
+                    path=path,
+                    sha256=sha256,
+                    size=size,
+                    source=record.source or "written by lazaret",
+                    source_sha256=original.sha256 if original else None,
+                    rebuilt=True,
+                    tensor_digest=record.tensor_digest,
+                )
+            )
+            continue
+        file = pinned[path]
+        blob = _git_blob(target)
+        if (
+            size != file.size
+            or (file.sha256 and sha256 != file.sha256)
+            or (not file.sha256 and blob != file.blob_id)
+        ):
+            problems.append(f"{path}: differs from the pinned commit")
+            continue
+        staged.append(manifest.PromotedFile(path=path, sha256=sha256, size=size, source=path))
+    return staged, problems
+
+
+def sign(model_dir: Path, signature: Path, signing: SigningConfig, secrets: Secrets) -> str:
+    """Sign the folder and check the signature. Returns what was done."""
+    try:
+        import model_signing
+    except ImportError:
+        raise SigningError(
+            "setup: model-signing is not installed; install lazaret-ml[promote]"
+        ) from None
+    hashing = model_signing.hashing.Config().use_file_serialization(hashing_algorithm="sha256")
+    try:
+        if signing.method == "key":
+            if signing.key_file is None or not signing.key_file.is_file():
+                raise SigningError("setup: signing.key_file is not set or does not exist")
+            password = secrets.get("LAZARET_SIGNING_KEY_PASSWORD")
+            (
+                model_signing.signing.Config()
+                .set_hashing_config(hashing)
+                .use_elliptic_key_signer(private_key=signing.key_file, password=password)
+                .sign(model_dir, signature)
+            )
+            with tempfile.TemporaryDirectory(prefix="lazaret-key-") as scratch:
+                public = signing.public_key_file or _public_key(
+                    signing.key_file, password, Path(scratch)
+                )
+                (
+                    model_signing.verifying.Config()
+                    .use_elliptic_key_verifier(public_key=public)
+                    .verify(model_dir, signature)
+                )
+            return "signed with the elliptic-curve key and verified"
+        (
+            model_signing.signing.Config()
+            .set_hashing_config(hashing)
+            .use_sigstore_signer(use_ambient_credentials=True)
+            .sign(model_dir, signature)
+        )
+        if signing.identity and signing.oidc_issuer:
+            (
+                model_signing.verifying.Config()
+                .use_sigstore_verifier(identity=signing.identity, oidc_issuer=signing.oidc_issuer)
+                .verify(model_dir, signature)
+            )
+            return f"signed with Sigstore as {signing.identity} and verified"
+        return "signed with Sigstore; set signing.identity and oidc_issuer to verify here"
+    except SigningError:
+        raise
+    except Exception as exc:  # the signing libraries raise many types; all mean not signed
+        raise SigningError(f"signing failed: {type(exc).__name__}: {str(exc)[:300]}") from None
+
+
+def _public_key(private_key: Path, password: str | None, scratch: Path) -> Path:
+    from cryptography.hazmat.primitives import serialization
+
+    key = serialization.load_pem_private_key(
+        private_key.read_bytes(), password.encode() if password else None
+    )
+    public = scratch / "public.pem"
+    public.write_bytes(
+        key.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+    )
+    return public
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _git_blob(path: Path) -> str:
+    size = path.stat().st_size
+    blob = hashlib.sha1(f"blob {size}\0".encode(), usedforsecurity=False)
+    with path.open("rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            blob.update(chunk)
+    return blob.hexdigest()
+
+
+def _listed(lines: list[str]) -> str:
+    more = f" (+{len(lines) - SHOWN} more)" if len(lines) > SHOWN else ""
+    return "; ".join(lines[:SHOWN]) + more

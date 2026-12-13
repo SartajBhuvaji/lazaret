@@ -25,6 +25,7 @@ from lazaret_ml.config import (
 )
 from lazaret_ml.download import files_to_download, run_download
 from lazaret_ml.hub import HttpHubClient, HubClient
+from lazaret_ml.promote import run_promote
 from lazaret_ml.rebuild_step import run_rebuild
 from lazaret_ml.resolve import TRAINING_LOG_KIND, run_resolve
 from lazaret_ml.runs import (
@@ -163,6 +164,9 @@ def request(
         run_template(run, settings.config, hub, sandbox, quarantine, templates_dir)
         store.save(run)
         run_rebuild(run, sandbox, quarantine)
+        store.save(run)
+        run_dir = store.path(run.run_id).parent
+        run_promote(run, settings.config, settings.secrets, quarantine, run_dir / "promote")
     finally:
         store.save(run)
         close = getattr(hub, "close", None)
@@ -171,7 +175,7 @@ def request(
 
     _report(run, settings, json_out)
     if not json_out:
-        typer.echo("The weight diff, GPU test and promote steps are not built yet.", err=True)
+        typer.echo("The weight diff and GPU test steps are not built yet.", err=True)
 
 
 @sandbox_app.command("build")
@@ -219,6 +223,31 @@ def sandbox_check(ctx: typer.Context, json_out: JsonOption = False) -> None:
         if output.error:
             typer.secho(f"  error: {output.error}", fg=typer.colors.RED)
     if not ok:
+        raise typer.Exit(1)
+
+
+@app.command()
+def promote(
+    ctx: typer.Context,
+    run_id: Annotated[str, typer.Argument(help="Run id from `lazaret request`.")],
+    json_out: JsonOption = False,
+) -> None:
+    """Promote a run whose checks have all passed or been signed off."""
+    settings = _settings(ctx, json_out)
+    store = _store(settings)
+    try:
+        run = store.load(run_id)
+    except RunStateError as exc:
+        _fail(str(exc), json_out)
+    run_dir = store.path(run.run_id).parent
+    try:
+        run_promote(
+            run, settings.config, settings.secrets, run_dir / "quarantine", run_dir / "promote"
+        )
+    finally:
+        store.save(run)
+    _report(run, settings, json_out)
+    if run.promoted is None:
         raise typer.Exit(1)
 
 
@@ -358,6 +387,8 @@ def _report(run: RunState, settings: Settings, json_out: bool) -> None:
         typer.echo("Promotion blocked:")
         for blocker in blockers:
             typer.echo(f"  - {blocker}")
+    elif run.promoted is not None:
+        typer.echo(f"Promoted to {run.promoted.location}")
     else:
         typer.echo("Promotion: nothing blocks it")
 
