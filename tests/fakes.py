@@ -12,6 +12,7 @@ from lazaret_ml.hub import Account, HubError, ModelInfo, RepoFile
 from lazaret_ml.monitor import Event, MonitorReport
 from lazaret_ml.sandbox import ProgramOutput, SandboxSetupError, TaskOutput
 from lazaret_ml.scanners import ModelScan
+from lazaret_ml.templates import check_files
 
 NOW = datetime(2026, 12, 12, tzinfo=UTC)
 COMMIT = "607a30d783dfa663caf39e06633721c8d4cfcd7e"
@@ -89,9 +90,16 @@ class FakeHub:
     signed: dict[str, str | None] = field(default_factory=dict)
     small: dict[str, bytes] = field(default_factory=dict)
     link_error: HubError | None = None
+    # Other repos, such as a base model, by repo id.
+    others: dict[str, ModelInfo | HubError] = field(default_factory=dict)
 
     def model_info(self, repo_id: str, revision: str) -> ModelInfo:
         self.calls.append(("model_info", repo_id, revision))
+        if repo_id in self.others:
+            other = self.others[repo_id]
+            if isinstance(other, HubError):
+                raise other
+            return other
         if isinstance(self.info, HubError):
             raise self.info
         return self.info
@@ -208,6 +216,7 @@ class FakeSandbox:
     envs: list[dict[str, str]] = field(default_factory=list)
     read_only_jobs: list[str] = field(default_factory=list)
     headers_result: dict[str, Any] | None = None
+    templates_result: dict[str, Any] | None = None
 
     def run_program(
         self,
@@ -241,6 +250,13 @@ class FakeSandbox:
         self.jobs.append(job)
         if read_only:
             self.read_only_jobs.append(job["task"])
+        if job["task"] == "templates":
+            result = self.templates_result or {
+                "task": "templates",
+                **check_files(quarantine / "files", job["files"]),
+            }
+            events = [Event("start", "t" * 64, "python")]
+            return TaskOutput(result, monitor=MonitorReport(events=events), container_id="t" * 64)
         if job["task"] == "headers":
             result = self.headers_result or {
                 "task": "headers",

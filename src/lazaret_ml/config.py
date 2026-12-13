@@ -94,6 +94,11 @@ class ScanConfig(_Strict):
     left_out_max_gb: float = Field(default=20, ge=0)
 
 
+class TemplateConfig(_Strict):
+    # A text file of approved template sha256 hashes, one per line ('#' starts a comment).
+    allowlist: Path | None = None
+
+
 class SandboxConfig(_Strict):
     # Docker image for sandboxed work; build it with `lazaret sandbox build`.
     image: str | None = None
@@ -112,6 +117,7 @@ class Config(_Strict):
     policy: PolicyConfig
     approvals: ApprovalsConfig = ApprovalsConfig()
     scan: ScanConfig = ScanConfig()
+    templates: TemplateConfig = TemplateConfig()
     sandbox: SandboxConfig = SandboxConfig()
     review_model: str | None = None
     runs_dir: Path = Path("runs")

@@ -329,3 +329,31 @@ def test_other_arguments_are_not_allowed() -> None:
     assert findings([event], allowed_programs=UNAME) == [
         "started a program: /usr/bin/uname (uname -a)"
     ]
+
+
+SHM = "/dev/shm"  # noqa: S108 - a path inside the container
+
+
+@pytest.mark.parametrize(
+    ("name", "found"),
+    [
+        ("sem.jfBDtj", False),
+        ("sem.mp-4k2ab9xq", False),
+        ("payload.so", True),
+        ("sem.a/../../etc/passwd", True),
+    ],
+)
+def test_semaphores_may_be_created(name: str, found: bool) -> None:
+    event = Event("open", CID, "modelaudit", {"path": f"{SHM}/{name}", "flags": 0o102})
+    assert bool(findings([event])) is found
+
+
+def test_may_fork_allows_copies_but_not_programs() -> None:
+    events = [
+        Event("process", CID, "modelaudit"),
+        Event("process", CID, "modelaudit"),
+        Event("exec", CID, "sh", {"path": "/bin/sh", "argv": ["sh", "-c", "id"]}),
+    ]
+    assert findings(events[:2], may_fork=True) == []
+    assert findings(events[:2]) == ["created 2 new process(es)"]
+    assert findings(events, may_fork=True) == ["started a program: /bin/sh (sh -c id)"]

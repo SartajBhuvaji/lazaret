@@ -5,6 +5,24 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Step 4, the chat template check. Every chat template in the model is found, linted and
+  test-rendered in the sandbox. It passes if it is the base model's template, a known
+  family's template once whitespace is ignored, or on the approved list
+  (`templates.allowlist`). A new template is a warning that needs sign-off, and the report
+  shows any text it adds to conversations. A lint finding of a threat, or a render the Jinja
+  sandbox blocked, fails the run.
+- `known_templates.json`, hashes of chat templates from well-known open model families, and
+  `scripts/known-templates.py` to rebuild it.
+- Run state records the base models from the model card and each template's verdict.
+
+### Fixed
+
+- The monitor no longer fails a scan when ModelAudit forks worker processes and creates
+  their semaphores (`/dev/shm/sem.*`), which it does on larger models. Programs it starts,
+  connections and other writes are still findings.
+
 ## [0.6.0] - 2026-12-13
 
 ### Added

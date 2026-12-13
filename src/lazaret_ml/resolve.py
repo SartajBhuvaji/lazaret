@@ -135,6 +135,7 @@ def run_resolve(
         run.source.commit = info.commit
     run.source.gated = info.gated
     run.source.private = info.private
+    run.source.base_models = list(info.base_models)
     run.files = _pin_files(info.files)
 
     record("access", _check_access(info, secrets))

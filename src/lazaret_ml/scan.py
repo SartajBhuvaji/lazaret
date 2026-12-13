@@ -57,6 +57,7 @@ class _Activity:
         report: MonitorReport | None,
         container_id: str,
         programs: Programs = frozenset(),
+        may_fork: bool = False,
     ) -> None:
         report = report or MonitorReport()
         events = report.for_container(container_id) if container_id else []
@@ -64,7 +65,9 @@ class _Activity:
         if blind is not None:
             self.blind.append(f"{label}: {blind}")
             return
-        self.lines.extend(f"{label}: {line}" for line in findings(events, frozenset(), programs))
+        self.lines.extend(
+            f"{label}: {line}" for line in findings(events, frozenset(), programs, may_fork)
+        )
         self.seen.append(f"{label} ({summary(events)})")
 
     def outcome(self) -> _Outcome:
@@ -76,6 +79,19 @@ class _Activity:
         if not self.seen:
             return _Outcome(Status.PASSED, "nothing ran in the sandbox")
         return _Outcome(Status.PASSED, "nothing unexpected: " + "; ".join(self.seen))
+
+
+def prove_read_only_sandbox(sandbox: Sandbox, quarantine: Path) -> _Outcome:
+    """Self-test a sandbox with no network and quarantine read-only. Raises
+    SandboxSetupError if it cannot start."""
+    description = sandbox.describe()
+    selftest = sandbox.run_task(
+        {"task": "selftest", "read_only": True}, quarantine, egress=False, read_only=True
+    )
+    outcome = _selftest_outcome(description, selftest.result, selftest.error)
+    if outcome.status is Status.PASSED:
+        outcome = _monitor_sees(selftest, outcome)
+    return outcome
 
 
 def run_scan(run: RunState, config: Config, sandbox: Sandbox, quarantine: Path) -> None:
@@ -106,17 +122,11 @@ def run_scan(run: RunState, config: Config, sandbox: Sandbox, quarantine: Path) 
 
     # 1. The sandbox, as the scanners will get it: no network, quarantine read-only.
     try:
-        description = sandbox.describe()
-        selftest = sandbox.run_task(
-            {"task": "selftest", "read_only": True}, quarantine, egress=False, read_only=True
-        )
+        outcome = prove_read_only_sandbox(sandbox, quarantine)
     except SandboxSetupError as exc:
         record("sandbox", _Outcome(Status.FAILED, f"setup: {exc}"))
         not_run("no sandbox")
         return
-    outcome = _selftest_outcome(description, selftest.result, selftest.error)
-    if outcome.status is Status.PASSED:
-        outcome = _monitor_sees(selftest, outcome)
     record("sandbox", outcome)
     if outcome.status is Status.FAILED:
         not_run("sandbox self-test failed")
@@ -197,7 +207,13 @@ def _run_scanner(
     if not paths:
         return None
     output = sandbox.run_program(scanner.command(paths, timeout), quarantine, env=dict(scanner.env))
-    activity.add(scanner.name, output.monitor, output.container_id, scanner.allowed_programs)
+    activity.add(
+        scanner.name,
+        output.monitor,
+        output.container_id,
+        scanner.allowed_programs,
+        scanner.may_fork,
+    )
     return scanner.parse(output, paths)
 
 

@@ -20,6 +20,7 @@ import contextlib
 import ipaddress
 import json
 import os
+import re
 import socket
 import struct
 import threading
@@ -52,6 +53,10 @@ SOCKET_FAMILIES = {1: "unix", 2: "inet", 10: "inet6", 16: "netlink", 17: "packet
 # Where a worker may write, and files it has no reason to read.
 WRITABLE = ("/quarantine/", "/tmp/")  # noqa: S108 - paths inside the container
 WRITABLE_FILES = frozenset({"/dev/null"})
+# Python's multiprocessing locks are POSIX semaphores: glibc writes /dev/shm/sem.XXXXXX
+# and links it to /dev/shm/sem.mp-<random>. /dev/shm is private to each container.
+# Nothing else under it may be written.
+SEMAPHORE = re.compile(r"/dev/shm/sem\.[A-Za-z0-9_-]{1,40}")  # noqa: S108
 SENSITIVE_READS = (
     "/etc/shadow",
     "/root/",
@@ -391,12 +396,14 @@ def findings(
     events: list[Event],
     allowed_connects: frozenset[str] = frozenset(),
     allowed_programs: Programs = frozenset(),
+    may_fork: bool = False,
 ) -> list[str]:
     """Activity a sandbox container has no business doing.
 
     ``allowed_programs`` lists exact command lines a scanner is known to run (Python's
     ``platform`` module runs ``uname -p``). A container may create no more processes
-    than it starts allowed programs, so a fork that does anything else still shows.
+    than it starts allowed programs, unless ``may_fork``: then copies of the program
+    itself are fine. Either way, everything a new process does is checked like the rest.
     """
     found: list[str] = []
     processes = allowed_runs = 0
@@ -420,13 +427,16 @@ def findings(
         elif event.kind == "open":
             path, flags = str(detail.get("path", "")), int(detail.get("flags", 0))
             writes = flags & O_ACCMODE or flags & (O_CREAT | O_TRUNC)
-            if writes and path not in WRITABLE_FILES and not path.startswith(WRITABLE):
+            allowed = (
+                path in WRITABLE_FILES or path.startswith(WRITABLE) or SEMAPHORE.fullmatch(path)
+            )
+            if writes and not allowed:
                 found.append(f"{event.process} opened {path} for writing")
             elif path.startswith(SENSITIVE_READS) or (
                 path.startswith("/proc/") and path.endswith("/environ")
             ):
                 found.append(f"{event.process} read {path}")
-    if processes > allowed_runs:
+    if processes > allowed_runs and not may_fork:
         found.append(f"created {processes} new process(es)")
     return list(dict.fromkeys(found))
 

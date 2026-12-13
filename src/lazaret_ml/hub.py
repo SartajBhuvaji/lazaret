@@ -55,6 +55,7 @@ class ModelInfo:
     license_name: str | None
     files: tuple[RepoFile, ...]
     config: dict[str, Any] = field(default_factory=dict)
+    base_models: tuple[str, ...] = ()  # from the model card's base_model
 
 
 @dataclass(frozen=True)
@@ -285,7 +286,18 @@ def _parse_model_info(data: dict[str, Any]) -> ModelInfo:
         else None,
         files=tuple(files),
         config=config if isinstance(config, dict) else {},
+        base_models=_base_models(card.get("base_model")),
     )
+
+
+_REPO_ID = re.compile(r"[A-Za-z0-9][\w.-]{0,95}/[A-Za-z0-9][\w.-]{0,95}")
+
+
+def _base_models(value: object) -> tuple[str, ...]:
+    """The model card's base_model: one repo id or a list. Anything else is ignored."""
+    items = value if isinstance(value, list) else [value]
+    found = [v for v in items if isinstance(v, str) and _REPO_ID.fullmatch(v) and ".." not in v]
+    return tuple(dict.fromkeys(found))[:5]
 
 
 def _date(value: object) -> datetime | None:

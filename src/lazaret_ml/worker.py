@@ -11,6 +11,8 @@ Tasks:
 - ``download``: stream each file into ``/quarantine/files`` through the proxy, hashing
   as it goes. Files are written and hashed, never parsed. The host checks the hashes
   again itself; these are for the report.
+- ``templates``: find, lint and test-render chat templates (see :mod:`lazaret_ml.templates`),
+  with quarantine mounted read-only.
 - ``headers``: strict safetensors header validation (see :mod:`lazaret_ml.headers`), with
   quarantine mounted read-only.
 """
@@ -31,7 +33,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from lazaret_ml import headers
+from lazaret_ml import headers, templates
 
 QUARANTINE = Path("/quarantine")
 FILES_DIR = "files"
@@ -275,6 +277,8 @@ def main(argv: list[str] | None = None) -> int:
         output = {"task": task, "ok": all(f.ok for f in files), "files": [asdict(f) for f in files]}
     elif task == "headers":
         output = {"task": task, **headers.validate(QUARANTINE / FILES_DIR, job["files"])}
+    elif task == "templates":
+        output = {"task": task, **templates.check_files(QUARANTINE / FILES_DIR, job["files"])}
     else:
         output = {"task": task, "ok": False, "error": f"unknown task {task!r}"}
     sys.stdout.write(json.dumps(output) + "\n")
