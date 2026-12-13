@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-13
+
 ### Added
 
 - The gated Llama and Gemma chat templates in `known_templates.json`.
