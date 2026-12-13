@@ -206,7 +206,9 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
           docker tag "lazaret-worker:${VERSION}" "${repo}:${VERSION}"
           docker push "${repo}:${VERSION}"
-          pinned=$(docker inspect --format '{{index .RepoDigests 0}}' "${repo}:${VERSION}")
+          # The image also has a digest under its local name; take the ghcr.io one.
+          pinned=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' \
+            "${repo}:${VERSION}" | grep -m1 "^${repo}@sha256:" || true)
           case "$pinned" in "${repo}@sha256:"*) ;; *) echo "unexpected digest: $pinned"; exit 1;; esac
           echo "image=${pinned}" >> "$GITHUB_OUTPUT"
 
