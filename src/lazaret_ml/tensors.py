@@ -6,10 +6,10 @@ rebuild the name, dtype, shape and hash of every tensor must be the same.
 Readers parse strictly and never run anything from the file:
 
 - :func:`read_safetensors` uses the header checks in :mod:`lazaret_ml.headers`.
-- :func:`read_torch` reads a PyTorch zip checkpoint with an unpickler that only knows
-  the handful of functions PyTorch uses to rebuild tensors. Any other global, a
-  legacy (non-zip) checkpoint, or anything but a flat mapping of names to tensors is
-  an error.
+- :func:`read_torch` reads a PyTorch checkpoint, zip or legacy (from before torch 1.6),
+  with an unpickler that only knows the handful of functions PyTorch uses to rebuild
+  tensors. Any other global, storage views, bytes after the last storage, or anything
+  but a flat mapping of names to tensors is an error.
 """
 
 from __future__ import annotations
@@ -307,40 +307,49 @@ def read_torch(
     list[tuple[str, str, tuple[int, ...], int]],
     Callable[[], Iterator[tuple[str, str, tuple[int, ...], bytes]]],
 ]:
-    """Parse a PyTorch zip checkpoint. Returns the layout (name, dtype, shape, byte length)
-    and a function that yields each tensor's contiguous data in name order."""
-    with path.open("rb"):  # a missing or unreadable file is an OSError, not "legacy"
-        pass
-    if not zipfile.is_zipfile(path):
-        raise TensorError("not a zip checkpoint (legacy PyTorch format is not supported)")
+    """Parse a PyTorch checkpoint, zip or legacy. Returns the layout (name, dtype, shape,
+    byte length) and a function that yields each tensor's contiguous data in name order."""
+    with path.open("rb") as handle:  # a missing or unreadable file is an OSError
+        start = handle.read(2)
+    if zipfile.is_zipfile(path):
+        return _read_zip(path)
+    if start == b"\x80\x02":
+        return _read_legacy(path)
+    raise TensorError("not a PyTorch checkpoint (zip or legacy format)")
+
+
+def _layout(
+    state: object,
+) -> tuple[dict[str, _Tensor], dict[str, _Storage], list[tuple[str, str, tuple[int, ...], int]]]:
+    if not isinstance(state, dict) or not state:
+        raise TensorError("checkpoint is not a mapping of tensor names to tensors")
+    storages: dict[str, _Storage] = {}
+    layout = []
+    for name, tensor in state.items():
+        if not isinstance(name, str) or not isinstance(tensor, _Tensor):
+            raise TensorError(f"{str(name)[:100]}: is not a tensor")
+        _check_bounds(name, tensor)
+        seen = storages.setdefault(tensor.storage.key, tensor.storage)
+        if seen.dtype != tensor.storage.dtype or seen.numel != tensor.storage.numel:
+            raise TensorError(f"{name[:100]}: storage {tensor.storage.key} is described two ways")
+        item = ITEM_BYTES[tensor.storage.dtype]
+        layout.append((name, tensor.storage.dtype, tensor.shape, math.prod(tensor.shape) * item))
+    return dict(state), storages, layout
+
+
+def _read_zip(
+    path: Path,
+) -> tuple[
+    list[tuple[str, str, tuple[int, ...], int]],
+    Callable[[], Iterator[tuple[str, str, tuple[int, ...], bytes]]],
+]:
     with zipfile.ZipFile(path) as zf:
         prefix = _archive(zf)
         info = zf.getinfo(f"{prefix}/data.pkl")
         if info.file_size > MAX_PICKLE_BYTES:
             raise TensorError("data.pkl is too large")
-        try:
-            state = _Unpickler(io.BytesIO(zf.read(info))).load()
-        except TensorError:
-            raise
-        except Exception as exc:  # any unpickling problem means a malformed file
-            raise TensorError(f"cannot read data.pkl: {type(exc).__name__}") from None
-        if not isinstance(state, dict) or not state:
-            raise TensorError("checkpoint is not a mapping of tensor names to tensors")
-        storages: dict[str, _Storage] = {}
-        layout = []
-        for name, tensor in state.items():
-            if not isinstance(name, str) or not isinstance(tensor, _Tensor):
-                raise TensorError(f"{str(name)[:100]}: is not a tensor")
-            _check_bounds(name, tensor)
-            seen = storages.setdefault(tensor.storage.key, tensor.storage)
-            if seen.dtype != tensor.storage.dtype or seen.numel != tensor.storage.numel:
-                raise TensorError(
-                    f"{name[:100]}: storage {tensor.storage.key} is described two ways"
-                )
-            item = ITEM_BYTES[tensor.storage.dtype]
-            layout.append(
-                (name, tensor.storage.dtype, tensor.shape, math.prod(tensor.shape) * item)
-            )
+        state = _unpickle(_Unpickler(io.BytesIO(zf.read(info))), "data.pkl")
+        tensors, storages, layout = _layout(state)
         for key, storage in storages.items():
             member = f"{prefix}/data/{key}"
             try:
@@ -349,7 +358,6 @@ def read_torch(
                 raise TensorError(f"storage {key} is missing from the archive") from None
             if size != storage.numel * ITEM_BYTES[storage.dtype]:
                 raise TensorError(f"storage {key} holds {size} bytes, not {storage.numel} items")
-    tensors: dict[str, _Tensor] = dict(state)
 
     def data() -> Iterator[tuple[str, str, tuple[int, ...], bytes]]:
         cache: tuple[str, bytes] | None = None
@@ -359,6 +367,120 @@ def read_torch(
                 key = tensor.storage.key
                 if cache is None or cache[0] != key:
                     cache = (key, zf.read(f"{prefix}/data/{key}"))
+                yield name, tensor.storage.dtype, tensor.shape, _contiguous(tensor, cache[1])
+
+    return layout, data
+
+
+# The legacy format (torch.save before 1.6, or with _use_new_zipfile_serialization=False)
+# is five pickles in a row: a magic number, the protocol version, a dict describing the
+# machine, the state dict, and the list of storage keys. Then each storage in that order:
+# its element count as a little-endian int64, followed by its bytes.
+LEGACY_MAGIC = 0x1950A86A20F9469CFC6C
+LEGACY_PROTOCOL = 1001
+
+
+class _Bounded(io.RawIOBase):
+    """A window on a file that stops a pickle from reading more than ``limit`` bytes."""
+
+    def __init__(self, handle: io.BufferedReader, limit: int) -> None:
+        self.handle = handle
+        self.left = limit
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:  # noqa: ANN401 - a writable buffer
+        if self.left <= 0:
+            raise TensorError("a pickle in the checkpoint is too large")
+        view = memoryview(buffer)[: self.left]
+        count = self.handle.readinto(view)
+        self.left -= count
+        return count
+
+
+class _PlainUnpickler(pickle.Unpickler):
+    """For the pickles around the state dict: plain values only."""
+
+    def find_class(self, module: str, name: str) -> Any:  # noqa: ANN401
+        raise TensorError(f"checkpoint header uses {module[:60]}.{name[:60]}, which is not allowed")
+
+    def persistent_load(self, pid: Any) -> Any:  # noqa: ANN401
+        raise TensorError("checkpoint header has a persistent reference")
+
+
+class _LegacyUnpickler(_Unpickler):
+    def persistent_load(self, pid: Any) -> _Storage:  # noqa: ANN401
+        if not (isinstance(pid, tuple) and len(pid) == 6 and pid[0] == "storage"):
+            raise TensorError("checkpoint has an unknown persistent reference")
+        if pid[5] is not None:
+            raise TensorError("storage views are not supported")
+        return super().persistent_load(pid[:5])
+
+
+def _unpickle(unpickler: pickle.Unpickler, what: str) -> object:
+    try:
+        return unpickler.load()
+    except TensorError:
+        raise
+    except Exception as exc:  # any unpickling problem means a malformed file
+        raise TensorError(f"cannot read {what}: {type(exc).__name__}") from None
+
+
+def _read_legacy(
+    path: Path,
+) -> tuple[
+    list[tuple[str, str, tuple[int, ...], int]],
+    Callable[[], Iterator[tuple[str, str, tuple[int, ...], bytes]]],
+]:
+    offsets: dict[str, int] = {}
+    with path.open("rb") as handle:
+
+        def plain(what: str) -> object:
+            stream = _Bounded(handle, MAX_PICKLE_BYTES)
+            return _unpickle(_PlainUnpickler(stream), what)
+
+        if plain("the magic number") != LEGACY_MAGIC:
+            raise TensorError("not a PyTorch checkpoint (wrong magic number)")
+        if plain("the protocol version") != LEGACY_PROTOCOL:
+            raise TensorError("unknown legacy checkpoint protocol version")
+        info = plain("the system info")
+        if not isinstance(info, dict) or info.get("little_endian") is not True:
+            raise TensorError("big-endian checkpoints are not supported")
+        stream = _Bounded(handle, MAX_PICKLE_BYTES)
+        state = _unpickle(_LegacyUnpickler(stream), "the state dict")
+        tensors, storages, layout = _layout(state)
+        keys = plain("the storage keys")
+        if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+            raise TensorError("storage key list is malformed")
+        if len(set(keys)) != len(keys) or set(keys) != set(storages):
+            raise TensorError("storage key list does not match the tensors")
+        size = path.stat().st_size
+        for key in keys:
+            storage = storages[key]
+            count = handle.read(8)
+            if len(count) != 8 or struct.unpack("<q", count)[0] != storage.numel:
+                raise TensorError(f"storage {key} does not hold {storage.numel} items")
+            offsets[key] = handle.tell()
+            end = offsets[key] + storage.numel * ITEM_BYTES[storage.dtype]
+            if end > size:
+                raise TensorError(f"storage {key} reaches past the end of the file")
+            handle.seek(end)
+        if handle.tell() != size:
+            raise TensorError("checkpoint has bytes after the last storage")
+
+    def data() -> Iterator[tuple[str, str, tuple[int, ...], bytes]]:
+        cache: tuple[str, bytes] | None = None
+        with path.open("rb") as handle:
+            for name in sorted(tensors):
+                tensor = tensors[name]
+                key = tensor.storage.key
+                if cache is None or cache[0] != key:
+                    handle.seek(offsets[key])
+                    cache = (
+                        key,
+                        handle.read(tensor.storage.numel * ITEM_BYTES[tensor.storage.dtype]),
+                    )
                 yield name, tensor.storage.dtype, tensor.shape, _contiguous(tensor, cache[1])
 
     return layout, data
