@@ -261,12 +261,14 @@ Every command takes `--json`.
 
 | Path | Contents |
 | --- | --- |
-| `src/lazaret_ml/` | package: `cli.py`, `config.py`, `runs.py`, `source.py`, `hub.py`, `resolve.py`, `download.py`, `scan.py` |
-| `src/lazaret_ml/` | scans: `scanners.py` (adapters), `headers.py` (safetensors checks), `worker-requirements.txt` (image packages, hash-locked) |
-| `src/lazaret_ml/` | templates: `template_check.py` (the step), `templates.py` and `gguf_meta.py` (inside the sandbox), `known_templates.json` |
-| `src/lazaret_ml/` | rebuild: `rebuild_step.py` (the step), `rebuild.py`, `tensors.py` and `gguf_file.py` (inside the sandbox) |
-| `src/lazaret_ml/` | promote: `promote.py` (the step), `manifest.py` (CycloneDX ML-BOM), `bucket.py` (trusted bucket) |
-| `src/lazaret_ml/` | sandbox: `sandbox.py` and `monitor.py` (host side), `worker.py` and `proxy.py` (inside containers) |
+| `src/lazaret_ml/` | `cli.py` (commands), `config.py`, `runs.py` (run state) |
+| `src/lazaret_ml/hub/` | Hugging Face Hub client, model references |
+| `src/lazaret_ml/steps/` | the pipeline steps: `resolve`, `download`, `scan` (with `scanners`), `template_check`, `weight_diff`, `rebuild`, `promote` |
+| `src/lazaret_ml/formats/` | strict readers and writers: safetensors `headers`, `tensors` (and PyTorch checkpoints), `gguf_file`, `gguf_meta` |
+| `src/lazaret_ml/sandbox/` | `docker.py` (containers under gVisor), `monitor.py`, `proxy.py` (egress proxy) |
+| `src/lazaret_ml/worker/` | code that runs inside the sandbox: `main.py` (jobs), `rebuild`, `templates`, `weightdiff` |
+| `src/lazaret_ml/trust/` | `bucket.py` (trusted bucket), `manifest.py` (CycloneDX ML-BOM), `verify.py` |
+| `src/lazaret_ml/data/` | `known_templates.json`, `worker-requirements.txt` (image packages, hash-locked) |
 | `scripts/` | `setup-wsl-sandbox.sh`, `gvisor-trace.json` (what gVisor reports), `known-templates.py` |
 | `tests/` | pytest suite; `tox -e sandbox` runs the tests that start real containers |
 

@@ -5,6 +5,12 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The package is split into folders: `hub`, `steps`, `formats`, `sandbox`, `worker`,
+  `trust` and `data`. Import paths change (for example `lazaret_ml.steps.promote`);
+  the `lazaret` command and `python -m lazaret_ml.worker` do not.
+
 ## [0.13.0] - 2026-12-13
 
 ### Added
