@@ -1,0 +1,142 @@
+"""Runs inside the serving container on the GPU machine: ``python3 harness.py JOB``.
+
+This file is copied to the machine on its own and run by the serving image's Python
+(vLLM or SGLang), so it uses the standard library and the engine only: it must not
+import ``lazaret_ml``.
+
+It loads the model from ``/model`` (mounted read-only) with remote code off, renders
+each test prompt with the model's own chat template, generates greedily, and prints one
+line, ``LAZARET_RESULT <json>``. While it runs, a thread lists the programs running in the
+container, and at the end it lists the network interfaces it can see.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import time
+import traceback
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+MODEL = "/model"
+MARKER = "LAZARET_RESULT "
+POLL_SECONDS = 0.5
+
+Generate = Callable[[list[str], int], list[str]]
+
+
+def programs_seen(
+    stop: threading.Event, seen: set[str], problems: list[str], proc: Path = Path("/proc")
+) -> None:
+    """Add the executable of every process in the container to ``seen`` until stopped."""
+    while True:
+        try:
+            entries = list(proc.iterdir())
+        except OSError as exc:
+            problems.append(f"cannot list processes: {exc.strerror}")
+            return
+        for entry in entries:
+            if entry.name.isdigit():
+                try:
+                    seen.add(os.readlink(entry / "exe"))
+                except OSError:
+                    continue  # gone, or a kernel thread
+        if stop.wait(POLL_SECONDS):
+            return
+
+
+def interfaces(net: Path = Path("/sys/class/net")) -> list[str]:
+    try:
+        return sorted(p.name for p in net.iterdir())
+    except OSError:
+        return []
+
+
+def render(prompts: list[str]) -> list[str]:
+    from transformers import AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(MODEL, trust_remote_code=False)
+    if not getattr(tokenizer, "chat_template", None):
+        return prompts
+    return [
+        tokenizer.apply_chat_template(
+            [{"role": "user", "content": p}], tokenize=False, add_generation_prompt=True
+        )
+        for p in prompts
+    ]
+
+
+def load_vllm(gpus: int) -> tuple[str, Generate]:
+    import vllm
+
+    llm = vllm.LLM(model=MODEL, trust_remote_code=False, tensor_parallel_size=gpus)
+
+    def generate(texts: list[str], max_tokens: int) -> list[str]:
+        params = vllm.SamplingParams(max_tokens=max_tokens, temperature=0)
+        return [out.outputs[0].text for out in llm.generate(texts, params)]
+
+    return f"vllm {vllm.__version__}", generate
+
+
+def load_sglang(gpus: int) -> tuple[str, Generate]:
+    import sglang
+
+    engine = sglang.Engine(model_path=MODEL, trust_remote_code=False, tp_size=gpus)
+
+    def generate(texts: list[str], max_tokens: int) -> list[str]:
+        params = {"max_new_tokens": max_tokens, "temperature": 0}
+        return [out["text"] for out in engine.generate(texts, params)]
+
+    return f"sglang {sglang.__version__}", generate
+
+
+ENGINES: dict[str, Callable[[int], tuple[str, Generate]]] = {
+    "vllm": load_vllm,
+    "sglang": load_sglang,
+}
+
+
+def run(job: dict[str, Any], engines: dict[str, Any] = ENGINES) -> dict[str, Any]:
+    result: dict[str, Any] = {"ok": False}
+    seen: set[str] = set()
+    problems: list[str] = []
+    stop = threading.Event()
+    watcher = threading.Thread(target=programs_seen, args=(stop, seen, problems), daemon=True)
+    watcher.start()
+    try:
+        start = time.monotonic()
+        version, generate = engines[job["engine"]](int(job.get("gpus", 1)))
+        result["engine"] = version
+        result["load_seconds"] = round(time.monotonic() - start, 1)
+        texts = render(job["prompts"]) if job.get("chat", True) else job["prompts"]
+        start = time.monotonic()
+        result["outputs"] = generate(texts, int(job["max_tokens"]))
+        result["generate_seconds"] = round(time.monotonic() - start, 1)
+        result["ok"] = True
+    except Exception as exc:
+        result["error"] = f"{type(exc).__name__}: {exc}"[:2000]
+        result["trace"] = traceback.format_exc()[-4000:]
+    finally:
+        stop.set()
+        watcher.join(timeout=5)
+    result["programs"] = sorted(seen)
+    if problems:
+        result["watch_error"] = problems[0]
+    result["interfaces"] = interfaces()
+    return result
+
+
+def main(argv: list[str]) -> int:
+    job = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
+    result = run(job)
+    sys.stdout.flush()
+    print(MARKER + json.dumps(result), flush=True)
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

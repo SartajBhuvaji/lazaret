@@ -41,6 +41,9 @@ promote = [
     # model-signing imports OpenSSL but does not declare it.
     "pyopenssl>=24",
 ]
+# Machines for the GPU test (step 6). Lambda needs nothing extra.
+digitalocean = ["pydo>=0.49"]
+aws = ["boto3>=1.36"]
 dev = [
     "lazaret-ml[promote]",
     "cyclonedx-python-lib[json-validation]>=11",
@@ -128,9 +131,10 @@ warn_unreachable = true
 pretty = true
 plugins = ["pydantic.mypy"]
 
-# boto3 ships no types, and model-signing's Config constructors are unannotated.
+# boto3 and pydo ship no types; vllm, sglang and transformers exist only in the serving
+# images. model-signing's Config constructors are unannotated.
 [[tool.mypy.overrides]]
-module = ["boto3", "boto3.*", "botocore.*"]
+module = ["boto3", "boto3.*", "botocore.*", "pydo", "pydo.*", "vllm", "vllm.*", "sglang", "sglang.*", "transformers", "transformers.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

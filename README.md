@@ -22,9 +22,10 @@ promotion.
 
 ## Status
 
-Early. `lazaret request` runs steps 1 to 5, 7 and 8: resolve and pin, the sandboxed
-download, the static scans, the chat template check, the weight diff, the rebuild, and
-promotion. The GPU test step is not built yet, so promotion waits on it for now.
+Early. `lazaret request` runs every step: resolve and pin, the sandboxed download, the
+static scans, the chat template check, the weight diff, the rebuild, the GPU test and
+promotion. The GPU test needs a GPU (see below); until one is configured, promotion waits
+on it.
 
 Each check ends as passed, warning, failed or skipped. A warning means suspicious but not
 necessarily wrong: the run carries on, but it cannot be promoted until an approver signs off.
@@ -131,6 +132,50 @@ container with quarantine read-only. Then `base/` is deleted.
 
 These are heuristics. They catch a model that is not what it claims, and narrow edits; they
 do not rule out a backdoor spread thinly over every layer.
+
+## GPU test
+
+Step 6 loads the model with vLLM or SGLang on a GPU, from exactly the files promotion would
+upload (the kept files plus the rebuilt weights), and runs a few test prompts. It runs after
+the rebuild, so a file the model needs but that was left out is caught before promotion.
+
+`gpu_test.provider` says where:
+
+- `digitalocean`: a GPU Droplet (`pip install lazaret-ml[digitalocean]`,
+  `DIGITALOCEAN_TOKEN`).
+- `lambda`: a Lambda instance (`LAMBDA_API_KEY`, and `gpu_test.lambda_cloud.ssh_key_name`,
+  a key registered with Lambda, which its API requires).
+- `aws`: an EC2 instance (`pip install lazaret-ml[aws]`), with this machine's AWS
+  credentials, never the bucket keys from `.env`. It needs
+  `gpu_test.aws.security_group_id`, a group that lets SSH in.
+- `local`: this machine's GPU, with Docker and the NVIDIA container toolkit.
+- `none` (the default): the step waits. Run `lazaret gpu-test <run-id>` once a provider
+  is set.
+
+A rented machine is created for the run and destroyed afterwards, whatever happens. It gets
+no credentials: provider tokens stay on this machine. Lazaret makes two SSH keys for the
+session, a login key and the machine's own host key, which it hands over in the boot
+config, so the first connection checks a known key. The boot config also schedules a
+shutdown after `gpu_test.max_minutes` (90 by default; on AWS the instance then
+terminates). The files are hashed on the machine and must match the promoted set exactly.
+The serving image is pinned by digest (`vllm/vllm-openai:v0.35.0` or
+`lmsysorg/sglang:v1.0.0` by default) and runs with the GPU, no network, a read-only root
+filesystem and the model mounted read-only, with remote code off.
+
+- `machine`: a working GPU. GGUF weights or a model without `config.json` are "not
+  applicable", a warning that needs sign-off.
+- `files`: exactly the promoted files, with their hashes.
+- `load`: the engine loaded the model.
+- `prompts`: every prompt got an answer; an empty one is a warning.
+- `activity`: only the loopback interface, and only Python and the compilers Triton
+  calls ran in the container; anything else is a warning.
+- `teardown`: the machine was destroyed. If not, the check fails and names the machine.
+
+Which provider and GPU were used, and for how long, are written to
+`runs/gpu_sessions.jsonl`, not to run state or the manifest.
+
+The Lambda module follows Lambda's API documentation but has not been run against a real
+Lambda account yet.
 
 ## Rebuild
 

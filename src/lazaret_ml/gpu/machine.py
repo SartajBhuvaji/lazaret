@@ -1,0 +1,464 @@
+"""Running the GPU test on a machine: a fresh rented one, or this one.
+
+A provider only creates, addresses and destroys machines (see :class:`Machines` and the
+modules in :mod:`lazaret_ml.providers`). Everything else is the same everywhere:
+
+1. Two SSH key pairs are made for the session: one to log in with, and the machine's
+   own host key, handed to it in its boot config, so the first connection is checked
+   against a known key rather than trusted on first use. Both are deleted afterwards.
+2. The boot script schedules a shutdown after ``gpu_test.max_minutes``, installs Docker
+   if the image lacks it, and wires up the NVIDIA container runtime.
+3. The promoted files are streamed over SSH, then hashed on the machine: the folder must
+   hold exactly those files with exactly those hashes.
+4. The serving image is pulled by digest and run with the GPU, no network, a read-only
+   root filesystem and the model mounted read-only (see :mod:`lazaret_ml.gpu.harness`).
+5. The machine is destroyed, whatever happened.
+
+Provider API tokens stay on this host. The machine gets no credentials of any kind.
+"""
+
+from __future__ import annotations
+
+import json
+import shlex
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import time
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+from lazaret_ml.sandbox.docker import Completed, Runner
+
+HARNESS = Path(__file__).with_name("harness.py")
+MARKER = "LAZARET_RESULT "
+READY_FILE = "/var/lib/lazaret-ready"
+BOOT_FILE = "/var/lib/lazaret-boot.sh"
+REMOTE_ROOT = "$HOME/lazaret"
+POLL_SECONDS = 10.0
+
+
+class GpuSetupError(Exception):
+    """The machine, SSH, Docker or the image could not be set up. Never a pass."""
+
+
+class Machines(Protocol):
+    """A provider's machines. ``create`` returns an id; ``address`` its public IPv4."""
+
+    ssh_user: str
+
+    def create(self, name: str, user_data: str) -> str: ...
+
+    def address(self, machine_id: str) -> str | None: ...
+
+    def destroy(self, machine_id: str) -> None: ...
+
+
+class Host(Protocol):
+    root: str
+    docker: str
+
+    def run(self, command: str, timeout: float) -> Completed: ...
+
+    def upload(self, files: Sequence[tuple[str, Path]], dest: str, timeout: float) -> None: ...
+
+
+@dataclass
+class Session:
+    """What happened on the machine. ``gpus`` is kept out of run state (see the step)."""
+
+    gpus: list[str] = field(default_factory=list)
+    files_ok: bool = False
+    files_detail: str = ""
+    result: dict[str, Any] | None = None
+    error: str | None = None
+    stage: str = "machine"
+    minutes: float = 0.0
+    teardown: str | None = None  # None: nothing to tear down (a local run)
+    teardown_ok: bool = True
+
+
+# -- keys and boot config ---------------------------------------------------------------
+
+
+@dataclass
+class Keys:
+    folder: Path
+    login: Path
+    login_public: str
+    host_private: str
+    host_public: str
+
+
+def make_keys(folder: Path, run: Runner) -> Keys:
+    for name in ("login", "host"):
+        done = run(
+            [
+                "ssh-keygen",
+                "-q",
+                "-t",
+                "ed25519",
+                "-N",
+                "",
+                "-C",
+                "lazaret",
+                "-f",
+                str(folder / name),
+            ],
+            60,
+        )
+        if done.returncode != 0:
+            raise GpuSetupError(f"ssh-keygen failed: {done.stderr.strip()[-200:]}")
+    return Keys(
+        folder=folder,
+        login=folder / "login",
+        login_public=(folder / "login.pub").read_text(encoding="utf-8").strip(),
+        host_private=(folder / "host").read_text(encoding="utf-8"),
+        host_public=(folder / "host.pub").read_text(encoding="utf-8").strip(),
+    )
+
+
+def boot_script(max_minutes: int) -> str:
+    return "\n".join(
+        [
+            "set -e",
+            f"shutdown -h +{max_minutes} || true",
+            "if ! command -v docker >/dev/null 2>&1; then",
+            "  apt-get update -q",
+            "  DEBIAN_FRONTEND=noninteractive apt-get install -y -q docker.io",
+            "fi",
+            "if command -v nvidia-ctk >/dev/null 2>&1; then",
+            "  nvidia-ctk runtime configure --runtime=docker",
+            "  systemctl restart docker",
+            "fi",
+        ]
+    )
+
+
+def user_data(keys: Keys, max_minutes: int) -> str:
+    """cloud-init config: our host key, our login key, and the boot script."""
+    config = {
+        # With ssh_keys given, cloud-init installs this host key instead of making its own.
+        "ssh_deletekeys": True,
+        "ssh_keys": {"ed25519_private": keys.host_private, "ed25519_public": keys.host_public},
+        "ssh_authorized_keys": [keys.login_public],
+        "disable_root": False,
+        "ssh_pwauth": False,
+        "write_files": [
+            {"path": BOOT_FILE, "permissions": "0700", "content": boot_script(max_minutes)}
+        ],
+        "runcmd": [
+            [
+                "bash",
+                "-c",
+                f"bash {BOOT_FILE} > /var/log/lazaret-boot.log 2>&1; echo $? > {READY_FILE}",
+            ]
+        ],
+    }
+    # JSON is YAML, and cloud-init reads YAML.
+    return "#cloud-config\n" + json.dumps(config, indent=1) + "\n"
+
+
+# -- hosts ------------------------------------------------------------------------------
+
+
+def _run(argv: Sequence[str], timeout: float) -> Completed:
+    try:
+        done = subprocess.run(  # noqa: S603
+            list(argv), capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except FileNotFoundError:
+        raise GpuSetupError(f"{argv[0]} is not installed or not on PATH") from None
+    except subprocess.TimeoutExpired:
+        return Completed(124, "", f"timed out after {timeout:.0f}s")
+    return Completed(done.returncode, done.stdout, done.stderr)
+
+
+class RemoteHost:
+    """A machine reached over SSH, with its host key known in advance."""
+
+    def __init__(self, address: str, user: str, keys: Keys, run: Runner = _run) -> None:
+        self.address = address
+        self.user = user
+        self.keys = keys
+        self._run = run
+        self.root = REMOTE_ROOT
+        self.docker = "docker" if user == "root" else "sudo -n docker"
+        self.known_hosts = keys.folder / "known_hosts"
+        self.known_hosts.write_text(f"{address} {keys.host_public}\n", encoding="utf-8")
+
+    def ssh_argv(self) -> list[str]:
+        return [
+            "ssh",
+            "-i",
+            str(self.keys.login),
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
+            f"UserKnownHostsFile={self.known_hosts}",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=15",
+            f"{self.user}@{self.address}",
+        ]
+
+    def run(self, command: str, timeout: float) -> Completed:
+        return self._run([*self.ssh_argv(), command], timeout)
+
+    def upload(self, files: Sequence[tuple[str, Path]], dest: str, timeout: float) -> None:
+        """Stream the files as a tar archive into ``dest`` on the machine."""
+        command = f"mkdir -p {dest} && tar -xf - -C {dest}"
+        # stderr goes to a file: a pipe nobody reads could fill and stall a long upload.
+        with tempfile.TemporaryFile() as errors:
+            proc = subprocess.Popen(  # noqa: S603
+                [*self.ssh_argv(), command],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=errors,
+            )
+            if proc.stdin is None:
+                raise GpuSetupError("upload failed: no pipe to ssh")
+            try:
+                write_tar(files, proc.stdin)
+                proc.stdin.close()
+                proc.wait(timeout=timeout)
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                proc.kill()
+                raise GpuSetupError(f"upload failed: {type(exc).__name__}") from None
+            if proc.returncode != 0:
+                errors.seek(0)
+                tail = errors.read().decode(errors="replace")[-300:]
+                raise GpuSetupError(f"upload failed: {tail}")
+
+    def wait_ready(self, timeout: float, sleep: Callable[[float], None] = time.sleep) -> None:
+        """Wait for SSH and the boot script. Raises GpuSetupError if either fails."""
+        deadline = time.monotonic() + timeout
+        last = ""
+        while time.monotonic() < deadline:
+            done = self.run(f"cat {READY_FILE}", 30)
+            if done.returncode == 0 and done.stdout.strip():
+                if done.stdout.strip() != "0":
+                    raise GpuSetupError(f"the boot script failed (exit {done.stdout.strip()})")
+                return
+            last = done.stderr.strip()[-200:]
+            if "Host key verification failed" in last:
+                raise GpuSetupError("the machine's host key is not the one it was given")
+            sleep(POLL_SECONDS)
+        raise GpuSetupError(f"the machine was not ready in time: {last or 'no answer'}")
+
+
+class LocalHost:
+    """This machine, for a user who has a suitable GPU. Opt-in, never the default."""
+
+    def __init__(self, folder: Path, run: Runner = _run) -> None:
+        self.root = str(folder)
+        self.docker = "docker"
+        self._run = run
+
+    def run(self, command: str, timeout: float) -> Completed:
+        return self._run(["bash", "-c", command], timeout)
+
+    def upload(self, files: Sequence[tuple[str, Path]], dest: str, timeout: float) -> None:
+        target = Path(dest)
+        for name, source in files:
+            path = target / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, path)
+
+
+def write_tar(files: Sequence[tuple[str, Path]], out: Any) -> None:  # noqa: ANN401
+    with tarfile.open(fileobj=out, mode="w|") as tar:
+        for name, source in files:
+            info = tarfile.TarInfo(name)
+            info.size = source.stat().st_size
+            info.mode = 0o644
+            with source.open("rb") as handle:
+                tar.addfile(info, handle)
+
+
+# -- the session ------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Job:
+    engine: str
+    image: str
+    prompts: list[str]
+    max_tokens: int
+    gpus: int
+    max_minutes: int
+
+
+def docker_run(host: Host, job: Job) -> str:
+    """The serving container: GPUs, no network, read-only everything but scratch space."""
+    root = host.root
+    return " ".join(
+        [
+            host.docker,
+            "run --rm --gpus all --network none --read-only",
+            "--tmpfs /tmp:rw,size=8g --tmpfs /root/.cache:rw,size=16g",
+            "--shm-size 16g --security-opt no-new-privileges --cap-drop ALL",
+            f'-v "{root}/model:/model:ro" -v "{root}/job:/job:ro"',
+            "-e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 -e VLLM_NO_USAGE_STATS=1",
+            "-e DO_NOT_TRACK=1 -e SGLANG_DISABLE_TELEMETRY=1",
+            "--entrypoint python3",
+            shlex.quote(job.image),
+            "/job/harness.py /job/job.json",
+        ]
+    )
+
+
+def run_session(
+    host: Host,
+    files: Sequence[tuple[str, Path, str]],
+    job: Job,
+    session: Session,
+) -> None:
+    """Upload, check, pull and run. Fills ``session``; raises GpuSetupError on setup."""
+    root = host.root
+    session.stage = "machine"
+    gpus = host.run("nvidia-smi --query-gpu=name --format=csv,noheader", 120)
+    if gpus.returncode != 0:
+        raise GpuSetupError("no working NVIDIA GPU on the machine (nvidia-smi failed)")
+    session.gpus = [line.strip() for line in gpus.stdout.splitlines() if line.strip()]
+
+    session.stage = "files"
+    minutes = job.max_minutes * 60
+    host.run(f'rm -rf "{root}/model" "{root}/job"', 120)
+    host.upload([(name, path) for name, path, _ in files], f"{root}/model", minutes)
+    with tempfile.TemporaryDirectory(prefix="lazaret-job-") as scratch:
+        job_file = Path(scratch) / "job.json"
+        job_file.write_text(
+            json.dumps(
+                {
+                    "engine": job.engine,
+                    "prompts": job.prompts,
+                    "max_tokens": job.max_tokens,
+                    "gpus": job.gpus,
+                }
+            ),
+            encoding="utf-8",
+        )
+        host.upload([("harness.py", HARNESS), ("job.json", job_file)], f"{root}/job", 600)
+    listed = host.run(f'cd "{root}/model" && find . -type f -print0 | xargs -0r sha256sum', 1800)
+    if listed.returncode != 0:
+        raise GpuSetupError(f"cannot hash the uploaded files: {listed.stderr.strip()[-200:]}")
+    problems = compare_hashes({name: sha for name, _, sha in files}, listed.stdout)
+    session.files_ok = not problems
+    session.files_detail = (
+        "; ".join(problems[:5])
+        if problems
+        else f"{len(files)} file(s) on the machine, hashes match the promoted set"
+    )
+    if problems:
+        return
+
+    session.stage = "image"
+    pulled = host.run(f"{host.docker} pull {shlex.quote(job.image)}", minutes)
+    if pulled.returncode != 0:
+        raise GpuSetupError(f"cannot pull {job.image}: {pulled.stderr.strip()[-300:]}")
+
+    session.stage = "load"
+    done = host.run(docker_run(host, job), minutes)
+    session.result = parse_result(done.stdout)
+    if session.result is None:
+        tail = (done.stderr or done.stdout).strip()[-500:]
+        session.error = f"the harness gave no result (exit {done.returncode}): {tail}"
+
+
+def compare_hashes(expected: dict[str, str], listing: str) -> list[str]:
+    found: dict[str, str] = {}
+    for line in listing.splitlines():
+        digest, _, name = line.partition("  ")
+        if name:
+            found[name.removeprefix("./")] = digest.strip()
+    problems = [f"{n}: missing on the machine" for n in sorted(set(expected) - set(found))]
+    problems += [f"{n}: not in the promoted set" for n in sorted(set(found) - set(expected))]
+    problems += [
+        f"{n}: hash differs on the machine"
+        for n in sorted(set(expected) & set(found))
+        if expected[n] != found[n]
+    ]
+    return problems
+
+
+def parse_result(stdout: str) -> dict[str, Any] | None:
+    for line in reversed(stdout.splitlines()):
+        if line.startswith(MARKER):
+            try:
+                value = json.loads(line[len(MARKER) :])
+            except ValueError:
+                return None
+            return value if isinstance(value, dict) else None
+    return None
+
+
+# -- a rented machine -------------------------------------------------------------------
+
+
+@contextmanager
+def rented(
+    machines: Machines,
+    name: str,
+    max_minutes: int,
+    session: Session,
+    run: Runner = _run,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Iterator[RemoteHost]:
+    """A fresh machine, destroyed on the way out whatever happens inside."""
+    started = time.monotonic()
+    session.teardown = "no machine was created"
+    with tempfile.TemporaryDirectory(prefix="lazaret-ssh-") as folder:
+        keys = make_keys(Path(folder), run)
+        machine_id: str | None = None
+        try:
+            try:
+                machine_id = machines.create(name, user_data(keys, max_minutes))
+            except GpuSetupError:
+                raise
+            except Exception as exc:
+                raise GpuSetupError(f"cannot create the machine: {_reason(exc)}") from None
+            session.teardown = f"machine {machine_id}"
+            address = _wait_address(machines, machine_id, 900, sleep)
+            host = RemoteHost(address, machines.ssh_user, keys, run)
+            host.wait_ready(1200, sleep)
+            yield host
+        finally:
+            session.minutes = round((time.monotonic() - started) / 60, 1)
+            if machine_id is not None:
+                try:
+                    machines.destroy(machine_id)
+                    session.teardown = f"machine {machine_id} destroyed"
+                except Exception as exc:
+                    session.teardown_ok = False
+                    session.teardown = (
+                        f"machine {machine_id} may still be running: {_reason(exc)}; "
+                        "destroy it by hand"
+                    )
+
+
+def _wait_address(
+    machines: Machines, machine_id: str, timeout: float, sleep: Callable[[float], None]
+) -> str:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            address = machines.address(machine_id)
+        except Exception as exc:
+            raise GpuSetupError(f"cannot read the machine: {_reason(exc)}") from None
+        if address:
+            return address
+        sleep(POLL_SECONDS)
+    raise GpuSetupError("the machine got no public address in time")
+
+
+def _reason(exc: Exception) -> str:
+    text = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
+    return f"{type(exc).__name__}: {text[:200]}" if text else type(exc).__name__

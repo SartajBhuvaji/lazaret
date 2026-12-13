@@ -363,3 +363,9 @@ def test_sandbox_pull_needs_a_published_image(config: Path) -> None:
     result = run(config, "sandbox", "pull")
     assert result.exit_code != 0
     assert "lazaret sandbox build" in result.output
+
+
+def test_gpu_test_needs_a_provider(config: Path) -> None:
+    result = run(config, "gpu-test", "20261213T000000Z-0123abcd")
+    assert result.exit_code != 0
+    assert "gpu_test.provider" in result.output
