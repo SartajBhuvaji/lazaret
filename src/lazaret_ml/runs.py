@@ -156,6 +156,16 @@ class RebuiltFile(_Model):
     tensor_digest: str = ""  # sha256 over every tensor's name, dtype, shape and hash
 
 
+class Promotion(_Model):
+    """Where the run was promoted, and the hashes of what vouches for it."""
+
+    location: str
+    at: datetime
+    manifest_sha256: str
+    signature_sha256: str
+    files: int
+
+
 class RunState(_Model):
     schema_version: int = SCHEMA_VERSION
     run_id: str
@@ -177,6 +187,7 @@ class RunState(_Model):
     rebuilt: list[RebuiltFile] = Field(default_factory=list)
     # Downloaded files the rebuild replaced or made redundant: never promoted.
     dropped: dict[str, str] = Field(default_factory=dict)  # path -> reason
+    promoted: Promotion | None = None
 
     def step(self, step_id: StepId) -> Step:
         for step in self.steps:

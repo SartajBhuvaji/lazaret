@@ -1,0 +1,153 @@
+"""The promotion manifest: a CycloneDX 1.6 ML-BOM, signed along with the model.
+
+It records the source repo and pinned commit, every promoted file with its SHA-256 (and,
+for rebuilt weights, the original file and its hash), the files left out or dropped and
+whether they were scanned, the scanners and their versions, every check's result, the
+template verdicts, every warning with the approvals that cleared it, and the Lazaret
+version. Never any secret: only run state goes in, and run state holds none.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from lazaret_ml import __version__
+from lazaret_ml.runs import RunState
+
+FILE_NAME = "lazaret.cdx.json"
+SPEC_VERSION = "1.6"
+
+
+@dataclass(frozen=True)
+class PromotedFile:
+    path: str
+    sha256: str
+    size: int
+    source: str  # the file in the pinned commit it came from
+    source_sha256: str | None = None  # for rebuilt weights: the original file's sha256
+    rebuilt: bool = False
+    tensor_digest: str = ""
+
+
+def _prop(name: str, value: object) -> dict[str, str]:
+    return {"name": f"lazaret:{name}", "value": str(value)}
+
+
+def build(run: RunState, files: list[PromotedFile], now: datetime | None = None) -> dict[str, Any]:
+    now = now or datetime.now(UTC)
+    source = run.source
+    commit = source.commit or ""
+    purl = f"pkg:huggingface/{source.repo_id}@{commit}"
+    model: dict[str, Any] = {
+        "type": "machine-learning-model",
+        "bom-ref": purl,
+        "name": source.repo_id,
+        "version": commit,
+        "purl": purl,
+        "externalReferences": [
+            {
+                "type": "distribution",
+                "url": f"https://huggingface.co/{source.repo_id}/tree/{commit}",
+            }
+        ],
+        "properties": [
+            _prop("requested_revision", source.requested_revision),
+            _prop("gated", str(source.gated).lower()),
+            *[_prop("base_model", base) for base in source.base_models],
+        ],
+    }
+    tools = [{"type": "application", "name": "lazaret-ml", "version": __version__}]
+    tools += [
+        {"type": "application", "name": name, "version": version}
+        for name, version in sorted(run.scanners.items())
+    ]
+
+    components: list[dict[str, Any]] = []
+    for file in sorted(files, key=lambda f: f.path):
+        props = [_prop("promoted", "true"), _prop("source", file.source)]
+        if file.rebuilt:
+            props.append(_prop("rebuilt", "true"))
+            if file.source_sha256:
+                props.append(_prop("source_sha256", file.source_sha256))
+            if file.tensor_digest:
+                props.append(_prop("tensor_digest", file.tensor_digest))
+        components.append(
+            {
+                "type": "file",
+                "bom-ref": f"file:{file.path}",
+                "name": file.path,
+                "hashes": [{"alg": "SHA-256", "content": file.sha256}],
+                "properties": [_prop("size", file.size), *props],
+            }
+        )
+    pinned = {f.path: f for f in run.files}
+    for path in run.excluded_files:
+        entry = pinned.get(path)
+        scanned = ", ".join(entry.scanned_by) if entry and entry.scanned_by else "not scanned"
+        components.append(_not_promoted(path, entry.sha256 if entry else None, "left out", scanned))
+    for path, reason in sorted(run.dropped.items()):
+        entry = pinned.get(path)
+        components.append(_not_promoted(path, entry.sha256 if entry else None, reason, None))
+
+    properties = [
+        _prop("run_id", run.run_id),
+        _prop("mode", run.mode.value),
+        _prop("created_at", run.created_at.isoformat()),
+    ]
+    for step in run.steps:
+        if step.id == "promote":
+            continue
+        properties.append(_prop(f"step:{step.id}", step.status.value))
+        for check in step.checks:
+            properties.append(
+                _prop(f"check:{step.id}/{check.name}", f"{check.status.value}: {check.detail}")
+            )
+    for step_id, check in run.warnings():
+        properties.append(_prop(f"warning:{step_id}/{check.name}", check.detail))
+    for number, approval in enumerate(run.approvals, 1):
+        properties.append(
+            _prop(
+                f"approval:{number}",
+                f"{approval.by} at {approval.at.isoformat()}: {approval.reason}",
+            )
+        )
+    for template in run.templates:
+        properties.append(
+            _prop(
+                f"template:{template.name}",
+                f"{template.verdict} {template.sha256} ({template.detail})",
+            )
+        )
+
+    return {
+        "bomFormat": "CycloneDX",
+        "specVersion": SPEC_VERSION,
+        "serialNumber": f"urn:uuid:{uuid.uuid4()}",
+        "version": 1,
+        "metadata": {
+            "timestamp": now.isoformat(timespec="seconds"),
+            "tools": {"components": tools},
+            "component": model,
+        },
+        "components": components,
+        "properties": properties,
+    }
+
+
+def _not_promoted(
+    path: str, sha256: str | None, reason: str, scanned: str | None
+) -> dict[str, Any]:
+    component: dict[str, Any] = {
+        "type": "file",
+        "bom-ref": f"file:{path}",
+        "name": path,
+        "properties": [_prop("promoted", "false"), _prop("reason", reason)],
+    }
+    if scanned is not None:
+        component["properties"].append(_prop("scanned_by", scanned))
+    if sha256:
+        component["hashes"] = [{"alg": "SHA-256", "content": sha256}]
+    return component
