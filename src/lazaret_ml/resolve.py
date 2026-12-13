@@ -10,8 +10,9 @@ Checks, in order:
 - ``license``: allowed by policy.
 - ``formats``: every file is a supported, allowed format with a safe path. Copies of
   the weights in other runtimes' formats (ONNX, TF Lite, Keras, Flax, CoreML and so on)
-  are left out: never downloaded, never promoted, and listed in the run. Any other file
-  Lazaret does not recognize fails the check.
+  are left out: never promoted, and listed in the run. So are TensorBoard training logs,
+  which are also never downloaded. Any other file Lazaret does not recognize fails the
+  check.
 - ``remote-code``: ``.py`` files or ``auto_map`` are a warning that needs sign-off.
 
 A check that finds a problem with the model stops the run. A check that cannot run
@@ -61,6 +62,10 @@ ALTERNATIVE_SUFFIXES = {
 # weight.bin that would otherwise look like PyTorch weights.
 ALTERNATIVE_DIRS = {"onnx": "onnx", "coreml": "coreml", "openvino": "openvino"}
 ALTERNATIVE_DIR_SUFFIXES = {".mlpackage": "coreml", ".mlmodelc": "coreml"}
+# Training logs (TensorBoard event files). No loader reads them as a model, so they are
+# left out and listed, and never downloaded or promoted.
+TRAINING_LOG_KIND = "training-log"
+_TRAINING_LOG = re.compile(r"events\.out\.tfevents\..+")
 # Files no loader reads.
 DOC_SUFFIXES = frozenset({".md", ".png", ".jpg", ".jpeg", ".gif", ".webp"})
 DOC_NAMES = frozenset({".gitattributes", "license", "notice"})
@@ -231,12 +236,16 @@ def _check_formats(files: Iterable[RepoFile], allowed: Iterable[str]) -> tuple[_
     unsupported: list[str] = []
     not_allowed: list[str] = []
     excluded: dict[str, str] = {}
+    logs: list[str] = []
     weights: dict[str, int] = {}
 
     for file in files:
         path = file.path
         if not _safe_path(path):
             unsafe.append(repr(path))
+            continue
+        if training_log(path):
+            logs.append(path)
             continue
         other = alternative_format(path)
         if other is not None:
@@ -250,10 +259,14 @@ def _check_formats(files: Iterable[RepoFile], allowed: Iterable[str]) -> tuple[_
                 not_allowed.append(f"{path} ({kind})")
             weights[kind] = weights.get(kind, 0) + 1
 
-    left_out = ""
+    notes = []
     if excluded:
         formats = ", ".join(sorted(set(excluded.values())))
-        left_out = f"left out {len(excluded)} file(s) in other formats ({formats})"
+        notes.append(f"left out {len(excluded)} file(s) in other formats ({formats})")
+    if logs:
+        notes.append(f"left out {len(logs)} training log(s)")
+    left_out = "; ".join(notes)
+    left_out_files = sorted([*excluded, *logs])
 
     problems = []
     if unsafe:
@@ -267,12 +280,12 @@ def _check_formats(files: Iterable[RepoFile], allowed: Iterable[str]) -> tuple[_
         if left_out:
             problems.append(left_out)
     if problems:
-        return _Outcome(Status.FAILED, "; ".join(problems), stop=True), sorted(excluded)
+        return _Outcome(Status.FAILED, "; ".join(problems), stop=True), left_out_files
 
     detail = ", ".join(f"{count} {kind}" for kind, count in sorted(weights.items()))
     if left_out:
         detail = f"{detail}; {left_out}"
-    return _Outcome(Status.PASSED, detail), sorted(excluded)
+    return _Outcome(Status.PASSED, detail), left_out_files
 
 
 def _check_remote_code(info: ModelInfo) -> _Outcome:
@@ -293,7 +306,7 @@ def _pin_files(files: Iterable[RepoFile]) -> list[PinnedFile]:
     for file in files:
         if not _safe_path(file.path):
             continue
-        other = alternative_format(file.path)
+        other = TRAINING_LOG_KIND if training_log(file.path) else alternative_format(file.path)
         pinned.append(
             PinnedFile(
                 path=file.path,
@@ -305,6 +318,11 @@ def _pin_files(files: Iterable[RepoFile]) -> list[PinnedFile]:
             )
         )
     return pinned
+
+
+def training_log(path: str) -> bool:
+    """Return whether a file is a TensorBoard training log."""
+    return _TRAINING_LOG.fullmatch(PurePosixPath(path).name) is not None
 
 
 def alternative_format(path: str) -> str | None:

@@ -29,6 +29,7 @@ from pathlib import Path
 from lazaret_ml.config import Config
 from lazaret_ml.download import _monitor_sees, _Outcome, _selftest_outcome
 from lazaret_ml.monitor import MonitorReport, Programs, blind_reason, findings, summary
+from lazaret_ml.resolve import TRAINING_LOG_KIND
 from lazaret_ml.runs import Check, PinnedFile, RunState, Status
 from lazaret_ml.sandbox import Sandbox, SandboxSetupError
 from lazaret_ml.scanners import SCANNERS, Finding, Scanner, ScanReport
@@ -246,7 +247,11 @@ def _coverage(run: RunState, files: list[PinnedFile], covered: dict[str, set[str
         if missing:
             gaps.append(f"{file.path} (not read by {', '.join(missing)})")
     downloaded = {f.path for f in files}
-    not_scanned += [f.path for f in run.files if f.left_out and f.path not in downloaded]
+    not_scanned += [
+        f.path
+        for f in run.files
+        if f.left_out and f.kind != TRAINING_LOG_KIND and f.path not in downloaded
+    ]
     weights = sum(1 for f in files if f.kind in REQUIRED and not f.left_out)
     if gaps:
         return _Outcome(Status.FAILED, "not fully scanned: " + "; ".join(gaps[:SHOWN]))

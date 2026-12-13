@@ -8,7 +8,13 @@ import pytest
 from fakes import ACCOUNT, COMMIT, CONFIG, INFO, NOW, FakeHub, file, sha256_of
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub import Account, HubError
-from lazaret_ml.resolve import alternative_format, classify, run_resolve
+from lazaret_ml.resolve import (
+    TRAINING_LOG_KIND,
+    alternative_format,
+    classify,
+    run_resolve,
+    training_log,
+)
 from lazaret_ml.runs import Mode, RunState, Status, new_run
 from lazaret_ml.source import parse_model_ref
 
@@ -440,6 +446,53 @@ def test_unsafe_path_is_checked_before_leaving_a_file_out() -> None:
 )
 def test_alternative_format(path: str, runtime: str | None) -> None:
     assert alternative_format(path) == runtime
+
+
+SMOLLM_LOG = "runs/Dec05_11-48-27_ip-26-0-162-46/events.out.tfevents.1733399386.ip-26-0-162-46.1"
+
+
+def test_training_logs_are_left_out_and_listed() -> None:
+    info = replace(INFO, files=(*INFO.files, file(SMOLLM_LOG)))
+    run = resolve(FakeHub(info=info))
+    status, detail = check(run, "formats")
+    assert status is Status.PASSED
+    assert detail.endswith("; left out 1 training log(s)")
+    assert run.excluded_files == [SMOLLM_LOG]
+    log = next(f for f in run.files if f.path == SMOLLM_LOG)
+    assert log.kind == TRAINING_LOG_KIND
+    assert log.left_out
+    assert run.stopped is None
+
+
+def test_training_logs_alone_are_not_a_model() -> None:
+    info = replace(INFO, files=(file("config.json"), file(SMOLLM_LOG)))
+    status, detail = check(resolve(FakeHub(info=info)), "formats")
+    assert status is Status.FAILED
+    assert detail == "no supported model weights found; left out 1 training log(s)"
+
+
+def test_unsafe_training_log_path_still_fails() -> None:
+    info = replace(INFO, files=(*INFO.files, file("../events.out.tfevents.1.host")))
+    status, detail = check(resolve(FakeHub(info=info)), "formats")
+    assert status is Status.FAILED
+    assert "unsafe file paths" in detail
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        (SMOLLM_LOG, True),
+        ("events.out.tfevents.1733399386.host.1", True),
+        ("logs/train/events.out.tfevents.1.host.v2", True),
+        ("events.out.tfevents.", False),
+        ("events.out.tfevents", False),
+        ("events.out.tfevents.1/model.bin", False),
+        ("my-events.out.tfevents.1", False),
+        ("model.safetensors", False),
+    ],
+)
+def test_training_log(path: str, expected: bool) -> None:
+    assert training_log(path) is expected
 
 
 def test_pinned_file_list_recorded() -> None:
