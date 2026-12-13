@@ -135,9 +135,14 @@ def simple_legacy_checkpoint(path: Path) -> Path:
 # -- safetensors --------------------------------------------------------------------------
 
 
-def safetensors(path: Path, tensors: dict[str, tuple[str, list[int], bytes]], pad: int = 0) -> Path:
+def safetensors(
+    path: Path,
+    tensors: dict[str, tuple[str, list[int], bytes]],
+    pad: int = 0,
+    metadata: dict[str, str] | None = None,
+) -> Path:
     """Tensors are stored in reverse name order, so a rewrite has to sort them."""
-    header: dict[str, object] = {"__metadata__": {"format": "pt"}}
+    header: dict[str, object] = {"__metadata__": metadata or {"format": "pt"}}
     data, offset = b"", 0
     for name in sorted(tensors, reverse=True):
         dtype, shape, raw = tensors[name]
@@ -165,10 +170,15 @@ def gguf(
     padding: bytes = b"\0",
     trailing: bytes = b"",
     kind_alignment: int | None = None,
+    strings: dict[str, str] | None = None,
 ) -> Path:
-    """A GGUF v3 file. ``padding`` is repeated to fill alignment gaps."""
+    """A GGUF v3 file. ``padding`` is repeated to fill alignment gaps. ``strings`` are
+    extra string metadata entries."""
     kv = gguf_string("general.architecture") + struct.pack("<I", 8) + gguf_string("llama")
     count = 1
+    for key, value in (strings or {}).items():
+        kv += gguf_string(key) + struct.pack("<I", 8) + gguf_string(value)
+        count += 1
     if kind_alignment is not None:
         kv += gguf_string("general.alignment") + struct.pack("<II", 4, kind_alignment)
         count += 1

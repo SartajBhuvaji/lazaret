@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from fakes import COMMIT, FakeSandbox
+from lazaret_ml.rebuild import verify_one
 from lazaret_ml.rebuild_step import CHECKS, make_plan, run_rebuild, target_name
 from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
 from lazaret_ml.source import parse_model_ref
@@ -229,3 +230,66 @@ def test_rebuild_container_writes_and_verify_container_reads_only(tmp_path: Path
     rebuild(tmp_path, run, sandbox)
     assert [j["task"] for j in sandbox.jobs] == ["selftest", "rebuild", "verify-rebuilt"]
     assert sandbox.read_only_jobs == ["verify-rebuilt"]
+
+
+# -- metadata -----------------------------------------------------------------------------
+
+
+def test_unknown_safetensors_metadata_is_dropped_and_warned_about(tmp_path: Path) -> None:
+    payload = "x" * 100_000
+    source = safetensors(
+        tmp_path / "s.safetensors",
+        {"w": ("F32", [2], f32(1, 2))},
+        metadata={"format": "pt", "config": payload, "note": "hi"},
+    )
+    run = rebuild(tmp_path, make_run(tmp_path, {"model.safetensors": source}))
+    assert statuses(run)["tensors"] is Status.PASSED
+    assert statuses(run)["canonical"] is Status.WARNING
+    assert "2 unknown metadata key(s) dropped: config, note" in details(run)["canonical"]
+    out = (tmp_path / "quarantine/rebuilt/model.safetensors").read_bytes()
+    header = json.loads(out[8 : 8 + int.from_bytes(out[:8], "little")])
+    assert header["__metadata__"] == {"format": "pt"}
+
+
+def test_odd_format_value_is_dropped(tmp_path: Path) -> None:
+    source = safetensors(
+        tmp_path / "s.safetensors", {"w": ("F32", [2], f32(1, 2))}, metadata={"format": "evil"}
+    )
+    run = rebuild(tmp_path, make_run(tmp_path, {"model.safetensors": source}))
+    assert "1 unknown metadata key(s) dropped: format" in details(run)["canonical"]
+
+
+def test_standard_safetensors_metadata_passes(tmp_path: Path) -> None:
+    source = safetensors(tmp_path / "s.safetensors", {"w": ("F32", [2], f32(1, 2))})
+    run = rebuild(tmp_path, make_run(tmp_path, {"model.safetensors": source}))
+    assert run.step("rebuild").status is Status.PASSED, details(run)
+
+
+def test_unknown_gguf_metadata_is_dropped_and_warned_about(tmp_path: Path) -> None:
+    strings = {
+        "general.name": "m",
+        "llama.rope.scaling.type": "linear",
+        "tokenizer.chat_template": "{{ x }}" * 20_000,
+        "zz.hidden": "payload" * 1000,
+        "general.description": "d" * 70_000,
+    }
+    source = gguf(tmp_path / "m.gguf", [("a", (2,), 0, f32(1, 2))], strings=strings)
+    run = rebuild(tmp_path, make_run(tmp_path, {"m.gguf": source}))
+    assert statuses(run)["tensors"] is Status.PASSED
+    assert statuses(run)["canonical"] is Status.WARNING
+    assert (
+        "2 unknown metadata key(s) dropped: zz.hidden, general.description"
+        in (details(run)["canonical"])
+    )
+    out = (tmp_path / "quarantine/rebuilt/m.gguf").read_bytes()
+    assert b"payload" not in out
+    assert b"llama.rope.scaling.type" in out
+    assert b"tokenizer.chat_template" in out
+
+
+def test_verify_refuses_a_rebuilt_file_with_unknown_metadata(tmp_path: Path) -> None:
+    out = tmp_path / "rebuilt"
+    safetensors(out / "m.safetensors", {"w": ("F32", [2], f32(1, 2))}, metadata={"x": "y"})
+    result = verify_one(out, {"target": "m.safetensors"})
+    assert result["ok"] is False
+    assert "1 metadata key(s) a rebuild leaves out" in result["problems"]

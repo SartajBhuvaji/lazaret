@@ -12,6 +12,7 @@ from lazaret_ml.gguf_file import (
     GgufError,
     canonical_data,
     gaps,
+    keep_metadata,
     parse,
     verify_canonical,
     write_canonical,
@@ -203,3 +204,20 @@ def test_verify_flags_a_file_that_is_not_canonical(tmp_path: Path) -> None:
     source = gguf(tmp_path / "m.gguf", [("a", (2,), F32, f32(1, 2))], trailing=b"x")
     _, problems = verify_canonical(source)
     assert any("trailing" in p for p in problems)
+
+
+def test_keep_metadata_follows_the_architecture(tmp_path: Path) -> None:
+    source = gguf(
+        tmp_path / "m.gguf",
+        [("a", (2,), F32, f32(1, 2))],
+        strings={"llama.x": "kept", "qwen2.x": "other arch", "quantize.imatrix.file": "f"},
+    )
+    kept, dropped = keep_metadata(parse(source).kv)
+    assert [k for k, _ in kept] == ["general.architecture", "llama.x", "quantize.imatrix.file"]
+    assert dropped == ["qwen2.x"]
+
+
+def test_verify_flags_metadata_a_rebuild_leaves_out(tmp_path: Path) -> None:
+    source = gguf(tmp_path / "m.gguf", [("a", (2,), F32, f32(1, 2))], strings={"zz.x": "y"})
+    _, problems = verify_canonical(source)
+    assert "1 metadata key(s) a rebuild leaves out" in problems
