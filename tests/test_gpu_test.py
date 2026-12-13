@@ -383,6 +383,8 @@ def test_wait_ready_fails_closed(tmp_path: Path, answer: Completed, message: str
 def test_the_container_has_no_network_and_a_read_only_model() -> None:
     command = docker_run(FakeHost(), JOB)
     for part in (
+        "--tmpfs /scratch:rw,exec",
+        "TRITON_CACHE_DIR=/scratch/triton",
         "--gpus all",
         "--network none",
         "--read-only",
@@ -616,3 +618,44 @@ def test_an_unwatched_container_is_a_warning(tmp_path: Path) -> None:
     run = ready_run(tmp_path)
     found = gpu(tmp_path, run, FakeHost(result={**GOOD, "watch_error": "cannot list processes"}))
     assert found["activity"][0] is Status.WARNING
+
+
+def test_a_failed_load_shows_the_container_log(tmp_path: Path) -> None:
+    run = ready_run(tmp_path)
+    host = FakeHost(
+        result={
+            "ok": False,
+            "error": "RuntimeError: Engine core failed",
+            "programs": [],
+            "interfaces": ["lo"],
+        }
+    )
+    original = host.run
+
+    def noisy(command: str, timeout: float) -> Completed:
+        done = original(command, timeout)
+        if " run " in command:
+            log = (
+                "INFO starting\nERROR OSError: [Errno 30] Read-only file system: '/root/.triton'\n"
+            )
+            return Completed(1, done.stdout, log)
+        return done
+
+    host.run = noisy  # type: ignore[method-assign]
+    found = gpu(tmp_path, run, host)
+    assert "Read-only file system" in found["load"][1]
+
+
+def test_error_lines_keeps_the_last_errors() -> None:
+    from lazaret_ml.gpu.machine import error_lines
+
+    text = "ok\nValueError: a\nfine\nRuntimeError: b\n" + MARKER + '{"error": "x"}'
+    assert error_lines(text) == "ValueError: a | RuntimeError: b"
+
+
+def test_the_harness_makes_its_cache_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path / "triton"))
+    harness.make_cache_dirs()
+    assert (tmp_path / "triton").is_dir()
