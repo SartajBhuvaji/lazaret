@@ -1,0 +1,154 @@
+{
+  "trace_session": {
+    "name": "Default",
+    "points": [
+      {
+        "name": "container/start",
+        "context_fields": [
+          "container_id",
+          "process_name",
+          "thread_group_id",
+          "parent_thread_group_id",
+          "cwd"
+        ]
+      },
+      {
+        "name": "sentry/execve",
+        "context_fields": [
+          "container_id",
+          "process_name",
+          "thread_group_id",
+          "parent_thread_group_id",
+          "cwd"
+        ],
+        "optional_fields": [
+          "binary_sha256"
+        ]
+      },
+      {
+        "name": "sentry/clone",
+        "context_fields": [
+          "container_id",
+          "process_name",
+          "thread_group_id",
+          "parent_thread_group_id",
+          "cwd"
+        ]
+      },
+      {
+        "name": "sentry/task_exit",
+        "context_fields": [
+          "container_id",
+          "process_name",
+          "thread_group_id",
+          "parent_thread_group_id",
+          "cwd"
+        ]
+      },
+      {
+        "name": "syscall/execve/enter",
+        "context_fields": [
+          "container_id",
+          "process_name",
+          "thread_group_id",
+          "parent_thread_group_id",
+          "cwd"
+        ]
+      },
+      {
+        "name": "syscall/execveat/enter",
+        "context_fields": [
+          "container_id",
+          "process_name",
+          "thread_group_id",
+          "parent_thread_group_id",
+          "cwd"
+        ],
+        "optional_fields": [
+          "fd_path"
+        ]
+      },
+      {
+        "name": "syscall/socket/enter",
+        "context_fields": [
+          "container_id",
+          "process_name",
+          "thread_group_id",
+          "parent_thread_group_id",
+          "cwd"
+        ]
+      },
+      {
+        "name": "syscall/connect/enter",
+        "context_fields": [
+          "container_id",
+          "process_name",
+          "thread_group_id",
+          "parent_thread_group_id",
+          "cwd"
+        ],
+        "optional_fields": [
+          "fd_path"
+        ]
+      },
+      {
+        "name": "syscall/bind/enter",
+        "context_fields": [
+          "container_id",
+          "process_name",
+          "thread_group_id",
+          "parent_thread_group_id",
+          "cwd"
+        ],
+        "optional_fields": [
+          "fd_path"
+        ]
+      },
+      {
+        "name": "syscall/open/enter",
+        "context_fields": [
+          "container_id",
+          "process_name",
+          "thread_group_id",
+          "parent_thread_group_id",
+          "cwd"
+        ]
+      },
+      {
+        "name": "syscall/openat/enter",
+        "context_fields": [
+          "container_id",
+          "process_name",
+          "thread_group_id",
+          "parent_thread_group_id",
+          "cwd"
+        ],
+        "optional_fields": [
+          "fd_path"
+        ]
+      },
+      {
+        "name": "syscall/creat/enter",
+        "context_fields": [
+          "container_id",
+          "process_name",
+          "thread_group_id",
+          "parent_thread_group_id",
+          "cwd"
+        ],
+        "optional_fields": [
+          "fd_path"
+        ]
+      }
+    ],
+    "sinks": [
+      {
+        "name": "remote",
+        "config": {
+          "endpoint": "/var/lib/lazaret/monitor.sock"
+        },
+        "ignore_setup_error": false
+      }
+    ]
+  }
+}
