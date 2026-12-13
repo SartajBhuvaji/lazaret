@@ -1,6 +1,7 @@
 """Reading PyTorch checkpoints with the restricted unpickler, and writing safetensors."""
 
 import hashlib
+import pickle
 import struct
 import zipfile
 from pathlib import Path
@@ -15,11 +16,16 @@ from lazaret_ml.tensors import (
     write_safetensors_from,
 )
 from weightfiles import (
+    LITTLE,
+    call,
     f32,
     glob,
+    legacy_checkpoint,
+    legacy_storage,
     num,
     safetensors,
     simple_checkpoint,
+    simple_legacy_checkpoint,
     state_dict,
     storage,
     tensor,
@@ -122,11 +128,15 @@ def test_missing_file_is_not_called_legacy(tmp_path: Path) -> None:
         read_torch(tmp_path / "missing.bin")
 
 
-def test_legacy_and_odd_archives_fail(tmp_path: Path) -> None:
-    legacy = tmp_path / "legacy.bin"
-    legacy.write_bytes(b"\x80\x02\x8a\x0al\xfc\x9cF\xf9 j\xa8P\x19.")
-    with pytest.raises(TensorError, match="legacy PyTorch format"):
-        read_torch(legacy)
+def test_odd_files_and_archives_fail(tmp_path: Path) -> None:
+    cut = tmp_path / "cut.bin"
+    cut.write_bytes(b"\x80\x02\x8a\x0al\xfc\x9cF\xf9 j\xa8P\x19.")
+    with pytest.raises(TensorError, match="cannot read the protocol version"):
+        read_torch(cut)
+    text_file = tmp_path / "text.bin"
+    text_file.write_bytes(b"hello")
+    with pytest.raises(TensorError, match="not a PyTorch checkpoint"):
+        read_torch(text_file)
     two = tmp_path / "two.bin"
     with zipfile.ZipFile(two, "w") as zf:
         zf.writestr("a/data.pkl", b".")
@@ -162,3 +172,75 @@ def test_writer_refuses_data_that_does_not_match_the_layout(tmp_path: Path) -> N
         write_safetensors_from(
             tmp_path / "x.safetensors", layout, iter([("a", "F32", (2,), b"1234")])
         )
+
+
+# -- legacy (pre-1.6) checkpoints ------------------------------------------------------
+
+
+def test_legacy_checkpoint_reads_like_the_zip_one(tmp_path: Path) -> None:
+    zip_layout, zip_data = read_torch(simple_checkpoint(tmp_path / "new.bin"))
+    old_layout, old_data = read_torch(simple_legacy_checkpoint(tmp_path / "old.bin"))
+    assert old_layout == zip_layout
+    assert list(old_data()) == list(zip_data())
+
+
+def legacy_one(store: bytes) -> bytes:
+    return state_dict([("w", tensor(store, 0, (2,), (1,)))])
+
+
+def test_legacy_storage_views_fail(tmp_path: Path) -> None:
+    view = tup(text("9"), num(0), num(2))
+    pickled = legacy_one(legacy_storage("FloatStorage", "1", 2, view))
+    with pytest.raises(TensorError, match="views are not supported"):
+        read_torch(legacy_checkpoint(tmp_path / "a.bin", pickled, [("1", 2, f32(1, 2))]))
+
+
+def test_legacy_trailing_bytes_fail(tmp_path: Path) -> None:
+    pickled = legacy_one(legacy_storage("FloatStorage", "1", 2))
+    path = legacy_checkpoint(tmp_path / "a.bin", pickled, [("1", 2, f32(1, 2))], trailing=b"x")
+    with pytest.raises(TensorError, match="bytes after the last storage"):
+        read_torch(path)
+
+
+def test_legacy_storage_sizes_must_match(tmp_path: Path) -> None:
+    pickled = legacy_one(legacy_storage("FloatStorage", "1", 2))
+    with pytest.raises(TensorError, match="does not hold 2 items"):
+        read_torch(legacy_checkpoint(tmp_path / "a.bin", pickled, [("1", 3, f32(1, 2, 3))]))
+    with pytest.raises(TensorError, match="past the end"):
+        read_torch(legacy_checkpoint(tmp_path / "b.bin", pickled, [("1", 2, f32(1))]))
+
+
+def test_legacy_key_list_must_match(tmp_path: Path) -> None:
+    pickled = legacy_one(legacy_storage("FloatStorage", "1", 2))
+    for keys in (["2"], ["1", "1"], []):
+        path = legacy_checkpoint(tmp_path / "a.bin", pickled, [("1", 2, f32(1, 2))], keys=keys)
+        with pytest.raises(TensorError, match="key list does not match"):
+            read_torch(path)
+
+
+def test_legacy_big_endian_and_wrong_magic_fail(tmp_path: Path) -> None:
+    pickled = legacy_one(legacy_storage("FloatStorage", "1", 2))
+    big = {"protocol_version": 1001, "little_endian": False}
+    with pytest.raises(TensorError, match="big-endian"):
+        read_torch(legacy_checkpoint(tmp_path / "a.bin", pickled, [("1", 2, f32(1, 2))], big))
+    wrong = tmp_path / "b.bin"
+    wrong.write_bytes(pickle.dumps(12345, protocol=2))
+    with pytest.raises(TensorError, match="wrong magic number"):
+        read_torch(wrong)
+
+
+def test_legacy_header_pickles_allow_no_globals(tmp_path: Path) -> None:
+    pickled = legacy_one(legacy_storage("FloatStorage", "1", 2))
+    path = legacy_checkpoint(tmp_path / "a.bin", pickled, [("1", 2, f32(1, 2))])
+    data = path.read_bytes()
+    info = pickle.dumps(LITTLE, protocol=2)
+    evil = b"\x80\x02" + call(glob("os", "system"), text("echo hi")) + b"."
+    path.write_bytes(data.replace(info, evil, 1))
+    with pytest.raises(TensorError, match=r"header uses os\.system"):
+        read_torch(path)
+
+
+def test_legacy_state_dict_uses_the_restricted_unpickler(tmp_path: Path) -> None:
+    pickled = b"\x80\x02" + call(glob("os", "system"), text("echo hi")) + b"."
+    with pytest.raises(TensorError, match=r"os\.system, which is not allowed"):
+        read_torch(legacy_checkpoint(tmp_path / "a.bin", pickled, []))

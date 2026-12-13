@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import pickle
 import struct
 import zipfile
 from pathlib import Path
@@ -84,6 +85,51 @@ def simple_checkpoint(path: Path) -> Path:
     )
     half = struct.pack("<4e", 1.0, 2.0, 3.0, 4.0)
     return torch_zip(path, pickled, {"0": f32(1, 2, 3, 4, 5, 6), "1": half})
+
+
+LEGACY_MAGIC = 0x1950A86A20F9469CFC6C
+LITTLE = {"protocol_version": 1001, "little_endian": True, "type_sizes": {"int": 4, "long": 8}}
+
+
+def legacy_storage(kind: str, key: str, numel: int, view: bytes = b"N") -> bytes:
+    """A storage reference as torch's legacy save writes it, with view metadata."""
+    fields = (text("storage"), glob("torch", kind), text(key), text("cpu"), num(numel), view)
+    return tup(*fields) + b"Q"
+
+
+def legacy_checkpoint(
+    path: Path,
+    pickled: bytes,
+    storages: list[tuple[str, int, bytes]],
+    info: object = None,
+    keys: list[str] | None = None,
+    trailing: bytes = b"",
+) -> Path:
+    """The pre-1.6 torch.save layout: header pickles, state dict, keys, raw storages."""
+    out = pickle.dumps(LEGACY_MAGIC, protocol=2) + pickle.dumps(1001, protocol=2)
+    out += pickle.dumps(LITTLE if info is None else info, protocol=2)
+    out += pickled
+    out += pickle.dumps([k for k, _, _ in storages] if keys is None else keys, protocol=2)
+    for _, numel, data in storages:
+        out += struct.pack("<q", numel) + data
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(out + trailing)
+    return path
+
+
+def simple_legacy_checkpoint(path: Path) -> Path:
+    """The same tensors as :func:`simple_checkpoint`, in the legacy format."""
+    pickled = state_dict(
+        [
+            ("w", tensor(legacy_storage("FloatStorage", "140001", 6), 0, (2, 3), (3, 1))),
+            ("w_t", tensor(legacy_storage("FloatStorage", "140001", 6), 0, (3, 2), (1, 3))),
+            ("b", tensor(legacy_storage("HalfStorage", "140002", 4), 1, (2,), (1,))),
+        ]
+    )
+    half = struct.pack("<4e", 1.0, 2.0, 3.0, 4.0)
+    return legacy_checkpoint(
+        path, pickled, [("140001", 6, f32(1, 2, 3, 4, 5, 6)), ("140002", 4, half)]
+    )
 
 
 # -- safetensors --------------------------------------------------------------------------
