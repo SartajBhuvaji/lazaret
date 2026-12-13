@@ -22,10 +22,28 @@ from lazaret_ml.config import (
     Settings,
     load_settings,
 )
-from lazaret_ml.runs import STEP_IDS, Mode, RunState, RunStateError, RunStore, StepId, new_run
+from lazaret_ml.hub import HttpHubClient, HubClient
+from lazaret_ml.resolve import run_resolve
+from lazaret_ml.runs import (
+    STEP_IDS,
+    Mode,
+    RunState,
+    RunStateError,
+    RunStore,
+    Status,
+    StepId,
+    new_run,
+)
 from lazaret_ml.source import SourceError, parse_model_ref
 
 TESTING_WARNING = "Testing, not promotable"
+
+STATUS_COLORS = {
+    Status.PASSED: typer.colors.GREEN,
+    Status.WARNING: typer.colors.YELLOW,
+    Status.FAILED: typer.colors.RED,
+    Status.SKIPPED: typer.colors.MAGENTA,
+}
 
 app = typer.Typer(
     help="Gate Hugging Face models before they reach the trusted bucket.",
@@ -117,13 +135,23 @@ def request(
             Mode.TESTING if testing else Mode.NORMAL,
             skip=_parse_skip(skip),
         )
-        _store(settings).save(run)
+        store = _store(settings)
+        store.save(run)
     except (SourceError, RunStateError, ValueError) as exc:
         _fail(str(exc), json_out)
 
-    _report(run, json_out)
+    hub = _hub(settings)
+    try:
+        run_resolve(run, settings.config, settings.secrets, hub)
+    finally:
+        store.save(run)
+        close = getattr(hub, "close", None)
+        if close is not None:
+            close()
+
+    _report(run, settings, json_out)
     if not json_out:
-        typer.echo("The pipeline steps are not built yet; the run stays pending.", err=True)
+        typer.echo("Steps after resolve are not built yet.", err=True)
 
 
 @app.command()
@@ -138,7 +166,7 @@ def status(
         run = _store(settings).load(run_id)
     except RunStateError as exc:
         _fail(str(exc), json_out)
-    _report(run, json_out)
+    _report(run, settings, json_out)
 
 
 @app.command()
@@ -195,6 +223,11 @@ def _store(settings: Settings) -> RunStore:
     return RunStore(runs_dir)
 
 
+def _hub(settings: Settings) -> HubClient:
+    """The Hub client for a command. Tests replace this."""
+    return HttpHubClient(token=settings.secrets.get("HF_TOKEN"))
+
+
 def _parse_skip(skip: str | None) -> list[StepId]:
     if not skip:
         return []
@@ -205,8 +238,8 @@ def _parse_skip(skip: str | None) -> list[StepId]:
     return cast(list[StepId], names)
 
 
-def _report(run: RunState, json_out: bool) -> None:
-    blockers = run.promotion_blockers()
+def _report(run: RunState, settings: Settings, json_out: bool) -> None:
+    blockers = run.promotion_blockers(settings.config.approvals.required)
     if run.mode is Mode.TESTING:
         typer.secho(TESTING_WARNING, fg=typer.colors.YELLOW, err=True)
     if json_out:
@@ -222,7 +255,14 @@ def _report(run: RunState, json_out: bool) -> None:
     typer.echo(f"Mode     {run.mode.value}")
     typer.echo("Steps")
     for step in run.steps:
-        typer.echo(f"  {step.id:<12} {step.status.value}")
+        typer.echo(f"  {step.id:<12} ", nl=False)
+        typer.secho(step.status.value, fg=STATUS_COLORS.get(step.status))
+        for check in step.checks:
+            typer.echo(f"    {check.name:<12} ", nl=False)
+            typer.secho(f"{check.status.value:<8}", fg=STATUS_COLORS.get(check.status), nl=False)
+            typer.echo(f" {check.detail}")
+    if run.stopped:
+        typer.secho(f"Stopped: {run.stopped}", fg=typer.colors.RED)
     if blockers:
         typer.echo("Promotion blocked:")
         for blocker in blockers:

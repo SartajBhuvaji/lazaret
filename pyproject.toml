@@ -65,6 +65,7 @@ include = ["src/", "tests/", "README.md", "CHANGELOG.md", "LICENSE", "lazaret.ex
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
 addopts = "-q --strict-markers --strict-config"
 
 [tool.coverage.run]

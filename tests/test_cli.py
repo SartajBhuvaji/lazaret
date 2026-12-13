@@ -1,11 +1,15 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
-from lazaret_ml import __version__
+from fakes import COMMIT, INFO, FakeHub, file
+from lazaret_ml import __version__, cli
 from lazaret_ml.cli import TESTING_WARNING, app
+from lazaret_ml.config import load_settings
+from lazaret_ml.hub import HubError
 
 CONFIG = """
 storage:
@@ -18,6 +22,9 @@ policy:
 """
 
 SECRET = "hf_" + "s" * 34
+
+# Captured before the autouse fixture swaps it for a fake.
+REAL_HUB_FACTORY = cli._hub
 
 
 @pytest.fixture
@@ -178,3 +185,58 @@ def test_unbuilt_commands_exit_1(config: Path, args: list[str]) -> None:
     result = run(config, *args, "--json")
     assert result.exit_code == 1
     assert "not built yet" in json.loads(result.stdout)["error"]
+
+
+def test_request_runs_resolve_and_pins_commit(config: Path) -> None:
+    result = run(config, "request", "org/model", "--json")
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    assert data["source"]["commit"] == COMMIT
+    resolve = next(s for s in data["steps"] if s["id"] == "resolve")
+    assert resolve["status"] == "passed"
+    assert [c["name"] for c in resolve["checks"]][:2] == ["commit", "access"]
+    saved = json.loads(
+        (config.parent / "runs" / data["run_id"] / "run.json").read_text(encoding="utf-8")
+    )
+    assert saved["source"]["commit"] == COMMIT
+    assert saved["steps"][0]["checks"] == resolve["checks"]
+
+
+def test_request_shows_warnings(config: Path, fake_hub: FakeHub) -> None:
+    fake_hub.info = replace(INFO, files=(*INFO.files, file("modeling_custom.py")))
+    result = run(config, "request", "org/model")
+    assert result.exit_code == 0, result.output
+    assert "remote-code  warning" in result.stdout
+    assert "modeling_custom.py" in result.stdout
+    assert "1 warning(s) need sign-off (0/1 approvals)" in result.stdout
+
+
+def test_required_approvals_come_from_config(config: Path, fake_hub: FakeHub) -> None:
+    config.write_text(CONFIG + "approvals:\n  required: 2\n", encoding="utf-8")
+    fake_hub.info = replace(INFO, files=(*INFO.files, file("modeling_custom.py")))
+    data = json.loads(run(config, "request", "org/model", "--json").stdout)
+    assert "1 warning(s) need sign-off (0/2 approvals)" in data["blockers"]
+
+
+def test_request_records_hub_failure(config: Path, fake_hub: FakeHub) -> None:
+    fake_hub.info = HubError("unavailable", "cannot reach the Hub: ConnectError")
+    result = run(config, "request", "org/model", "--json")
+    assert result.exit_code == 0
+    data = json.loads(result.stdout)
+    assert data["source"]["commit"] is None
+    assert "cannot reach the Hub" in data["stopped"]
+    status = json.loads(run(config, "status", data["run_id"], "--json").stdout)
+    assert status["stopped"] == data["stopped"]
+
+
+def test_hub_client_gets_token_from_secrets(config: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str | None] = []
+
+    class Recorder:
+        def __init__(self, token: str | None = None) -> None:
+            seen.append(token)
+
+    monkeypatch.setattr(cli, "HttpHubClient", Recorder)
+    settings = load_settings(config, None, {"HF_TOKEN": SECRET})
+    REAL_HUB_FACTORY(settings)
+    assert seen == [SECRET]
