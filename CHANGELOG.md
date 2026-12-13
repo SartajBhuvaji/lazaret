@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-13
+
 ### Added
 
 - Step 3, static scans. `lazaret request` now scans the downloaded files in the sandbox, with
