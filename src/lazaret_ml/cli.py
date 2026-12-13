@@ -2,15 +2,16 @@
 
 Every command takes ``--json`` so the web UI and CI read the same output. Errors go
 to stderr, or as ``{"error": ...}`` on stdout with ``--json``, with exit code 2.
-Commands that are not built yet exit with code 1.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import tempfile
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, NoReturn, cast
 
@@ -34,6 +35,7 @@ from lazaret_ml.runs import (
     STATE_KEY_NAME,
     STEP_IDS,
     Mode,
+    Rejection,
     RunState,
     RunStateError,
     RunStore,
@@ -68,6 +70,9 @@ STATUS_COLORS = {
     Status.FAILED: typer.colors.RED,
     Status.SKIPPED: typer.colors.MAGENTA,
 }
+
+# Who is approving or rejecting, when --by is not given.
+APPROVER_VARIABLE = "LAZARET_APPROVER"
 
 app = typer.Typer(
     help="Gate Hugging Face models before they reach the trusted bucket.",
@@ -351,32 +356,122 @@ def status(
 
 @app.command()
 def checks(
-    run_id: Annotated[str, typer.Argument()],
-    step: Annotated[str | None, typer.Option(help="Only this step.")] = None,
+    ctx: typer.Context,
+    run_id: Annotated[str, typer.Argument(help="Run id from `lazaret request`.")],
+    step: Annotated[
+        str | None, typer.Option(help=f"Only this step: {', '.join(STEP_IDS)}.")
+    ] = None,
     json_out: JsonOption = False,
 ) -> None:
-    """List the checks of a run."""
-    _not_built("checks", json_out)
+    """List a run's checks, with their status and detail."""
+    settings = _settings(ctx, json_out)
+    if step is not None and step not in STEP_IDS:
+        _fail(f"unknown step {step!r}; steps are {', '.join(STEP_IDS)}", json_out)
+    try:
+        run = _store(settings).load(run_id)
+    except RunStateError as exc:
+        _fail(str(exc), json_out)
+    rows = [
+        {"step": s.id, "name": c.name, "status": c.status.value, "detail": c.detail}
+        for s in run.steps
+        if step is None or s.id == step
+        for c in s.checks
+    ]
+    if run.mode is Mode.TESTING:
+        typer.secho(TESTING_WARNING, fg=typer.colors.YELLOW, err=True)
+    if json_out:
+        _print_json({"run_id": run.run_id, "checks": rows})
+        return
+    if not rows:
+        typer.echo("No checks yet." if step is None else f"No checks yet in step {step}.")
+    for row in rows:
+        typer.echo(f"{row['step']:<12} {row['name']:<14} ", nl=False)
+        typer.secho(f"{row['status']:<8}", fg=STATUS_COLORS.get(Status(row["status"])), nl=False)
+        typer.echo(f" {row['detail']}")
+
+
+ByOption = Annotated[
+    str | None,
+    typer.Option(
+        "--by", help="Who you are, as listed in approvals.approvers. Default: LAZARET_APPROVER."
+    ),
+]
 
 
 @app.command()
 def approve(
-    run_id: Annotated[str, typer.Argument()],
-    reason: Annotated[str, typer.Option(help="Why this is approved.")],
+    ctx: typer.Context,
+    run_id: Annotated[str, typer.Argument(help="Run id from `lazaret request`.")],
+    reason: Annotated[str, typer.Option(help="Why the warnings are acceptable.")],
+    by: ByOption = None,
     json_out: JsonOption = False,
 ) -> None:
-    """Approve a run that is waiting for review."""
-    _not_built("approve", json_out)
+    """Sign off a run's warnings, as they are now.
+
+    An approval covers warnings only: it never clears a failure, a skipped check or
+    testing mode. If the warnings change later (a check is run again), it no longer
+    counts and the run needs a new one."""
+    settings = _settings(ctx, json_out)
+    who = _decider(settings, by, reason, json_out)
+    store, run = _load_for_decision(settings, run_id, json_out)
+    warnings = run.warnings()
+    if not warnings:
+        _fail("this run has no warnings to sign off", json_out)
+    if who.lower() in run.counted_approvers([who]):
+        _fail(f"{who} has already signed off these warnings", json_out)
+    run.sign_off(who, reason.strip())
+    store.save(run)
+    if not json_out:
+        typer.echo(f"Signed off by {who}:")
+        for step_id, check in warnings:
+            typer.echo(f"  {step_id}/{check.name}: {check.detail}")
+    _report(run, settings, json_out)
 
 
 @app.command()
 def reject(
-    run_id: Annotated[str, typer.Argument()],
-    reason: Annotated[str, typer.Option(help="Why this is rejected.")],
+    ctx: typer.Context,
+    run_id: Annotated[str, typer.Argument(help="Run id from `lazaret request`.")],
+    reason: Annotated[str, typer.Option(help="Why this model must not be promoted.")],
+    by: ByOption = None,
     json_out: JsonOption = False,
 ) -> None:
-    """Reject a run."""
-    _not_built("reject", json_out)
+    """Reject a run: it can never be promoted. This cannot be undone."""
+    settings = _settings(ctx, json_out)
+    who = _decider(settings, by, reason, json_out)
+    store, run = _load_for_decision(settings, run_id, json_out)
+    run.rejected = Rejection(by=who, at=datetime.now(UTC), reason=reason.strip())
+    store.save(run)
+    _report(run, settings, json_out)
+
+
+def _decider(settings: Settings, by: str | None, reason: str, json_out: bool) -> str:
+    """The person deciding, who must be listed in approvals.approvers."""
+    who = (by or os.environ.get(APPROVER_VARIABLE) or "").strip()
+    if not who:
+        _fail(f"say who you are with --by or {APPROVER_VARIABLE}", json_out)
+    if not reason.strip():
+        _fail("give a reason", json_out)
+    listed = {a.strip().lower() for a in settings.config.approvals.approvers}
+    if who.lower() not in listed:
+        _fail(f"{who} is not listed in approvals.approvers", json_out)
+    return who
+
+
+def _load_for_decision(
+    settings: Settings, run_id: str, json_out: bool
+) -> tuple[RunStore, RunState]:
+    """A run that can still be decided on, read back with its MAC checked."""
+    try:
+        store = _store(settings)
+        run = store.load(run_id, require_mac=True)
+    except RunStateError as exc:
+        _fail(str(exc), json_out)
+    if run.promoted is not None:
+        _fail("this run is already promoted", json_out)
+    if run.rejected is not None:
+        _fail(f"this run was rejected by {run.rejected.by}", json_out)
+    return store, run
 
 
 @app.command()
@@ -586,6 +681,17 @@ def _report(run: RunState, settings: Settings, json_out: bool) -> None:
             else:
                 note = ""
             typer.echo(f"  {path}{note}")
+    for approval in run.approvals:
+        counted = approval.warnings_digest == run.warnings_digest()
+        note = "" if counted else " (not counted: the warnings have changed since)"
+        when = f"{approval.at:%Y-%m-%d %H:%M} UTC"
+        typer.echo(f"Approved by {approval.by} at {when}{note}: {approval.reason}")
+    if run.rejected:
+        typer.secho(
+            f"Rejected by {run.rejected.by} at {run.rejected.at:%Y-%m-%d %H:%M} UTC: "
+            f"{run.rejected.reason}",
+            fg=typer.colors.RED,
+        )
     if run.stopped:
         typer.secho(f"Stopped: {run.stopped}", fg=typer.colors.RED)
     if blockers:
@@ -608,7 +714,3 @@ def _fail(message: str, json_out: bool, code: int = 2) -> NoReturn:
     else:
         typer.echo(f"error: {message}", err=True)
     raise typer.Exit(code)
-
-
-def _not_built(command: str, json_out: bool) -> NoReturn:
-    _fail(f"`lazaret {command}` is not built yet", json_out, code=1)
