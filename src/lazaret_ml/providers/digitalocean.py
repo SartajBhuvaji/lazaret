@@ -1,6 +1,7 @@
-"""DigitalOcean: Spaces as the trusted bucket, and GPU Droplets for the GPU test.
+"""DigitalOcean: Spaces as the trusted bucket, and Droplets for the GPU test and the
+remote sandbox.
 
-GPU Droplets (:class:`GpuDroplets`) are created and destroyed with DigitalOcean's Python
+Droplets (:class:`Droplets`) are created and destroyed with DigitalOcean's Python
 client, pydo (``pip install lazaret-ml[digitalocean]``), using ``DIGITALOCEAN_TOKEN``.
 Spaces is reached with boto3, as DigitalOcean recommends: pydo has no object calls.
 
@@ -34,7 +35,7 @@ from lazaret_ml.trust import bucket as store
 from lazaret_ml.trust.bucket import BucketError, S3Bucket, bucket_and_prefix, reason
 
 if TYPE_CHECKING:
-    from lazaret_ml.config import DigitalOceanGpu, Secrets, StorageConfig
+    from lazaret_ml.config import DigitalOceanMachine, Secrets, StorageConfig
 
 # Regions with Spaces Standard Storage.
 REGIONS = frozenset(
@@ -168,16 +169,22 @@ class SpacesBucket(S3Bucket):
         return head
 
 
-class GpuDroplets:
-    """GPU Droplets for step 6, tagged ``lazaret``. Only this host holds the token."""
+class Droplets:
+    """Droplets for one job, tagged ``lazaret``. Only this host holds the token."""
 
-    def __init__(self, config: DigitalOceanGpu, secrets: Secrets, client: Any = None) -> None:  # noqa: ANN401
+    def __init__(
+        self,
+        config: DigitalOceanMachine,
+        secrets: Secrets,
+        client: Any = None,  # noqa: ANN401
+        purpose: str = "the GPU test",
+    ) -> None:
         self.config = config
         self.ssh_user = config.ssh_user
         if client is None:
             token = secrets.get("DIGITALOCEAN_TOKEN")
             if not token:
-                raise GpuSetupError("the GPU test on DigitalOcean needs DIGITALOCEAN_TOKEN")
+                raise GpuSetupError(f"{purpose} on DigitalOcean needs DIGITALOCEAN_TOKEN")
             try:
                 from pydo import Client
             except ImportError:

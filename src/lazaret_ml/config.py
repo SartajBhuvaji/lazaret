@@ -134,7 +134,14 @@ DEFAULT_PROMPTS = [
 _PINNED_IMAGE = re.compile(r"\S+@sha256:[0-9a-f]{64}")
 
 
-class DigitalOceanGpu(_Strict):
+class DigitalOceanMachine(_Strict):
+    region: str = "nyc3"
+    size: str = "s-4vcpu-8gb"
+    image: str = "ubuntu-24-04-x64"
+    ssh_user: str = "root"
+
+
+class DigitalOceanGpu(DigitalOceanMachine):
     region: str = "tor1"
     size: str = "gpu-h100x1-80gb"
     # The NVIDIA AI/ML-ready image (driver, CUDA, container toolkit), for any 1-GPU size.
@@ -150,16 +157,23 @@ class LambdaGpu(_Strict):
     ssh_user: str = "ubuntu"
 
 
-class AwsGpu(_Strict):
+class AwsMachine(_Strict):
     region: str = "us-east-1"
-    instance_type: str = "g6e.xlarge"
-    # Unset: the latest Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04).
+    instance_type: str = "m7i.xlarge"
+    # Unset: the latest Ubuntu 24.04 AMI from Canonical.
     ami: str | None = None
     # A security group that allows SSH in; the instance gets no IAM role.
     security_group_id: str | None = None
     subnet_id: str | None = None
-    disk_gb: int = Field(default=200, ge=50)
+    disk_gb: int = Field(default=100, ge=20)
     ssh_user: str = "ubuntu"
+
+
+class AwsGpu(AwsMachine):
+    instance_type: str = "g6e.xlarge"
+    # Unset: the latest Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04).
+    ami: str | None = None
+    disk_gb: int = Field(default=200, ge=50)
 
 
 class GpuTestConfig(_Strict):
@@ -210,6 +224,21 @@ class SandboxConfig(_Strict):
     # gVisor trace config for the monitored runtime; it names the socket Lazaret
     # listens on. Installed by scripts/setup-wsl-sandbox.sh.
     monitor_config: Path = Path("/etc/lazaret/gvisor-trace.json")
+    # Where the sandbox runs: local (this machine's Docker and gVisor), or a fresh
+    # machine on digitalocean or aws, created for one command and destroyed after it.
+    provider: Literal["local", "digitalocean", "aws"] = "local"
+    # A remote machine shuts itself down after this.
+    max_minutes: int = Field(default=240, ge=30)
+    digitalocean: DigitalOceanMachine = DigitalOceanMachine()
+    aws: AwsMachine = AwsMachine()
+
+    @model_validator(mode="after")
+    def _remote(self) -> SandboxConfig:
+        if self.provider == "aws" and not self.aws.security_group_id:
+            raise ValueError("sandbox.aws.security_group_id is required for aws")
+        if self.provider != "local" and self.image is not None and "@sha256:" not in self.image:
+            raise ValueError("a remote sandbox needs sandbox.image pinned by digest")
+        return self
 
 
 class SigningConfig(_Strict):

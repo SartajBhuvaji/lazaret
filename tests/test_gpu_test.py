@@ -26,8 +26,8 @@ from lazaret_ml.gpu.machine import (
     run_session,
     user_data,
 )
-from lazaret_ml.providers.aws import DLAMI_PARAMETER, Ec2Gpu
-from lazaret_ml.providers.digitalocean import GpuDroplets
+from lazaret_ml.providers.aws import DLAMI_PARAMETER, Ec2Machines
+from lazaret_ml.providers.digitalocean import Droplets
 from lazaret_ml.providers.lambdalabs import LambdaInstances
 from lazaret_ml.runs import RunState, Status
 from lazaret_ml.sandbox.docker import Completed
@@ -491,7 +491,7 @@ class FakeDroplets:
 def test_digitalocean_gpu_droplets() -> None:
     droplets = FakeDroplets()
     client = type("Client", (), {"droplets": droplets})()
-    machines = GpuDroplets(GpuTestConfig().digitalocean, Secrets(), client=client)
+    machines = Droplets(GpuTestConfig().digitalocean, Secrets(), client=client)
     assert machines.create("lazaret-x", "#cloud-config") == "7"
     assert droplets.body["size"] == "gpu-h100x1-80gb"
     assert droplets.body["image"] == "gpu-h100x1-base"
@@ -535,7 +535,7 @@ class FakeSsm:
 def test_aws_gpu_instances_get_no_role_and_terminate_on_shutdown() -> None:
     ec2 = FakeEc2()
     config = GpuTestConfig(provider="aws", aws={"security_group_id": "sg-1"}).aws
-    machines = Ec2Gpu(config, ec2=ec2, ssm=FakeSsm())
+    machines = Ec2Machines(config, ec2=ec2, ssm=FakeSsm())
     assert machines.create("lazaret-x", "#cloud-config") == "i-123"
     assert ec2.launch["ImageId"] == "ami-dl"
     assert ec2.launch["InstanceInitiatedShutdownBehavior"] == "terminate"
@@ -590,7 +590,7 @@ def test_provider_tokens_are_needed() -> None:
     with pytest.raises(GpuSetupError, match="LAMBDA_API_KEY"):
         LambdaInstances(GpuTestConfig().lambda_cloud, Secrets())
     with pytest.raises(GpuSetupError, match="DIGITALOCEAN_TOKEN"):
-        GpuDroplets(GpuTestConfig().digitalocean, Secrets())
+        Droplets(GpuTestConfig().digitalocean, Secrets())
 
 
 def test_the_boot_config_never_carries_provider_tokens(tmp_path: Path) -> None:
