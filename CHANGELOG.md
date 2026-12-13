@@ -5,6 +5,14 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `storage.provider` chooses the trusted bucket's object store: `aws` (S3, the default)
+  or `digitalocean` (Spaces), each in its own module under `lazaret_ml.providers`. On
+  Spaces, which has no object lock or conditional writes, Lazaret checks each key is new
+  before uploading and checks the returned ETag after. `lazaret verify` takes
+  `--provider` and `--region`.
+
 ## [0.14.0] - 2026-12-13
 
 ### Changed

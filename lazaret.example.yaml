@@ -10,6 +10,9 @@ storage:
   trusted_bucket: s3://your-bucket/models/
   quarantine_bucket: s3://your-bucket/quarantine/
   region: us-west-2
+  # aws (S3, the default) or digitalocean (Spaces: then region is a Spaces region such
+  # as nyc3, require_object_lock must be false, and there is no promote_role_arn).
+  provider: aws
   promote_role_arn: arn:aws:iam::123456789012:role/lazaret-promote
   require_object_lock: true
 

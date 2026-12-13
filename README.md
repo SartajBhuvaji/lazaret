@@ -210,6 +210,23 @@ It is the only step with bucket credentials or the signing key, and it needs
    "Resource": "arn:aws:s3:::your-bucket/models/*"}
   ```
 
+### Object stores
+
+`storage.provider` picks where the trusted bucket lives. Each provider has its own module
+in `src/lazaret_ml/providers/`.
+
+- `aws` (default): Amazon S3, as above. Credentials are `AWS_ACCESS_KEY_ID` and
+  `AWS_SECRET_ACCESS_KEY`, else the machine's own; `promote_role_arn` is assumed first.
+- `digitalocean`: DigitalOcean Spaces. Set `region` to a Spaces region such as `nyc3`,
+  and put a Spaces access key for the trusted bucket in `SPACES_ACCESS_KEY_ID` and
+  `SPACES_SECRET_ACCESS_KEY`. Turn versioning on with the API; Lazaret refuses the bucket
+  without it. Spaces has no object lock and no conditional writes, so
+  `require_object_lock` must be false and write-once is checked by Lazaret, not enforced
+  by the store: before each upload the key must not exist, and afterwards the ETag
+  Spaces returns must match the file's MD5. Someone else with write access could still
+  replace a file (versioning keeps the old one), so consumers should run `lazaret verify`,
+  which hashes every file against the signed manifest.
+
 ## Verify
 
 Before using a promoted model, check it:
@@ -218,7 +235,9 @@ Before using a promoted model, check it:
 lazaret verify s3://your-bucket/models/org/model/<commit>/ --public-key signing.pub.pem --to ./model
 ```
 
-It downloads the folder with read-only access (the default AWS credentials) and checks:
+It downloads the folder with read-only access and checks the following. The object store
+is `storage.provider` and `storage.region` from `lazaret.yaml`, or `--provider` and
+`--region`; on AWS it uses the default credentials, on Spaces the `SPACES_*` keys.
 
 - `promoted.json` is there and names this commit. Without it the promotion never finished.
 - The folder holds exactly the objects the marker lists, with those hashes.
