@@ -6,6 +6,7 @@ import pytest
 
 from lazaret_ml.runs import (
     STEP_IDS,
+    Approval,
     Check,
     Mode,
     RunState,
@@ -157,3 +158,65 @@ def test_list_ids_ignores_other_folders(tmp_path: Path) -> None:
     (tmp_path / "not-a-run").mkdir()
     assert store.list_ids() == []
     assert RunStore(tmp_path / "missing").list_ids() == []
+
+
+def approval() -> Approval:
+    return Approval(by="you@example.com", at=datetime(2026, 12, 12, tzinfo=UTC), reason="checked")
+
+
+def test_warning_needs_sign_off() -> None:
+    run = passed_run()
+    run.step("resolve").checks.append(Check(name="author", status=Status.WARNING))
+    run.step("resolve").finish()
+    assert run.promotion_blockers() == ["1 warning(s) need sign-off (0/1 approvals)"]
+
+
+def test_warning_cleared_by_approval() -> None:
+    run = passed_run()
+    run.step("resolve").checks.append(Check(name="author", status=Status.WARNING))
+    run.step("resolve").finish()
+    run.approvals.append(approval())
+    assert run.promotion_blockers() == []
+
+
+def test_warning_needs_enough_approvals() -> None:
+    run = passed_run()
+    run.step("resolve").checks.append(Check(name="author", status=Status.WARNING))
+    run.approvals.append(approval())
+    assert run.promotion_blockers(required_approvals=2) == [
+        "1 warning(s) need sign-off (1/2 approvals)"
+    ]
+
+
+def test_approval_does_not_clear_failures_or_testing_mode() -> None:
+    run = passed_run(Mode.TESTING)
+    run.step("scan").checks.append(Check(name="modelscan", status=Status.FAILED))
+    run.approvals.append(approval())
+    blockers = run.promotion_blockers()
+    assert "run is in testing mode" in blockers
+    assert "check scan/modelscan is failed" in blockers
+
+
+def test_stopped_run_blocks() -> None:
+    run = passed_run()
+    run.stopped = "unsupported format"
+    assert run.promotion_blockers() == ["run stopped: unsupported format"]
+
+
+@pytest.mark.parametrize(
+    ("statuses", "expected"),
+    [
+        ([], Status.PASSED),
+        ([Status.PASSED, Status.PASSED], Status.PASSED),
+        ([Status.PASSED, Status.WARNING], Status.WARNING),
+        ([Status.WARNING, Status.SKIPPED], Status.SKIPPED),
+        ([Status.SKIPPED, Status.FAILED, Status.WARNING], Status.FAILED),
+        ([Status.PASSED, Status.PENDING], Status.RUNNING),
+    ],
+)
+def test_step_finish(statuses: list[Status], expected: Status) -> None:
+    run = new_run(REF)
+    step = run.step("resolve")
+    step.checks = [Check(name=f"c{i}", status=s) for i, s in enumerate(statuses)]
+    assert step.finish() is expected
+    assert step.status is expected

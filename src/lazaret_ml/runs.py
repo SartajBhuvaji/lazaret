@@ -3,6 +3,14 @@
 Run state never holds secrets. It records the mode and every skipped step, so a run
 in testing mode, or with anything skipped, can always be told apart from one that can
 be promoted.
+
+Check results:
+
+- ``passed``: fine.
+- ``warning``: suspicious but not necessarily wrong. Shown in yellow. The run carries
+  on, but it can only be promoted once enough approvers have signed off.
+- ``failed``: a threat, or a check that could not run. Never promotable.
+- ``skipped``: turned off in testing mode. Never promotable.
 """
 
 from __future__ import annotations
@@ -62,7 +70,7 @@ class Status(StrEnum):
     PASSED = "passed"
     FAILED = "failed"
     SKIPPED = "skipped"
-    NEEDS_APPROVAL = "needs_approval"
+    WARNING = "warning"
 
 
 class RunStateError(Exception):
@@ -84,6 +92,24 @@ class Step(_Model):
     status: Status = Status.PENDING
     checks: list[Check] = Field(default_factory=list)
 
+    def finish(self) -> Status:
+        """Set the step's status from its checks: failed > skipped > warning > passed."""
+        statuses = {check.status for check in self.checks}
+        for status in (Status.FAILED, Status.SKIPPED, Status.WARNING):
+            if status in statuses:
+                self.status = status
+                break
+        else:
+            unfinished = statuses - {Status.PASSED}
+            self.status = Status.RUNNING if unfinished else Status.PASSED
+        return self.status
+
+
+class Approval(_Model):
+    by: str
+    at: datetime
+    reason: str
+
 
 class Source(_Model):
     repo_id: str
@@ -102,6 +128,8 @@ class RunState(_Model):
     skipped: list[StepId] = Field(default_factory=list)
     source: Source
     steps: list[Step]
+    approvals: list[Approval] = Field(default_factory=list)
+    stopped: str | None = None
 
     def step(self, step_id: StepId) -> Step:
         for step in self.steps:
@@ -109,24 +137,42 @@ class RunState(_Model):
                 return step
         raise KeyError(step_id)
 
-    def promotion_blockers(self) -> list[str]:
+    def warnings(self) -> list[tuple[StepId, Check]]:
+        return [
+            (step.id, check)
+            for step in self.steps
+            for check in step.checks
+            if check.status is Status.WARNING
+        ]
+
+    def promotion_blockers(self, required_approvals: int = 1) -> list[str]:
         """Reasons this run cannot be promoted. Empty means nothing blocks it.
 
         Testing mode and skipped steps or checks always block, whatever else passed.
+        Warnings block until ``required_approvals`` people have signed off.
         """
+        ok = {Status.PASSED, Status.WARNING}
         blockers: list[str] = []
         if self.mode is Mode.TESTING:
             blockers.append("run is in testing mode")
+        if self.stopped is not None:
+            blockers.append(f"run stopped: {self.stopped}")
         if self.source.commit is None:
             blockers.append("no pinned commit")
         for step in self.steps:
             if step.id == "promote":
                 continue
-            if step.status is not Status.PASSED:
+            if step.status not in ok:
                 blockers.append(f"step {step.id} is {step.status.value}")
             for check in step.checks:
-                if check.status is not Status.PASSED:
+                if check.status not in ok:
                     blockers.append(f"check {step.id}/{check.name} is {check.status.value}")
+        warnings = len(self.warnings())
+        if warnings and len(self.approvals) < required_approvals:
+            blockers.append(
+                f"{warnings} warning(s) need sign-off "
+                f"({len(self.approvals)}/{required_approvals} approvals)"
+            )
         return blockers
 
 
