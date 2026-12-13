@@ -118,7 +118,11 @@ Every weight file is written again by Lazaret, in a sandbox, under `quarantine/r
   (shards keep their numbering, with a new `model.safetensors.index.json`). Where a folder
   also has safetensors weights, its pickle files are dropped and the safetensors copy is
   used.
-- Safetensors files are written again, sorted and packed.
+- Safetensors files are written again, sorted and packed. Only the `format` metadata key is
+  kept; any other metadata is dropped and is a warning that needs sign-off.
+- GGUF files keep only standard metadata: the `general.`, `tokenizer.`, `quantize.`, `split.`
+  and `adapter.` namespaces and the model's own architecture prefix, with values outside
+  `tokenizer.` at most 64 KiB. Other keys are dropped and are a warning that needs sign-off.
 - GGUF files are written in canonical form: 32-byte alignment, zeroed padding, nothing after
   the last tensor, negative-zero scales set to +0, and the quants under a zero scale
   cleared. This covers the float, integer, legacy, K, IQ and TQ types; others (MXFP4,
