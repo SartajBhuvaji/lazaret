@@ -5,6 +5,14 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `lazaret approve` signs off a run's warnings, and `lazaret reject` stops a run from
+  ever being promoted. Both need a reason and a person listed in `approvals.approvers`
+  (`--by` or `LAZARET_APPROVER`), and read the run back with its MAC checked.
+- `lazaret checks` lists a run's checks, for every step or one (`--step`).
+- `lazaret status` shows the approvals, and says when one no longer counts.
+
 ## [0.19.0] - 2026-12-13
 
 ### Added

@@ -382,10 +382,29 @@ lazaret config                                    # loaded settings, and which s
 lazaret request https://huggingface.co/org/model  # start a run
 lazaret request org/model --testing --skip gpu-test,weight-diff   # testing mode, never promotable
 lazaret status <run-id>
+lazaret checks <run-id> [--step scan]             # every check, or one step's
+lazaret approve <run-id> --reason "..." --by you@example.com   # sign off the warnings
+lazaret reject <run-id> --reason "..." --by you@example.com    # never promote this run
 lazaret promote <run-id>                          # once nothing blocks it
 ```
 
 Every command takes `--json`.
+
+### Approving and rejecting
+
+`approve` signs off a run's warnings as they are at that moment, and `reject` stops a run
+from ever being promoted; a rejection cannot be undone. Both need a reason, and the
+person deciding (`--by`, or `LAZARET_APPROVER`) must be listed in
+`approvals.approvers`. A run needs `approvals.required` sign-offs from different people.
+
+- An approval covers warnings only. It never clears a failure, a skipped check or
+  testing mode.
+- If the warnings change later, for example because a check is run again, earlier
+  approvals stop counting and `status` says so.
+- Both commands read the run back with its MAC checked, so `LAZARET_STATE_KEY` must be
+  set. `--by` is a name you give, not a login: who can approve comes down to who can
+  write the run folder and holds the state key.
+- Approvals and their reasons go into the manifest when the model is promoted.
 
 ## Layout
 
