@@ -1,6 +1,6 @@
 # Python packages for the sandbox worker image, pinned by hash (linux x86_64, CPython 3.12).
 # Installed with pip --require-hashes --no-deps. Regenerate on purpose when bumping a scanner.
-# Top level: httpx, modelscan, modelaudit, gguf-radar, h5py (for Keras .h5 scans).
+# Top level: httpx, modelscan, modelaudit, gguf-radar, h5py (Keras .h5) and onnx (ONNX scans).
 
 aiobotocore==3.10.0 \
     --hash=sha256:de0ccbcb82b6b0009f1b6667f48442e9d0432f9b8bfe6172fa51777cbea89d03
@@ -104,6 +104,8 @@ markupsafe==3.0.4 \
     --hash=sha256:8e124f974786f831d6043728e38296969d3579db8896fe004682f5758e613581
 mdurl==0.1.2 \
     --hash=sha256:84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8
+ml-dtypes==0.7.0 \
+    --hash=sha256:3c4e47f553a04d33886160a9600e2313e5bee8c1c3da997baa23c8fecbfab189
 modelaudit==0.3.0 \
     --hash=sha256:8846c21735e9911ef7201517af2c21690774ebef7ad8d5fcfe659379008d7f66
 modelaudit-picklescan==0.2.0 \
@@ -118,6 +120,8 @@ numpy==2.5.5 \
     --hash=sha256:704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507
 oauthlib==4.0.1 \
     --hash=sha256:498a298876e996301950a5b053d12c31628bb7b895db03666430c69ce182eb61
+onnx==1.23.2 \
+    --hash=sha256:7abf381d278f31ac62487fddedc9dd42da842dce94d5d43536836ee3efdf4a2b
 opentelemetry-api==1.46.1 \
     --hash=sha256:d1250d198381c8e55dc42239e073a9c413cd4149281419971ab766f9e8e2e4b5
 packageurl-python==0.17.6 \

@@ -67,12 +67,44 @@ class TaskOutput:
     proxy_address: str | None = None
 
 
+@dataclass
+class ProgramOutput:
+    """What came back from a program run as a container's own process."""
+
+    exit_code: int | None
+    stdout: str
+    stderr: str
+    error: str | None = None
+    monitor: MonitorReport | None = None
+    container_id: str = ""
+
+
+@dataclass
+class _Ran:
+    completed: Completed | None
+    error: str | None
+    monitor: MonitorReport
+    container_id: str
+    proxy_address: str | None
+    proxy_log: list[dict[str, Any]]
+
+
 class Sandbox(Protocol):
     def describe(self) -> str:
         """Check the sandbox is usable and say what it is. Raises SandboxSetupError."""
         ...
 
-    def run_task(self, job: dict[str, Any], quarantine: Path, egress: bool) -> TaskOutput: ...
+    def run_task(
+        self, job: dict[str, Any], quarantine: Path, egress: bool, read_only: bool = False
+    ) -> TaskOutput: ...
+
+    def run_program(
+        self,
+        command: list[str],
+        quarantine: Path,
+        env: dict[str, str] | None = None,
+        tmpfs_mb: int = 1024,
+    ) -> ProgramOutput: ...
 
 
 @dataclass
@@ -171,12 +203,12 @@ class DockerSandbox:
 
     # -- running tasks -------------------------------------------------------------
 
-    def hardening(self, runtime: str = RUNTIME) -> list[str]:
+    def hardening(self, runtime: str = RUNTIME, tmpfs_mb: int = 64) -> list[str]:
         memory = f"{int(self.config.memory_gb * 1024)}m"
         return [
             f"--runtime={runtime}",
             "--read-only",
-            "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m",
+            f"--tmpfs=/tmp:rw,noexec,nosuid,nodev,size={tmpfs_mb}m",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
             f"--user={self.uid}:{self.uid}",
@@ -188,7 +220,53 @@ class DockerSandbox:
             "--workdir=/tmp",
         ]
 
-    def run_task(self, job: dict[str, Any], quarantine: Path, egress: bool) -> TaskOutput:
+    def run_task(
+        self, job: dict[str, Any], quarantine: Path, egress: bool, read_only: bool = False
+    ) -> TaskOutput:
+        """Run a Lazaret worker task; its result is the last JSON line it prints."""
+        command = ["python", "-I", "-m", "lazaret_ml.worker", "/job/job.json"]
+        ran = self._run_container(command, quarantine, egress, read_only, job=job)
+        if ran.completed is None:
+            output = TaskOutput(None, ran.error)
+        else:
+            output = _parse_result(ran.completed)
+        output.monitor = ran.monitor
+        output.container_id = ran.container_id
+        output.proxy_address = ran.proxy_address
+        output.proxy_log = ran.proxy_log
+        return output
+
+    def run_program(
+        self,
+        command: list[str],
+        quarantine: Path,
+        env: dict[str, str] | None = None,
+        tmpfs_mb: int = 1024,
+    ) -> ProgramOutput:
+        """Run a program from the image as the container's own process, with no network
+        and quarantine mounted read-only. Used for the scanners."""
+        ran = self._run_container(
+            command, quarantine, False, True, tmpfs_mb=tmpfs_mb, env=env or {}
+        )
+        return ProgramOutput(
+            exit_code=ran.completed.returncode if ran.completed else None,
+            stdout=ran.completed.stdout if ran.completed else "",
+            stderr=ran.completed.stderr if ran.completed else "",
+            error=ran.error,
+            monitor=ran.monitor,
+            container_id=ran.container_id,
+        )
+
+    def _run_container(
+        self,
+        command: list[str],
+        quarantine: Path,
+        egress: bool,
+        read_only: bool,
+        job: dict[str, Any] | None = None,
+        tmpfs_mb: int = 64,
+        env: dict[str, str] | None = None,
+    ) -> _Ran:
         self.describe()
         socket_path = self.monitor_socket()
         name = f"lazaret-{secrets.token_hex(4)}"
@@ -204,11 +282,14 @@ class DockerSandbox:
                 network = f"{name}-net"
                 proxy_started = True
                 address = self._start_proxy(proxy_name, network, job_dir)
-                job = {**job, "proxy": f"http://{address}:{PROXY_PORT}"}
-            job_file = job_dir / "job.json"
-            job_file.write_text(json.dumps(job), encoding="utf-8")
-            job_file.chmod(0o644)
+            if job is not None:
+                if address:
+                    job = {**job, "proxy": f"http://{address}:{PROXY_PORT}"}
+                job_file = job_dir / "job.json"
+                job_file.write_text(json.dumps(job), encoding="utf-8")
+                job_file.chmod(0o644)
 
+            mode = "ro" if read_only else "rw"
             argv = [
                 self._docker,
                 "run",
@@ -216,15 +297,12 @@ class DockerSandbox:
                 f"--name={name}",
                 f"--network={network}",
                 f"--cidfile={job_dir / 'cid'}",
-                *self.hardening(MONITORED_RUNTIME),
-                f"--volume={quarantine.resolve()}:/quarantine:rw",
+                *self.hardening(MONITORED_RUNTIME, tmpfs_mb),
+                *[f"--env={key}={value}" for key, value in (env or {}).items()],
+                f"--volume={quarantine.resolve()}:/quarantine:{mode}",
                 f"--volume={job_dir}:/job:ro",
                 self.image,
-                "python",
-                "-I",
-                "-m",
-                "lazaret_ml.worker",
-                "/job/job.json",
+                *command,
             ]
             timeout = self.config.timeout_minutes * 60
             try:
@@ -233,22 +311,20 @@ class DockerSandbox:
             except MonitorSetupError as exc:
                 raise SandboxSetupError(str(exc)) from None
             try:
-                done = self._run(argv, timeout)
+                done: Completed | None = self._run(argv, timeout)
             except subprocess.TimeoutExpired:
                 self._run([self._docker, "kill", name], DOCKER_TIMEOUT)
                 done = None
             finally:
                 report = monitor.stop()
-            if done is None:
-                output = TaskOutput(None, f"timed out after {self.config.timeout_minutes} minutes")
-            else:
-                output = _parse_result(done)
-            output.monitor = report
-            output.container_id = _read_cid(job_dir / "cid")
-            output.proxy_address = f"{address}:{PROXY_PORT}" if address else None
-            if proxy_started:
-                output.proxy_log = self._proxy_log(proxy_name)
-            return output
+            return _Ran(
+                completed=done,
+                error=None if done else f"timed out after {self.config.timeout_minutes} minutes",
+                monitor=report,
+                container_id=_read_cid(job_dir / "cid"),
+                proxy_address=f"{address}:{PROXY_PORT}" if address else None,
+                proxy_log=self._proxy_log(proxy_name) if proxy_started else [],
+            )
         finally:
             if proxy_started or egress:
                 self._run([self._docker, "rm", "-f", proxy_name], DOCKER_TIMEOUT)
