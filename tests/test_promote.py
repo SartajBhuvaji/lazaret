@@ -612,3 +612,18 @@ def test_file_bucket_requires_object_lock_off(tmp_path: Path) -> None:
         load_config(path)
     path.write_text(text.replace("require_object_lock: true", "require_object_lock: false"))
     assert load_config(path).storage.trusted_bucket.startswith("file:")
+
+
+def test_the_manifest_pins_an_adapter_base(tmp_path: Path) -> None:
+    from lazaret_ml.runs import AdapterBase
+    from lazaret_ml.trust import manifest
+
+    run = passed_run(tmp_path)
+    run.source.adapter_bases = [
+        AdapterBase(
+            config="adapter_config.json", repo_id="org/base", revision="main", commit="b" * 40
+        )
+    ]
+    bom = manifest.build(run, [])
+    props = {(p["name"], p["value"]) for p in bom["metadata"]["component"]["properties"]}
+    assert ("lazaret:adapter_base", f"org/base@{'b' * 40} (adapter_config.json)") in props

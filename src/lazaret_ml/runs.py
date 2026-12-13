@@ -126,6 +126,15 @@ class Rejection(_Model):
     reason: str
 
 
+class AdapterBase(_Model):
+    """The base model a PEFT adapter names, pinned to a commit at resolve time."""
+
+    config: str  # the adapter_config.json that names it
+    repo_id: str
+    revision: str  # what the adapter (or the model card) asked for
+    commit: str
+
+
 class Source(_Model):
     repo_id: str
     requested_revision: str
@@ -134,6 +143,7 @@ class Source(_Model):
     gated: bool = False
     private: bool = False
     base_models: list[str] = Field(default_factory=list)
+    adapter_bases: list[AdapterBase] = Field(default_factory=list)
 
 
 class PinnedFile(_Model):
