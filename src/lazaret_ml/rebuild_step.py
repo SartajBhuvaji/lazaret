@@ -46,6 +46,7 @@ SHOWN = 5
 SHA256 = re.compile(r"[0-9a-f]{64}")
 PICKLE_INDEX = "pytorch_model.bin.index.json"
 SAFETENSORS_INDEX = "model.safetensors.index.json"
+NEXT_TO_SAFETENSORS = "pickle file in a folder with safetensors weights; only those are promoted"
 _SHARD = re.compile(r"pytorch_model-(\d+-of-\d+)\.bin")
 CHUNK = 1024 * 1024
 
@@ -86,7 +87,7 @@ def make_plan(run: RunState) -> Plan:
     targets: dict[str, str] = {}
     for file in sorted(weights, key=lambda f: f.path):
         if file.kind == "pytorch-pickle" and _folder(file.path) in with_safetensors:
-            plan.dropped[file.path] = "a safetensors copy of the weights is promoted instead"
+            plan.dropped[file.path] = NEXT_TO_SAFETENSORS
             continue
         target = target_name(file.path, file.kind)
         if target in targets:
@@ -108,7 +109,7 @@ def make_plan(run: RunState) -> Plan:
             plan.indexes[index] = folder
             plan.dropped[file.path] = f"replaced by {index}"
         else:
-            plan.dropped[file.path] = "a safetensors copy of the weights is promoted instead"
+            plan.dropped[file.path] = NEXT_TO_SAFETENSORS
     return plan
 
 

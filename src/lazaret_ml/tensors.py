@@ -309,6 +309,8 @@ def read_torch(
 ]:
     """Parse a PyTorch zip checkpoint. Returns the layout (name, dtype, shape, byte length)
     and a function that yields each tensor's contiguous data in name order."""
+    with path.open("rb"):  # a missing or unreadable file is an OSError, not "legacy"
+        pass
     if not zipfile.is_zipfile(path):
         raise TensorError("not a zip checkpoint (legacy PyTorch format is not supported)")
     with zipfile.ZipFile(path) as zf:

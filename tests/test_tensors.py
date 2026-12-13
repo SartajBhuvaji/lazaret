@@ -117,6 +117,11 @@ def test_only_a_flat_mapping_of_tensors_is_accepted(tmp_path: Path) -> None:
         read_torch(torch_zip(tmp_path / "b.bin", a_list, {}))
 
 
+def test_missing_file_is_not_called_legacy(tmp_path: Path) -> None:
+    with pytest.raises(OSError):
+        read_torch(tmp_path / "missing.bin")
+
+
 def test_legacy_and_odd_archives_fail(tmp_path: Path) -> None:
     legacy = tmp_path / "legacy.bin"
     legacy.write_bytes(b"\x80\x02\x8a\x0al\xfc\x9cF\xf9 j\xa8P\x19.")
