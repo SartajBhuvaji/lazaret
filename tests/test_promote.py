@@ -1,0 +1,418 @@
+"""Step 8: manifest, signing and promotion, with a file:// bucket and a fake S3 client."""
+
+import hashlib
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import model_signing
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cyclonedx.schema import SchemaVersion
+from cyclonedx.validation.json import JsonStrictValidator
+
+from fakes import COMMIT, CONFIG, git_blob
+from lazaret_ml import bucket as bucket_module
+from lazaret_ml.bucket import BucketError, FileBucket, S3Bucket
+from lazaret_ml.config import Config, ConfigError, Secrets, load_config
+from lazaret_ml.promote import CHECKS, promoted_files, run_promote
+from lazaret_ml.runs import (
+    Approval,
+    Check,
+    Mode,
+    PinnedFile,
+    RebuiltFile,
+    RunState,
+    Status,
+    new_run,
+)
+from lazaret_ml.source import parse_model_ref
+
+WEIGHTS = b"rebuilt weights"
+CONFIG_JSON = b'{"model_type": "llama"}'
+ORIGINAL = b"original weights"
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+@pytest.fixture
+def key(tmp_path: Path) -> Path:
+    private = ec.generate_private_key(ec.SECP256R1())
+    path = tmp_path / "keys" / "signing.pem"
+    path.parent.mkdir()
+    path.write_bytes(
+        private.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    (tmp_path / "keys" / "public.pem").write_bytes(
+        private.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+    )
+    return path
+
+
+def config_for(tmp_path: Path, key: Path | None) -> Config:
+    data = CONFIG.model_dump(mode="json")
+    data["storage"]["trusted_bucket"] = (tmp_path / "bucket").as_uri()
+    data["storage"]["require_object_lock"] = False
+    data["signing"] = {"method": "key", "key_file": str(key) if key else None}
+    return Config.model_validate(data)
+
+
+def passed_run(tmp_path: Path, mode: Mode = Mode.NORMAL) -> RunState:
+    run = new_run(parse_model_ref("org/model"), mode, skip=None)
+    run.source.commit = COMMIT
+    for step in run.steps:
+        if step.id != "promote":
+            step.status = Status.PASSED
+            step.checks = [Check(name="ok", status=Status.PASSED, detail="fine")]
+    quarantine = tmp_path / "quarantine"
+    files = {
+        "config.json": (CONFIG_JSON, "data", False, False),
+        "README.md": (b"# model", "docs", False, False),
+        "model.safetensors": (ORIGINAL, "safetensors", True, False),
+        "onnx/model.onnx": (b"onnx", "onnx", True, True),
+        "training_args.bin": (b"pickle", "pytorch-pickle", True, False),
+    }
+    for path, (data, kind, lfs, left_out) in files.items():
+        (quarantine / "files" / path).parent.mkdir(parents=True, exist_ok=True)
+        (quarantine / "files" / path).write_bytes(data)
+        run.files.append(
+            PinnedFile(
+                path=path,
+                size=len(data),
+                blob_id=git_blob(b"pointer") if lfs else git_blob(data),
+                sha256=sha(data) if lfs else None,
+                kind=kind,
+                left_out=left_out,
+                downloaded=True,
+                scanned_by=["modelaudit"] if left_out else [],
+            )
+        )
+    run.excluded_files = ["onnx/model.onnx"]
+    run.dropped = {"training_args.bin": "pickle file next to safetensors weights"}
+    (quarantine / "rebuilt").mkdir(parents=True, exist_ok=True)
+    (quarantine / "rebuilt" / "model.safetensors").write_bytes(WEIGHTS)
+    run.rebuilt = [
+        RebuiltFile(
+            path="model.safetensors",
+            source="model.safetensors",
+            format="safetensors",
+            size=len(WEIGHTS),
+            sha256=sha(WEIGHTS),
+            tensors=3,
+            tensor_digest="d" * 64,
+        )
+    ]
+    run.scanners = {"modelaudit": "0.3.0"}
+    return run
+
+
+def promote(
+    tmp_path: Path, run: RunState, config: Config, secrets: Secrets | None = None
+) -> RunState:
+    run_promote(
+        run,
+        config,
+        secrets or Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "stage",
+        now=datetime(2026, 12, 13, tzinfo=UTC),
+    )
+    return run
+
+
+def checks(run: RunState) -> dict[str, tuple[Status, str]]:
+    return {c.name: (c.status, c.detail) for c in run.step("promote").checks}
+
+
+def target(tmp_path: Path) -> Path:
+    return tmp_path / "bucket" / "org" / "model" / COMMIT
+
+
+def test_promotes_a_clean_run(tmp_path: Path, key: Path) -> None:
+    run = promote(tmp_path, passed_run(tmp_path), config_for(tmp_path, key))
+    assert run.step("promote").status is Status.PASSED, checks(run)
+    assert [c.name for c in run.step("promote").checks] == list(CHECKS)
+    out = target(tmp_path)
+    assert sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()) == [
+        "model.sig",
+        "model/README.md",
+        "model/config.json",
+        "model/lazaret.cdx.json",
+        "model/model.safetensors",
+    ]
+    assert (out / "model" / "model.safetensors").read_bytes() == WEIGHTS
+    assert run.promoted is not None
+    assert run.promoted.location == target(tmp_path).resolve().as_uri() + "/"
+
+
+def test_signature_verifies_against_the_bucket_copy(tmp_path: Path, key: Path) -> None:
+    promote(tmp_path, passed_run(tmp_path), config_for(tmp_path, key))
+    out = target(tmp_path)
+    (
+        model_signing.verifying.Config()
+        .use_elliptic_key_verifier(public_key=key.parent / "public.pem")
+        .verify(out / "model", out / "model.sig")
+    )
+
+
+def test_signature_catches_a_changed_file(tmp_path: Path, key: Path) -> None:
+    promote(tmp_path, passed_run(tmp_path), config_for(tmp_path, key))
+    out = target(tmp_path)
+    changed = out / "model" / "config.json"
+    changed.chmod(0o644)
+    changed.write_bytes(b'{"model_type": "evil"}')
+    verifier = model_signing.verifying.Config().use_elliptic_key_verifier(
+        public_key=key.parent / "public.pem"
+    )
+    with pytest.raises(ValueError, match="Signature mismatch"):
+        verifier.verify(out / "model", out / "model.sig")
+
+
+def test_manifest_is_valid_cyclonedx_with_the_run_in_it(tmp_path: Path, key: Path) -> None:
+    run = passed_run(tmp_path)
+    run.step("scan").checks.append(Check(name="author", status=Status.WARNING, detail="new org"))
+    run.approvals = [
+        Approval(by="ana@example.com", at=datetime(2026, 12, 13, tzinfo=UTC), reason="known lab")
+    ]
+    promote(tmp_path, run, config_for(tmp_path, key))
+    text = (target(tmp_path) / "model" / "lazaret.cdx.json").read_text()
+    assert JsonStrictValidator(SchemaVersion.V1_6).validate_str(text) is None
+    bom = json.loads(text)
+    assert bom["metadata"]["component"]["purl"] == f"pkg:huggingface/org/model@{COMMIT}"
+    tools = {t["name"]: t["version"] for t in bom["metadata"]["tools"]["components"]}
+    assert tools["modelaudit"] == "0.3.0"
+    files = {c["name"]: c for c in bom["components"]}
+    props = {p["name"]: p["value"] for p in files["model.safetensors"]["properties"]}
+    assert files["model.safetensors"]["hashes"][0]["content"] == sha(WEIGHTS)
+    assert props["lazaret:source_sha256"] == sha(ORIGINAL)
+    assert props["lazaret:tensor_digest"] == "d" * 64
+    left = {p["name"]: p["value"] for p in files["onnx/model.onnx"]["properties"]}
+    assert left == {
+        "lazaret:promoted": "false",
+        "lazaret:reason": "left out",
+        "lazaret:scanned_by": "modelaudit",
+    }
+    assert "training_args.bin" in files
+    top = {p["name"]: p["value"] for p in bom["properties"]}
+    assert top["lazaret:warning:scan/author"] == "new org"
+    assert top["lazaret:approval:1"].startswith("ana@example.com at 2026-12-13")
+
+
+def test_no_secret_reaches_the_manifest(tmp_path: Path, key: Path) -> None:
+    secrets = Secrets({"AWS_SECRET_ACCESS_KEY": "s3cr3t-value", "HF_TOKEN": "hf_" + "x" * 30})
+    promote(tmp_path, passed_run(tmp_path), config_for(tmp_path, key), secrets)
+    for path in target(tmp_path).rglob("*"):
+        if path.is_file():
+            data = path.read_bytes()
+            assert b"s3cr3t-value" not in data
+            assert b"hf_xxxx" not in data
+
+
+def test_promoted_set_skips_left_out_dropped_and_original_weights(tmp_path: Path) -> None:
+    assert promoted_files(passed_run(tmp_path)) == [
+        ("README.md", "files/README.md"),
+        ("config.json", "files/config.json"),
+        ("model.safetensors", "rebuilt/model.safetensors"),
+    ]
+
+
+def test_testing_mode_is_refused(tmp_path: Path, key: Path) -> None:
+    run = promote(tmp_path, passed_run(tmp_path, Mode.TESTING), config_for(tmp_path, key))
+    assert checks(run)["gate"][0] is Status.FAILED
+    assert "run is in testing mode" in checks(run)["gate"][1]
+    assert run.step("promote").status is Status.FAILED
+    assert run.promoted is None
+    assert not (tmp_path / "bucket").exists()
+
+
+def test_skipped_check_is_refused(tmp_path: Path, key: Path) -> None:
+    run = passed_run(tmp_path)
+    run.step("scan").checks.append(Check(name="gguf-radar", status=Status.SKIPPED))
+    promote(tmp_path, run, config_for(tmp_path, key))
+    assert checks(run)["gate"][0] is Status.FAILED
+    assert "check scan/gguf-radar is skipped" in checks(run)["gate"][1]
+    assert not (tmp_path / "bucket").exists()
+
+
+def test_failed_check_is_refused(tmp_path: Path, key: Path) -> None:
+    run = passed_run(tmp_path)
+    run.step("template").checks.append(Check(name="lint", status=Status.FAILED, detail="x"))
+    run.step("template").status = Status.FAILED
+    promote(tmp_path, run, config_for(tmp_path, key))
+    assert run.step("promote").status is Status.FAILED
+    assert not (tmp_path / "bucket").exists()
+
+
+def test_waiting_run_stays_pending(tmp_path: Path, key: Path) -> None:
+    run = passed_run(tmp_path)
+    run.step("gpu-test").status = Status.PENDING
+    run.step("gpu-test").checks = []
+    run.step("scan").checks.append(Check(name="author", status=Status.WARNING, detail="new"))
+    promote(tmp_path, run, config_for(tmp_path, key))
+    assert run.step("promote").status is Status.PENDING
+    assert checks(run)["gate"][0] is Status.PENDING
+    assert "step gpu-test is pending" in checks(run)["gate"][1]
+    assert "need sign-off" in checks(run)["gate"][1]
+    assert not (tmp_path / "bucket").exists()
+
+
+def test_changed_quarantine_file_is_not_promoted(tmp_path: Path, key: Path) -> None:
+    run = passed_run(tmp_path)
+    (tmp_path / "quarantine" / "rebuilt" / "model.safetensors").write_bytes(b"swapped weights")
+    (tmp_path / "quarantine" / "files" / "config.json").write_bytes(b'{"x": 1}')
+    promote(tmp_path, run, config_for(tmp_path, key))
+    status, detail = checks(run)["files"]
+    assert status is Status.FAILED
+    assert "model.safetensors: differs from the rebuilt file" in detail
+    assert "config.json: differs from the pinned commit" in detail
+    assert not (tmp_path / "bucket").exists()
+
+
+def test_missing_key_is_a_setup_failure(tmp_path: Path) -> None:
+    run = promote(tmp_path, passed_run(tmp_path), config_for(tmp_path, None))
+    status, detail = checks(run)["signature"]
+    assert status is Status.FAILED
+    assert detail.startswith("setup: signing.key_file")
+    assert not (tmp_path / "bucket").exists()
+
+
+def test_promotion_is_write_once(tmp_path: Path, key: Path) -> None:
+    promote(tmp_path, passed_run(tmp_path), config_for(tmp_path, key))
+    again = promote(tmp_path, passed_run(tmp_path), config_for(tmp_path, key))
+    status, detail = checks(again)["upload"]
+    assert status is Status.FAILED
+    assert "already holds files" in detail
+    assert again.promoted is None
+
+
+def test_already_promoted_run_is_not_uploaded_again(tmp_path: Path, key: Path) -> None:
+    run = promote(tmp_path, passed_run(tmp_path), config_for(tmp_path, key))
+    assert run.promoted is not None
+    promote(tmp_path, run, config_for(tmp_path, key))
+    assert checks(run)["gate"] == (Status.PASSED, f"already promoted to {run.promoted.location}")
+
+
+def test_file_bucket_never_replaces(tmp_path: Path) -> None:
+    source = tmp_path / "f"
+    source.write_bytes(b"x")
+    bucket = FileBucket(tmp_path / "bucket")
+    bucket.put("a/f", source, sha(b"x"))
+    with pytest.raises(BucketError, match="never replaced"):
+        bucket.put("a/f", source, sha(b"x"))
+    with pytest.raises(BucketError, match="leaves the bucket"):
+        bucket.put("../outside", source, sha(b"x"))
+
+
+class FakeS3:
+    def __init__(self, versioning: str = "Enabled", lock: dict[str, Any] | None = None) -> None:
+        self.versioning = versioning
+        self.lock = lock
+        self.objects: dict[str, bytes] = {}
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def get_bucket_versioning(self, **kw: Any) -> dict[str, Any]:
+        return {"Status": self.versioning}
+
+    def get_object_lock_configuration(self, **kw: Any) -> dict[str, Any]:
+        if self.lock is None:
+            raise RuntimeError("ObjectLockConfigurationNotFoundError")
+        return {"ObjectLockConfiguration": self.lock}
+
+    def list_objects_v2(self, **kw: Any) -> dict[str, Any]:
+        return {"KeyCount": sum(1 for k in self.objects if k.startswith(kw["Prefix"]))}
+
+    def _store(self, key: str, data: bytes, kw: dict[str, Any]) -> None:
+        if kw.get("IfNoneMatch") == "*" and key in self.objects:
+            error = RuntimeError()
+            error.response = {"Error": {"Code": "PreconditionFailed", "Message": "exists"}}  # type: ignore[attr-defined]
+            raise error
+        self.objects[key] = data
+
+    def put_object(self, **kw: Any) -> None:
+        self.calls.append(("put_object", kw))
+        self._store(kw["Key"], kw["Body"].read(), kw)
+
+    def create_multipart_upload(self, **kw: Any) -> dict[str, str]:
+        self.calls.append(("create_multipart_upload", kw))
+        self.parts: list[bytes] = []
+        return {"UploadId": "u1"}
+
+    def upload_part(self, **kw: Any) -> dict[str, str]:
+        self.parts.append(kw["Body"])
+        return {"ETag": f"e{kw['PartNumber']}"}
+
+    def complete_multipart_upload(self, **kw: Any) -> None:
+        self.calls.append(("complete_multipart_upload", kw))
+        self._store(kw["Key"], b"".join(self.parts), kw)
+
+    def abort_multipart_upload(self, **kw: Any) -> None:
+        self.calls.append(("abort_multipart_upload", kw))
+
+
+LOCK = {
+    "ObjectLockEnabled": "Enabled",
+    "Rule": {"DefaultRetention": {"Mode": "COMPLIANCE", "Days": 3650}},
+}
+
+
+def test_s3_bucket_needs_versioning_and_object_lock() -> None:
+    assert "COMPLIANCE 3650 days" in S3Bucket(FakeS3(lock=LOCK), "b", "models/", True).describe()
+    with pytest.raises(BucketError, match="versioning"):
+        S3Bucket(FakeS3(versioning="Suspended", lock=LOCK), "b", "", True).describe()
+    with pytest.raises(BucketError, match="no object lock"):
+        S3Bucket(FakeS3(), "b", "", True).describe()
+    no_rule = {"ObjectLockEnabled": "Enabled"}
+    with pytest.raises(BucketError, match="default retention"):
+        S3Bucket(FakeS3(lock=no_rule), "b", "", True).describe()
+    assert "not required" in S3Bucket(FakeS3(), "b", "", False).describe()
+
+
+def test_s3_put_is_write_once_with_a_checksum(tmp_path: Path) -> None:
+    client = FakeS3(lock=LOCK)
+    bucket = S3Bucket(client, "b", "models/", True)
+    source = tmp_path / "f"
+    source.write_bytes(b"data")
+    bucket.put("org/m/c/model/f", source, sha(b"data"))
+    _, kw = client.calls[0]
+    assert kw["Key"] == "models/org/m/c/model/f"
+    assert kw["IfNoneMatch"] == "*"
+    assert kw["ChecksumSHA256"]
+    assert bucket.has_any("org/m/c/")
+    with pytest.raises(BucketError, match="never replaced"):
+        bucket.put("org/m/c/model/f", source, sha(b"data"))
+
+
+def test_s3_large_files_go_up_in_parts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bucket_module, "SINGLE_PUT_MAX", 4)
+    monkeypatch.setattr(bucket_module, "PART_SIZE", 3)
+    client = FakeS3(lock=LOCK)
+    source = tmp_path / "f"
+    source.write_bytes(b"abcdefgh")
+    S3Bucket(client, "b", "", True).put("k", source, sha(b"abcdefgh"))
+    assert client.objects["k"] == b"abcdefgh"
+    assert [name for name, _ in client.calls] == [
+        "create_multipart_upload",
+        "complete_multipart_upload",
+    ]
+    assert client.calls[1][1]["IfNoneMatch"] == "*"
+
+
+def test_file_bucket_requires_object_lock_off(tmp_path: Path) -> None:
+    text = (Path(__file__).parents[1] / "lazaret.example.yaml").read_text()
+    text = text.replace("s3://your-bucket/models/", (tmp_path / "trusted").as_uri() + "/")
+    path = tmp_path / "lazaret.yaml"
+    path.write_text(text)
+    with pytest.raises(ConfigError, match="require_object_lock"):
+        load_config(path)
+    path.write_text(text.replace("require_object_lock: true", "require_object_lock: false"))
+    assert load_config(path).storage.trusted_bucket.startswith("file:")
