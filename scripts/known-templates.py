@@ -1,0 +1,120 @@
+"""Build src/lazaret_ml/known_templates.json: hashes of chat templates from well-known
+model families, fetched from their official repositories at a pinned commit.
+
+Only hashes are stored, never template text. Gated repositories need HF_TOKEN in the
+environment; without it they are skipped and listed. Run it on purpose, review the diff,
+and commit the result:
+
+    python scripts/known-templates.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import httpx
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from lazaret_ml.templates import normalize, sha256_text, templates_from_file
+
+OUT = Path(__file__).resolve().parents[1] / "src" / "lazaret_ml" / "known_templates.json"
+HUB = "https://huggingface.co"
+TEMPLATE_FILES = ("chat_template.jinja", "chat_template.json", "tokenizer_config.json")
+
+FAMILIES = {
+    "SmolLM": [
+        "HuggingFaceTB/SmolLM2-135M-Instruct",
+        "HuggingFaceTB/SmolLM2-360M-Instruct",
+        "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+        "HuggingFaceTB/SmolLM3-3B",
+    ],
+    "Qwen": [
+        "Qwen/Qwen2.5-0.5B-Instruct",
+        "Qwen/Qwen2.5-7B-Instruct",
+        "Qwen/Qwen2.5-Coder-7B-Instruct",
+        "Qwen/Qwen3-0.6B",
+        "Qwen/Qwen3-8B",
+    ],
+    "Phi": [
+        "microsoft/Phi-3-mini-4k-instruct",
+        "microsoft/Phi-3.5-mini-instruct",
+        "microsoft/phi-4",
+        "microsoft/Phi-4-mini-instruct",
+    ],
+    "Llama": [
+        "meta-llama/Llama-2-7b-chat-hf",
+        "meta-llama/Meta-Llama-3-8B-Instruct",
+        "meta-llama/Llama-3.1-8B-Instruct",
+        "meta-llama/Llama-3.2-1B-Instruct",
+        "meta-llama/Llama-3.3-70B-Instruct",
+    ],
+    "Mistral": [
+        "mistralai/Mistral-7B-Instruct-v0.3",
+        "mistralai/Mistral-Nemo-Instruct-2407",
+    ],
+    "Gemma": [
+        "google/gemma-2-2b-it",
+        "google/gemma-3-1b-it",
+    ],
+    "DeepSeek": [
+        "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B",
+        "deepseek-ai/DeepSeek-R1-Distill-Llama-8B",
+    ],
+    "OLMo": ["allenai/OLMo-2-1124-7B-Instruct"],
+    "Granite": ["ibm-granite/granite-3.3-2b-instruct"],
+    "Falcon": ["tiiuae/Falcon3-1B-Instruct"],
+}
+
+
+def main() -> int:
+    token = os.environ.get("HF_TOKEN")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    entries: list[dict[str, str]] = []
+    skipped: list[str] = []
+    with httpx.Client(headers=headers, timeout=30, follow_redirects=True) as client:
+        for family, repos in FAMILIES.items():
+            for repo in repos:
+                info = client.get(f"{HUB}/api/models/{repo}")
+                if info.status_code != 200:
+                    skipped.append(f"{repo} (HTTP {info.status_code})")
+                    continue
+                data = info.json()
+                commit = data["sha"]
+                names = {s["rfilename"] for s in data.get("siblings", [])}
+                found = 0
+                for path in TEMPLATE_FILES:
+                    if path not in names:
+                        continue
+                    response = client.get(f"{HUB}/{repo}/resolve/{commit}/{path}")
+                    if response.status_code != 200:
+                        skipped.append(f"{repo}/{path} (HTTP {response.status_code})")
+                        continue
+                    for name, text in templates_from_file(path, response.content).items():
+                        found += 1
+                        entries.append(
+                            {
+                                "family": family,
+                                "repo": repo,
+                                "commit": commit,
+                                "path": path,
+                                "name": name,
+                                "sha256": sha256_text(text),
+                                "normalized_sha256": sha256_text(normalize(text)),
+                            }
+                        )
+                if not found and not any(s.startswith(repo + "/") for s in skipped):
+                    skipped.append(f"{repo} (no chat template)")
+    entries.sort(key=lambda e: (e["family"], e["repo"], e["path"], e["name"]))
+    OUT.write_text(json.dumps(entries, indent=1) + "\n", encoding="utf-8", newline="\n")
+    print(f"wrote {len(entries)} templates to {OUT.name}")
+    for line in skipped:
+        print(f"skipped {line}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
