@@ -1,4 +1,11 @@
-"""DigitalOcean Spaces as the trusted bucket.
+"""DigitalOcean: Spaces as the trusted bucket, and GPU Droplets for the GPU test.
+
+GPU Droplets (:class:`GpuDroplets`) are created and destroyed with DigitalOcean's Python
+client, pydo (``pip install lazaret-ml[digitalocean]``), using ``DIGITALOCEAN_TOKEN``.
+Spaces is reached with boto3, as DigitalOcean recommends: pydo has no object calls.
+
+Spaces
+------
 
 Spaces speaks the S3 API, with less to enforce write-once (per the Spaces API reference):
 it has versioning, but no object lock, and no ``If-None-Match`` on writes. So with
@@ -22,11 +29,12 @@ import hashlib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from lazaret_ml.gpu.machine import GpuSetupError
 from lazaret_ml.trust import bucket as store
 from lazaret_ml.trust.bucket import BucketError, S3Bucket, bucket_and_prefix, reason
 
 if TYPE_CHECKING:
-    from lazaret_ml.config import Secrets, StorageConfig
+    from lazaret_ml.config import DigitalOceanGpu, Secrets, StorageConfig
 
 # Regions with Spaces Standard Storage.
 REGIONS = frozenset(
@@ -158,3 +166,50 @@ class SpacesBucket(S3Bucket):
                 return None
             raise BucketError(f"cannot check {key}: {reason(exc)}") from None
         return head
+
+
+class GpuDroplets:
+    """GPU Droplets for step 6, tagged ``lazaret``. Only this host holds the token."""
+
+    def __init__(self, config: DigitalOceanGpu, secrets: Secrets, client: Any = None) -> None:  # noqa: ANN401
+        self.config = config
+        self.ssh_user = config.ssh_user
+        if client is None:
+            token = secrets.get("DIGITALOCEAN_TOKEN")
+            if not token:
+                raise GpuSetupError("the GPU test on DigitalOcean needs DIGITALOCEAN_TOKEN")
+            try:
+                from pydo import Client
+            except ImportError:
+                raise GpuSetupError(
+                    "pydo is not installed; install lazaret-ml[digitalocean]"
+                ) from None
+            client = Client(token=token)
+        self.client = client
+
+    def create(self, name: str, user_data: str) -> str:
+        done = self.client.droplets.create(
+            body={
+                "name": name,
+                "region": self.config.region,
+                "size": self.config.size,
+                "image": self.config.image,
+                "user_data": user_data,
+                "tags": ["lazaret"],
+                "monitoring": False,
+                "backups": False,
+            }
+        )
+        return str(done["droplet"]["id"])
+
+    def address(self, machine_id: str) -> str | None:
+        droplet = self.client.droplets.get(droplet_id=int(machine_id))["droplet"]
+        if droplet.get("status") != "active":
+            return None
+        for network in droplet.get("networks", {}).get("v4", []):
+            if network.get("type") == "public":
+                return str(network["ip_address"])
+        return None
+
+    def destroy(self, machine_id: str) -> None:
+        self.client.droplets.destroy(droplet_id=int(machine_id))

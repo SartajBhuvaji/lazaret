@@ -6,6 +6,9 @@ Object stores for the trusted bucket (``storage.provider``):
 - ``digitalocean``: DigitalOcean Spaces (:mod:`lazaret_ml.providers.digitalocean`).
 
 Models can also be promoted to a local folder (``file://``), with no provider.
+
+Machines for the GPU test (``gpu_test.provider``): ``digitalocean`` (GPU Droplets),
+``lambda`` (:mod:`lazaret_ml.providers.lambdalabs`) and ``aws`` (EC2).
 """
 
 from __future__ import annotations
@@ -13,7 +16,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
-    from lazaret_ml.config import Secrets, StorageConfig
+    from lazaret_ml.config import GpuTestConfig, Secrets, StorageConfig
+    from lazaret_ml.gpu.machine import Machines
     from lazaret_ml.trust.bucket import Bucket
 
 StoreProvider = Literal["aws", "digitalocean"]
@@ -40,3 +44,20 @@ def read_client(provider: StoreProvider, region: str | None, secrets: Secrets) -
     from lazaret_ml.providers import aws
 
     return aws.client(region, secrets)
+
+
+def gpu_machines(config: GpuTestConfig, secrets: Secrets) -> Machines:
+    """The provider's machines for the GPU test. Raises GpuSetupError on setup problems."""
+    if config.provider == "digitalocean":
+        from lazaret_ml.providers.digitalocean import GpuDroplets
+
+        return GpuDroplets(config.digitalocean, secrets)
+    if config.provider == "lambda":
+        from lazaret_ml.providers.lambdalabs import LambdaInstances
+
+        return LambdaInstances(config.lambda_cloud, secrets)
+    if config.provider == "aws":
+        from lazaret_ml.providers.aws import Ec2Gpu
+
+        return Ec2Gpu(config.aws)
+    raise ValueError(f"no machines for gpu_test.provider {config.provider}")

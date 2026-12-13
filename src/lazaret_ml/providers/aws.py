@@ -1,4 +1,7 @@
-"""Amazon S3 as the trusted bucket.
+"""AWS: S3 as the trusted bucket, and EC2 GPU instances for the GPU test.
+
+S3
+--
 
 S3 enforces write-once itself: versioning, object lock with a default retention rule,
 ``If-None-Match: *`` on every write, and a bucket policy that refuses other writes (see
@@ -14,10 +17,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from lazaret_ml.gpu.machine import GpuSetupError
 from lazaret_ml.trust.bucket import BucketError, S3Bucket, bucket_and_prefix, reason
 
 if TYPE_CHECKING:
-    from lazaret_ml.config import Secrets, StorageConfig
+    from lazaret_ml.config import AwsGpu, Secrets, StorageConfig
+
+# The Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04), latest, per region.
+DLAMI_PARAMETER = (
+    "/aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-ubuntu-22.04/latest/ami-id"
+)
 
 
 def _keys(secrets: Secrets) -> dict[str, str]:
@@ -65,3 +74,78 @@ def object_store(storage: StorageConfig, secrets: Secrets) -> S3Bucket:
     except Exception as exc:
         raise BucketError(f"cannot get credentials for the bucket: {reason(exc)}") from None
     return S3Bucket(s3, bucket, prefix, storage.require_object_lock)
+
+
+class Ec2Gpu:
+    """EC2 GPU instances for step 6.
+
+    Credentials are this machine's AWS credentials (a profile, ``AWS_PROFILE``, or the
+    environment), never the trusted bucket's keys from ``.env``. The instance gets no
+    IAM role, terminates itself when it shuts down, and its disk goes with it.
+    """
+
+    def __init__(self, config: AwsGpu, ec2: Any = None, ssm: Any = None) -> None:  # noqa: ANN401
+        self.config = config
+        self.ssh_user = config.ssh_user
+        if ec2 is None or ssm is None:
+            try:
+                session = _boto3().Session(region_name=config.region)
+                ec2 = ec2 or session.client("ec2")
+                ssm = ssm or session.client("ssm")
+            except BucketError as exc:
+                raise GpuSetupError(str(exc)) from None
+        self.ec2 = ec2
+        self.ssm = ssm
+
+    def create(self, name: str, user_data: str) -> str:
+        ami = self.config.ami or self.ssm.get_parameter(Name=DLAMI_PARAMETER)["Parameter"]["Value"]
+        image = self.ec2.describe_images(ImageIds=[ami])["Images"][0]
+        interface: dict[str, Any] = {
+            "DeviceIndex": 0,
+            "AssociatePublicIpAddress": True,
+            "Groups": [self.config.security_group_id],
+            "DeleteOnTermination": True,
+        }
+        if self.config.subnet_id:
+            interface["SubnetId"] = self.config.subnet_id
+        done = self.ec2.run_instances(
+            ImageId=ami,
+            InstanceType=self.config.instance_type,
+            MinCount=1,
+            MaxCount=1,
+            UserData=user_data,
+            InstanceInitiatedShutdownBehavior="terminate",
+            MetadataOptions={"HttpTokens": "required", "HttpEndpoint": "enabled"},
+            NetworkInterfaces=[interface],
+            BlockDeviceMappings=[
+                {
+                    "DeviceName": image["RootDeviceName"],
+                    "Ebs": {
+                        "VolumeSize": self.config.disk_gb,
+                        "VolumeType": "gp3",
+                        "DeleteOnTermination": True,
+                    },
+                }
+            ],
+            TagSpecifications=[
+                {
+                    "ResourceType": "instance",
+                    "Tags": [
+                        {"Key": "Name", "Value": name},
+                        {"Key": "lazaret", "Value": "gpu-test"},
+                    ],
+                }
+            ],
+        )
+        return str(done["Instances"][0]["InstanceId"])
+
+    def address(self, machine_id: str) -> str | None:
+        found = self.ec2.describe_instances(InstanceIds=[machine_id])
+        instance = found["Reservations"][0]["Instances"][0]
+        if instance.get("State", {}).get("Name") != "running":
+            return None
+        address = instance.get("PublicIpAddress")
+        return str(address) if address else None
+
+    def destroy(self, machine_id: str) -> None:
+        self.ec2.terminate_instances(InstanceIds=[machine_id])
