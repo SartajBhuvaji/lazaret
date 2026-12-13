@@ -6,11 +6,11 @@ from pathlib import Path
 import pytest
 
 from fakes import CONFIG, FakeSandbox
-from lazaret_ml.monitor import Event, MonitorReport
+from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
-from lazaret_ml.sandbox import ProgramOutput
-from lazaret_ml.scan import CHECKS, run_scan
-from lazaret_ml.source import parse_model_ref
+from lazaret_ml.sandbox.docker import ProgramOutput
+from lazaret_ml.sandbox.monitor import Event, MonitorReport
+from lazaret_ml.steps.scan import CHECKS, run_scan
 
 DATA = Path(__file__).parent / "data" / "scanners"
 FILES = {

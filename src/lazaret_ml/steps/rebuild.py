@@ -8,7 +8,7 @@ Every kept weight file is written again by Lazaret, under quarantine ``rebuilt/`
   Where a folder already has safetensors weights, its pickle files are dropped instead:
   the safetensors copy is the one promoted.
 - Safetensors files are written again, sorted and packed.
-- GGUF files are written in canonical form (see :mod:`lazaret_ml.gguf_file`).
+- GGUF files are written in canonical form (see :mod:`lazaret_ml.formats.gguf_file`).
 
 One container rebuilds and hashes the tensors it reads; a second, with quarantine
 read-only, parses the rebuilt files strictly and hashes them again. Checks:
@@ -33,13 +33,13 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from lazaret_ml.download import _Outcome
 from lazaret_ml.runs import Check, RebuiltFile, RunState, Status
-from lazaret_ml.sandbox import Sandbox, SandboxSetupError
-from lazaret_ml.scan import _Activity, prove_sandbox
+from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
+from lazaret_ml.steps.download import _Outcome
+from lazaret_ml.steps.scan import _Activity, prove_sandbox
 
 CHECKS = ("sandbox", "rebuild", "tensors", "canonical", "activity")
-# Kept in step with lazaret_ml.rebuild, which runs in the worker and needs numpy.
+# Kept in step with lazaret_ml.worker.rebuild, which runs in the worker and needs numpy.
 KINDS = ("safetensors", "gguf", "pytorch-pickle")
 REBUILT_DIR = "rebuilt"
 SHOWN = 5

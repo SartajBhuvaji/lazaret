@@ -7,13 +7,13 @@ from typing import Any
 import pytest
 
 from fakes import COMMIT, CONFIG, FakeHub, FakeSandbox, file
-from lazaret_ml import template_check
 from lazaret_ml.config import Config
-from lazaret_ml.hub import HubError, ModelInfo
+from lazaret_ml.hub.client import HubError, ModelInfo
+from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
-from lazaret_ml.source import parse_model_ref
-from lazaret_ml.template_check import CHECKS, run_template
-from lazaret_ml.templates import normalize, sha256_text
+from lazaret_ml.steps import template_check
+from lazaret_ml.steps.template_check import CHECKS, run_template
+from lazaret_ml.worker.templates import normalize, sha256_text
 
 CHATML = (
     "{% for m in messages %}<|im_start|>{{ m['role'] }}\n{{ m['content'] }}<|im_end|>\n"

@@ -9,8 +9,10 @@ import pytest
 
 from fakes import ACCOUNT, COMMIT, CONFIG, INFO, NOW, FakeHub, file, sha256_of
 from lazaret_ml.config import Config, Secrets
-from lazaret_ml.hub import Account, HubError
-from lazaret_ml.resolve import (
+from lazaret_ml.hub.client import Account, HubError
+from lazaret_ml.hub.source import parse_model_ref
+from lazaret_ml.runs import Mode, RunState, Status, new_run
+from lazaret_ml.steps.resolve import (
     MAX_CODE_FILES,
     MAX_CONFIG_BYTES,
     TRAINING_LOG_KIND,
@@ -21,8 +23,6 @@ from lazaret_ml.resolve import (
     run_resolve,
     training_log,
 )
-from lazaret_ml.runs import Mode, RunState, Status, new_run
-from lazaret_ml.source import parse_model_ref
 
 
 def resolve(

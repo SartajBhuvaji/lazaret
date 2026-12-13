@@ -17,11 +17,11 @@ from fakes import (
     selftest_events,
 )
 from lazaret_ml.config import Config, Secrets
-from lazaret_ml.download import files_to_download, run_download
-from lazaret_ml.hub import HubError
-from lazaret_ml.monitor import Event, MonitorReport
+from lazaret_ml.hub.client import HubError
+from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
-from lazaret_ml.source import parse_model_ref
+from lazaret_ml.sandbox.monitor import Event, MonitorReport
+from lazaret_ml.steps.download import files_to_download, run_download
 
 WEIGHTS = b"\x08\x00\x00\x00\x00\x00\x00\x00{}      " * 10
 CONFIG_JSON = b'{"model_type": "llama"}'

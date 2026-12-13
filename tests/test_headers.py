@@ -7,8 +7,8 @@ from typing import Any
 
 import pytest
 
-from lazaret_ml import worker
-from lazaret_ml.headers import MAX_HEADER_BYTES, validate, validate_file
+from lazaret_ml.formats.headers import MAX_HEADER_BYTES, validate, validate_file
+from lazaret_ml.worker import main as worker
 
 
 def tensor(begin: int, end: int, shape: list[int], dtype: str = "F32") -> dict[str, Any]:

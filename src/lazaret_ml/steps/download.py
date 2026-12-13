@@ -27,11 +27,11 @@ from pathlib import Path
 from typing import Any
 
 from lazaret_ml.config import Config, Secrets
-from lazaret_ml.hub import HubClient, HubError, resolve_url
-from lazaret_ml.monitor import MonitorReport, blind_reason, findings, summary
-from lazaret_ml.resolve import TRAINING_LOG_KIND
+from lazaret_ml.hub.client import HubClient, HubError, resolve_url
 from lazaret_ml.runs import Check, PinnedFile, RunState, Status
-from lazaret_ml.sandbox import Sandbox, SandboxSetupError, TaskOutput
+from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError, TaskOutput
+from lazaret_ml.sandbox.monitor import MonitorReport, blind_reason, findings, summary
+from lazaret_ml.steps.resolve import TRAINING_LOG_KIND
 
 FILES_DIR = "files"
 CHECKS = ("sandbox", "download", "hashes", "files", "egress", "activity")

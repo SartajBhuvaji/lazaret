@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import (
     MAC_FILE,
     STEP_IDS,
@@ -16,7 +17,6 @@ from lazaret_ml.runs import (
     Status,
     new_run,
 )
-from lazaret_ml.source import parse_model_ref
 
 REF = parse_model_ref("org/model")
 COMMIT = "0123456789abcdef0123456789abcdef01234567"

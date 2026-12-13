@@ -3,7 +3,7 @@
 For a fine-tune whose model card names one base model, the base's safetensors weights
 are pinned to a commit and downloaded into quarantine ``base/`` by the same sandboxed
 download as step 2. A second container, with quarantine read-only, compares every
-tensor the two share (see :mod:`lazaret_ml.weightdiff`); then ``base/`` is deleted.
+tensor the two share (see :mod:`lazaret_ml.worker.weightdiff`); then ``base/`` is deleted.
 
 Checks:
 
@@ -43,11 +43,11 @@ from pathlib import Path
 from typing import Any
 
 from lazaret_ml.config import Config, Secrets
-from lazaret_ml.download import _Outcome, fetch_files, stopped_reason
-from lazaret_ml.hub import HubClient, HubError
+from lazaret_ml.hub.client import HubClient, HubError
 from lazaret_ml.runs import Check, PinnedFile, RunState, Status
-from lazaret_ml.sandbox import Sandbox, SandboxSetupError
-from lazaret_ml.scan import _Activity, prove_sandbox
+from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
+from lazaret_ml.steps.download import _Outcome, fetch_files, stopped_reason
+from lazaret_ml.steps.scan import _Activity, prove_sandbox
 
 CHECKS = ("base", "download", "diff", "lineage", "changes", "activity")
 BASE_DIR = "base"

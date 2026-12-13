@@ -27,12 +27,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from lazaret_ml.config import Config
-from lazaret_ml.download import _monitor_sees, _Outcome, _selftest_outcome
-from lazaret_ml.monitor import MonitorReport, Programs, blind_reason, findings, summary
-from lazaret_ml.resolve import TRAINING_LOG_KIND
 from lazaret_ml.runs import Check, PinnedFile, RunState, Status
-from lazaret_ml.sandbox import Sandbox, SandboxSetupError
-from lazaret_ml.scanners import SCANNERS, Finding, Scanner, ScanReport
+from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
+from lazaret_ml.sandbox.monitor import MonitorReport, Programs, blind_reason, findings, summary
+from lazaret_ml.steps.download import _monitor_sees, _Outcome, _selftest_outcome
+from lazaret_ml.steps.resolve import TRAINING_LOG_KIND
+from lazaret_ml.steps.scanners import SCANNERS, Finding, Scanner, ScanReport
 
 HEADERS = "headers"
 CHECKS = ("sandbox", HEADERS, *(s.name for s in SCANNERS), "coverage", "activity")

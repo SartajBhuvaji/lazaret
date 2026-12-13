@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from lazaret_ml.sandbox import ProgramOutput
-from lazaret_ml.scanners import GgufRadar, ModelAudit, ModelScan, pinned_versions
+from lazaret_ml.sandbox.docker import ProgramOutput
+from lazaret_ml.steps.scanners import GgufRadar, ModelAudit, ModelScan, pinned_versions
 
 DATA = Path(__file__).parent / "data" / "scanners"
 

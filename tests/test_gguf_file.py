@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from lazaret_ml.gguf_file import (
+from lazaret_ml.formats.gguf_file import (
     ALIGNMENT,
     GGML_TYPES,
     GgufError,

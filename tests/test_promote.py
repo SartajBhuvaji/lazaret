@@ -15,16 +15,8 @@ from cyclonedx.schema import SchemaVersion
 from cyclonedx.validation.json import JsonStrictValidator
 
 from fakes import COMMIT, CONFIG, git_blob
-from lazaret_ml import bucket as bucket_module
-from lazaret_ml.bucket import (
-    WRITE_ONCE_POLICY,
-    BucketError,
-    FileBucket,
-    S3Bucket,
-    write_once_problems,
-)
 from lazaret_ml.config import Config, ConfigError, Secrets, load_config
-from lazaret_ml.promote import CHECKS, MARKER, SigningError, promoted_files, run_promote, sign
+from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import (
     Check,
     Mode,
@@ -34,7 +26,15 @@ from lazaret_ml.runs import (
     Status,
     new_run,
 )
-from lazaret_ml.source import parse_model_ref
+from lazaret_ml.steps.promote import CHECKS, MARKER, SigningError, promoted_files, run_promote, sign
+from lazaret_ml.trust import bucket as bucket_module
+from lazaret_ml.trust.bucket import (
+    WRITE_ONCE_POLICY,
+    BucketError,
+    FileBucket,
+    S3Bucket,
+    write_once_problems,
+)
 
 WEIGHTS = b"rebuilt weights"
 CONFIG_JSON = b'{"model_type": "llama"}'

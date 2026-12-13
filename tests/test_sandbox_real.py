@@ -17,16 +17,16 @@ import pytest
 
 from fakes import CONFIG, FakeHub
 from lazaret_ml.config import SandboxConfig, Secrets
-from lazaret_ml.download import run_download
-from lazaret_ml.hub import HttpHubClient
-from lazaret_ml.monitor import Monitor, blind_reason, findings
-from lazaret_ml.rebuild_step import run_rebuild
-from lazaret_ml.resolve import _pin_files
+from lazaret_ml.hub.client import HttpHubClient
+from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
-from lazaret_ml.sandbox import MONITORED_RUNTIME, DockerSandbox
-from lazaret_ml.scan import run_scan
-from lazaret_ml.source import parse_model_ref
-from lazaret_ml.template_check import run_template
+from lazaret_ml.sandbox.docker import MONITORED_RUNTIME, DockerSandbox
+from lazaret_ml.sandbox.monitor import Monitor, blind_reason, findings
+from lazaret_ml.steps.download import run_download
+from lazaret_ml.steps.rebuild import run_rebuild
+from lazaret_ml.steps.resolve import _pin_files
+from lazaret_ml.steps.scan import run_scan
+from lazaret_ml.steps.template_check import run_template
 from weightfiles import ONE, gguf, glob, q8_block, simple_checkpoint, text, tup
 from weightfiles import torch_zip as checkpoint_zip
 

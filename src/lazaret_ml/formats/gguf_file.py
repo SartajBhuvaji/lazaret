@@ -29,8 +29,16 @@ from typing import BinaryIO
 
 import numpy as np
 
-from lazaret_ml.gguf_meta import ARRAY, MAGIC, MAX_ARRAY, MAX_KV, MAX_STRING, SCALARS, STRING
-from lazaret_ml.tensors import TensorHash, tensor_hash
+from lazaret_ml.formats.gguf_meta import (
+    ARRAY,
+    MAGIC,
+    MAX_ARRAY,
+    MAX_KV,
+    MAX_STRING,
+    SCALARS,
+    STRING,
+)
+from lazaret_ml.formats.tensors import TensorHash, tensor_hash
 
 ALIGNMENT = 32
 ALIGNMENT_KEY = "general.alignment"

@@ -5,7 +5,7 @@ rebuild the name, dtype, shape and hash of every tensor must be the same.
 
 Readers parse strictly and never run anything from the file:
 
-- :func:`read_safetensors` uses the header checks in :mod:`lazaret_ml.headers`.
+- :func:`read_safetensors` uses the header checks in :mod:`lazaret_ml.formats.headers`.
 - :func:`read_torch` reads a PyTorch checkpoint, zip or legacy (from before torch 1.6),
   with an unpickler that only knows the handful of functions PyTorch uses to rebuild
   tensors. Any other global, storage views, bytes after the last storage, or anything
@@ -29,7 +29,7 @@ from typing import Any
 
 import numpy as np
 
-from lazaret_ml import headers
+from lazaret_ml.formats import headers
 
 MAX_DIMS = 32
 MAX_PICKLE_BYTES = 256 * 1024 * 1024

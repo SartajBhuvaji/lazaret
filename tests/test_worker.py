@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from lazaret_ml import worker
+from lazaret_ml.worker import main as worker
 
 CLEAN_ENV = {"PATH": "/usr/bin", "HOME": "/home/worker", "LANG": "C.UTF-8"}
 
