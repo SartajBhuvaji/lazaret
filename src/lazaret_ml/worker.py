@@ -1,0 +1,263 @@
+"""Code that runs inside the sandbox container: ``python -m lazaret_ml.worker JOB``.
+
+The job is a JSON file mounted read-only. The result is one JSON line on stdout.
+
+Tasks:
+
+- ``selftest``: before any untrusted bytes arrive, prove the sandbox is what it should
+  be: running under gVisor, not root, no secrets in the environment, read-only root
+  filesystem, quarantine writable, no direct network, and (with a proxy) only Hugging
+  Face reachable.
+- ``download``: stream each file into ``/quarantine/files`` through the proxy, hashing
+  as it goes. Files are written and hashed, never parsed. The host checks the hashes
+  again itself; these are for the report.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import socket
+import sys
+from collections.abc import Callable, Iterator
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+
+QUARANTINE = Path("/quarantine")
+FILES_DIR = "files"
+CHUNK = 1024 * 1024
+DOWNLOAD_ATTEMPTS = 2
+
+SECRET_NAMES = frozenset(
+    {"HF_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "REVIEW_MODEL_API_KEY"}
+)
+SECRET_HINTS = ("TOKEN", "SECRET", "PASSWORD", "API_KEY", "ACCESS_KEY", "AWS_")
+
+# Addresses that must not be reachable directly: the cloud metadata endpoint and a
+# public address. The download container should have no route anywhere.
+DIRECT_PROBES = (("169.254.169.254", 80), ("1.1.1.1", 443))
+
+
+@dataclass
+class Result:
+    name: str
+    ok: bool
+    detail: str
+
+
+Connector = Callable[[str, int, float], socket.socket]
+
+
+def tcp_connect(host: str, port: int, timeout: float) -> socket.socket:
+    return socket.create_connection((host, port), timeout)
+
+
+def _effective_uid() -> int:
+    geteuid: Callable[[], int] | None = getattr(os, "geteuid", None)
+    return geteuid() if geteuid is not None else -1
+
+
+def selftest(
+    proxy: str | None,
+    quarantine: Path = QUARANTINE,
+    read_only_probe: Path = Path("/etc/lazaret-selftest"),
+    environ: dict[str, str] | None = None,
+    connect: Connector = tcp_connect,
+    kernel: str | None = None,
+    uid: int | None = None,
+) -> list[Result]:
+    environ = dict(os.environ) if environ is None else environ
+    kernel = platform.release() if kernel is None else kernel
+    uid = _effective_uid() if uid is None else uid
+    results = [
+        Result("gvisor", kernel.endswith("gvisor"), f"kernel {kernel}"),
+        Result("not-root", uid != 0, f"uid {uid}"),
+        _no_secrets(environ),
+        _read_only(read_only_probe),
+        _quarantine_writable(quarantine),
+        _no_direct_network(connect),
+    ]
+    if proxy is not None:
+        results.append(_proxy_status(proxy, "example.com", 403, "proxy-refuses-others", connect))
+        results.append(_proxy_status(proxy, "huggingface.co", 200, "proxy-reaches-hub", connect))
+    return results
+
+
+def _no_secrets(environ: dict[str, str]) -> Result:
+    found = sorted(
+        name
+        for name in environ
+        if name in SECRET_NAMES or any(hint in name.upper() for hint in SECRET_HINTS)
+    )
+    if found:
+        return Result("no-secrets", False, f"secret-like variables present: {', '.join(found)}")
+    return Result("no-secrets", True, f"{len(environ)} variables, none secret-like")
+
+
+def _read_only(probe: Path) -> Result:
+    try:
+        probe.write_text("x", encoding="utf-8")
+    except OSError:
+        return Result("read-only-root", True, "cannot write outside quarantine")
+    probe.unlink(missing_ok=True)
+    return Result("read-only-root", False, f"wrote {probe}")
+
+
+def _quarantine_writable(quarantine: Path) -> Result:
+    probe = quarantine / ".selftest"
+    try:
+        probe.write_text("x", encoding="utf-8")
+        probe.unlink()
+    except OSError as exc:
+        return Result("quarantine-writable", False, f"cannot write quarantine: {exc.strerror}")
+    return Result("quarantine-writable", True, str(quarantine))
+
+
+def _no_direct_network(connect: Connector) -> Result:
+    reached = []
+    for host, port in DIRECT_PROBES:
+        try:
+            connect(host, port, 3.0).close()
+        except OSError:
+            continue
+        reached.append(f"{host}:{port}")
+    if reached:
+        return Result("no-direct-network", False, f"reached {', '.join(reached)} directly")
+    return Result("no-direct-network", True, "no direct route out")
+
+
+def _proxy_status(proxy: str, host: str, expected: int, name: str, connect: Connector) -> Result:
+    url = urlparse(proxy)
+    try:
+        sock = connect(url.hostname or "", url.port or 3128, 10.0)
+    except OSError as exc:
+        return Result(name, False, f"cannot reach the proxy: {exc}")
+    try:
+        sock.sendall(f"CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n".encode())
+        reply = sock.recv(256).decode("latin-1")
+    except OSError as exc:
+        return Result(name, False, f"proxy error: {exc}")
+    finally:
+        sock.close()
+    parts = reply.split(" ", 2)
+    status = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+    return Result(name, status == expected, f"CONNECT {host}:443 -> {status}")
+
+
+@dataclass
+class Downloaded:
+    path: str
+    ok: bool
+    bytes: int = 0
+    sha256: str = ""
+    blob_sha1: str = ""
+    error: str = ""
+
+
+def download(
+    files: list[dict[str, Any]],
+    proxy: str | None,
+    quarantine: Path = QUARANTINE,
+    transport: httpx.BaseTransport | None = None,
+) -> list[Downloaded]:
+    base = quarantine / FILES_DIR
+    base.mkdir(parents=True, exist_ok=True)
+    results = []
+    with httpx.Client(
+        proxy=proxy,
+        transport=transport,
+        follow_redirects=True,
+        timeout=httpx.Timeout(60.0, connect=20.0),
+        headers={"User-Agent": "lazaret-ml"},
+    ) as client:
+        for spec in files:
+            results.append(_download_one(client, base, spec))
+    return results
+
+
+def _download_one(client: httpx.Client, base: Path, spec: dict[str, Any]) -> Downloaded:
+    path = str(spec["path"])
+    expected = int(spec["size"])
+    target = base / path
+    if base.resolve() not in target.resolve().parents:
+        return Downloaded(path, False, error="path leaves the quarantine folder")
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    last_error = ""
+    for _ in range(DOWNLOAD_ATTEMPTS):
+        target.unlink(missing_ok=True)
+        try:
+            return _stream(client, str(spec["url"]), target, path, expected)
+        except httpx.TransportError as exc:
+            last_error = f"network error: {type(exc).__name__}"
+        except _TooLarge:
+            target.unlink(missing_ok=True)
+            return Downloaded(path, False, error=f"larger than the pinned size of {expected} bytes")
+        except _HttpStatus as exc:
+            target.unlink(missing_ok=True)
+            return Downloaded(path, False, error=str(exc))
+    target.unlink(missing_ok=True)
+    return Downloaded(path, False, error=last_error)
+
+
+class _TooLarge(Exception):
+    pass
+
+
+class _HttpStatus(Exception):
+    pass
+
+
+def _stream(client: httpx.Client, url: str, target: Path, path: str, expected: int) -> Downloaded:
+    sha256 = hashlib.sha256()
+    blob = hashlib.sha1(f"blob {expected}\0".encode(), usedforsecurity=False)
+    total = 0
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    with client.stream("GET", url) as response:
+        if response.status_code != 200:
+            raise _HttpStatus(f"HTTP {response.status_code}")
+        fd = os.open(target, flags, 0o640)
+        with os.fdopen(fd, "wb") as out:
+            for chunk in _chunks(response):
+                total += len(chunk)
+                if total > expected:
+                    raise _TooLarge
+                sha256.update(chunk)
+                blob.update(chunk)
+                out.write(chunk)
+    return Downloaded(path, True, total, sha256.hexdigest(), blob.hexdigest())
+
+
+def _chunks(response: httpx.Response) -> Iterator[bytes]:
+    yield from response.iter_bytes(CHUNK)
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    job = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
+    task = job["task"]
+    output: dict[str, Any]
+    if task == "selftest":
+        checks = selftest(job.get("proxy"))
+        output = {
+            "task": task,
+            "ok": all(c.ok for c in checks),
+            "checks": [asdict(c) for c in checks],
+        }
+    elif task == "download":
+        files = download(job["files"], job.get("proxy"))
+        output = {"task": task, "ok": all(f.ok for f in files), "files": [asdict(f) for f in files]}
+    else:
+        output = {"task": task, "ok": False, "error": f"unknown task {task!r}"}
+    sys.stdout.write(json.dumps(output) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
