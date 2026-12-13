@@ -25,7 +25,6 @@ import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from importlib.metadata import version as package_version
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -330,12 +329,28 @@ class DockerSandbox:
         return self.image
 
 
+REQUIREMENTS = "worker-requirements.txt"
+SITE_PACKAGES = "/usr/local/lib/python3.12/site-packages"
+
+
 def dockerfile() -> str:
-    httpx_version = package_version("httpx")
+    """The worker image: pinned base, hash-locked packages, no telemetry, no network use.
+
+    Bytecode is compiled at build time and never written at run time, because the
+    root filesystem is read-only and a write outside quarantine is a monitor finding.
+    """
     return f"""FROM {BASE_IMAGE}
-RUN pip install --no-cache-dir --disable-pip-version-check "httpx=={httpx_version}"
-COPY lazaret_ml /usr/local/lib/python3.12/site-packages/lazaret_ml
-RUN python -m compileall -q /usr/local/lib/python3.12/site-packages/lazaret_ml
+ENV PYTHONDONTWRITEBYTECODE=1 \\
+    PROMPTFOO_DISABLE_TELEMETRY=1 \\
+    DO_NOT_TRACK=1 \\
+    HF_HUB_OFFLINE=1 \\
+    PIP_NO_INPUT=1
+COPY lazaret_ml/{REQUIREMENTS} /tmp/{REQUIREMENTS}
+RUN pip install --no-cache-dir --disable-pip-version-check --require-hashes --no-deps \\
+        -r /tmp/{REQUIREMENTS} \\
+    && rm /tmp/{REQUIREMENTS}
+COPY lazaret_ml {SITE_PACKAGES}/lazaret_ml
+RUN python -m compileall -q /usr/local/lib/python3.12
 LABEL org.opencontainers.image.title="lazaret worker" lazaret.version="{__version__}"
 USER {NOBODY}:{NOBODY}
 """

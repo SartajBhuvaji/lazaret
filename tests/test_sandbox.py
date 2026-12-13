@@ -264,7 +264,9 @@ def test_dockerfile_pins_the_base_image() -> None:
     assert text.startswith(f"FROM {BASE_IMAGE}\n")
     assert "@sha256:" in BASE_IMAGE
     assert "USER 65534:65534" in text
-    assert '"httpx==' in text
+    assert "--require-hashes" in text
+    assert "PROMPTFOO_DISABLE_TELEMETRY=1" in text
+    assert "PYTHONDONTWRITEBYTECODE=1" in text
 
 
 def test_build_image_copies_the_package(tmp_path: Path) -> None:
