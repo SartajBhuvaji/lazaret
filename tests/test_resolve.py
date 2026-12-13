@@ -1,5 +1,7 @@
 """Resolve-and-pin checks, against a fake Hub. No network."""
 
+import json
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import timedelta
 
@@ -10,9 +12,11 @@ from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub import Account, HubError
 from lazaret_ml.resolve import (
     MAX_CODE_FILES,
+    MAX_CONFIG_BYTES,
     TRAINING_LOG_KIND,
     alternative_format,
     classify,
+    is_code_config,
     kernel_loading,
     run_resolve,
     training_log,
@@ -577,7 +581,8 @@ def test_plain_code_is_not_flagged_as_kernels() -> None:
 
 def test_unreadable_code_fails_the_check() -> None:
     info = replace(INFO, files=(*INFO.files, file("modeling_custom.py")))
-    status, detail = check(resolve(FakeHub(info=info)), "remote-code")
+    hub = FakeHub(info=info, missing={"modeling_custom.py"})
+    status, detail = check(resolve(hub), "remote-code")
     assert status is Status.FAILED
     assert detail.startswith("cannot read modeling_custom.py to check for kernels")
 
@@ -600,3 +605,136 @@ def test_compiled_kernel_files_still_fail_resolve(path: str) -> None:
     assert status is Status.FAILED
     assert path in detail
     assert run.stopped is not None
+
+
+# -- remote code in config files ------------------------------------------------------------
+
+
+def with_configs(
+    configs: Mapping[str, object], api_config: Mapping[str, object] | None = None
+) -> FakeHub:
+    info = replace(
+        INFO,
+        files=(*INFO.files, *(file(p) for p in configs if p != "config.json")),
+        config=dict(api_config or {"model_type": "llama"}),
+    )
+    return FakeHub(info=info, small={p: json.dumps(v).encode() for p, v in configs.items()})
+
+
+def test_tokenizer_auto_map_the_api_hides_is_found() -> None:
+    # The Hub API shows tokenizer_config without auto_map; the file has it (Qwen-7B-Chat).
+    tokenizer = {"auto_map": {"AutoTokenizer": ["tokenization_x.XTokenizer", None]}}
+    hub = with_configs(
+        {"config.json": {"model_type": "x"}, "tokenizer_config.json": tokenizer},
+        api_config={"model_type": "x", "tokenizer_config": {}},
+    )
+    run = resolve(hub)
+    status, detail = check(run, "remote-code")
+    assert status is Status.WARNING
+    assert detail == "remote code needs human sign-off: auto_map in tokenizer_config.json"
+    assert ("fetch_small", "tokenizer_config.json") in hub.calls
+
+
+@pytest.mark.parametrize(
+    ("path", "data", "expected"),
+    [
+        (
+            "processor_config.json",
+            {"auto_map": {"AutoProcessor": "p.P"}},
+            "auto_map in processor_config.json",
+        ),
+        (
+            "preprocessor_config.json",
+            {"auto_map": {"AutoImageProcessor": "i.I"}},
+            "auto_map in preprocessor_config.json",
+        ),
+        (
+            "config.json",
+            {"custom_pipelines": {"x": {"impl": "p.Pipe"}}},
+            "custom_pipelines in config.json",
+        ),
+        (
+            "modules.json",
+            [{"type": "custom_st.Transformer", "path": ""}],
+            "custom module custom_st.Transformer in modules.json",
+        ),
+    ],
+)
+def test_remote_code_in_config_files_is_a_warning(path: str, data: object, expected: str) -> None:
+    status, detail = check(resolve(with_configs({path: data})), "remote-code")
+    assert status is Status.WARNING
+    assert expected in detail
+
+
+def test_standard_sentence_transformers_modules_pass() -> None:
+    modules = [
+        {"idx": 0, "name": "0", "path": "", "type": "sentence_transformers.models.Transformer"},
+        {
+            "idx": 1,
+            "name": "1",
+            "path": "1_Pooling",
+            "type": "sentence_transformers.models.Pooling",
+        },
+    ]
+    configs = {"modules.json": modules, "1_Pooling/config.json": {"pooling_mode_mean_tokens": True}}
+    assert check(resolve(with_configs(configs)), "remote-code") == (Status.PASSED, "no remote code")
+
+
+def test_code_from_another_repo_fails_and_stops() -> None:
+    # nomic-embed-text-v1.5 points auto_map at nomic-ai/nomic-bert-2048, loaded from main.
+    config = {"auto_map": {"AutoModel": "other/code-repo--modeling_x.XModel"}}
+    run = resolve(with_configs({"config.json": config}))
+    status, detail = check(run, "remote-code")
+    assert status is Status.FAILED
+    assert (
+        "loads code from another repo at an unpinned revision: other/code-repo (from config.json)"
+        in detail
+    )
+    assert run.stopped is not None
+
+
+def test_other_repo_in_the_api_summary_also_fails() -> None:
+    api = {"auto_map": {"AutoModel": "other/code-repo--m.M"}}
+    run = resolve(with_configs({"config.json": {}}, api_config=api))
+    assert check(run, "remote-code")[0] is Status.FAILED
+
+
+def test_kernel_repo_in_a_config_file_is_named() -> None:
+    config = {"kernel_config": {"repo_id": "kernels-community/flash-attn"}}
+    detail = check(resolve(with_configs({"config.json": config})), "remote-code")[1]
+    assert "loads custom kernels: config.json (kernels-community/flash-attn)" in detail
+
+
+def test_any_get_kernel_repo_is_named() -> None:
+    assert "someone/fast-kernels" in kernel_loading('k = get_kernel("someone/fast-kernels")\n')
+
+
+def test_unreadable_or_bad_config_fails() -> None:
+    hub = with_configs({"tokenizer_config.json": {}})
+    hub.missing = {"tokenizer_config.json"}
+    status, detail = check(resolve(hub), "remote-code")
+    assert status is Status.FAILED
+    assert detail.startswith("cannot read tokenizer_config.json to check for remote code")
+    hub = with_configs({"tokenizer_config.json": {}})
+    hub.small["tokenizer_config.json"] = b"{not json"
+    run = resolve(hub)
+    assert check(run, "remote-code") == (Status.FAILED, "tokenizer_config.json is not valid JSON")
+
+
+def test_large_config_fails() -> None:
+    big = replace(file("generation_config.json"), size=MAX_CONFIG_BYTES + 1)
+    info = replace(INFO, files=(*INFO.files, big))
+    status, detail = check(resolve(FakeHub(info=info)), "remote-code")
+    assert (status, detail) == (
+        Status.FAILED,
+        "generation_config.json is too large to check for remote code",
+    )
+
+
+def test_config_files_are_recognised() -> None:
+    assert is_code_config("config.json")
+    assert is_code_config("1_Pooling/config.json")
+    assert is_code_config("generation_config.json")
+    assert is_code_config("modules.json")
+    assert not is_code_config("tokenizer.json")
+    assert not is_code_config("model.safetensors.index.json")

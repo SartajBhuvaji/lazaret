@@ -26,6 +26,8 @@ def git_blob(data: bytes) -> str:
 
 def content(path: str) -> bytes:
     """What the fake Hub serves for a file."""
+    if path.endswith(".json"):
+        return json.dumps({"lazaret_test_file": path}).encode()
     return f"content of {path}".encode()
 
 
@@ -94,6 +96,8 @@ class FakeHub:
     link_error: HubError | None = None
     # Other repos, such as a base model, by repo id.
     others: dict[str, ModelInfo | HubError] = field(default_factory=dict)
+    # Paths fetch_small cannot read. Any other path not in ``small`` serves content(path).
+    missing: set[str] = field(default_factory=set)
 
     def model_info(self, repo_id: str, revision: str) -> ModelInfo:
         self.calls.append(("model_info", repo_id, revision))
@@ -126,9 +130,9 @@ class FakeHub:
 
     def fetch_small(self, repo_id: str, commit: str, path: str, max_bytes: int) -> bytes:
         self.calls.append(("fetch_small", path))
-        if path not in self.small:
+        if path in self.missing:
             raise HubError("not_found", f"{path} not found")
-        return self.small[path]
+        return self.small.get(path, content(path))
 
 
 SELFTEST_OK = {

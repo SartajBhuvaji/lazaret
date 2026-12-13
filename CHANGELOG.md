@@ -5,6 +5,21 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The remote-code check missed `auto_map` in `tokenizer_config.json` and other config
+  files, because the Hub API's summary leaves it out. It now reads every `*config.json` and
+  `modules.json` in the repo and looks for `auto_map`, `custom_pipelines` and custom
+  sentence-transformers modules.
+
+### Changed
+
+- A class reference into another repo (`org/repo--module.Class`, as in
+  `nomic-ai/nomic-embed-text-v1.5`) now fails resolve and stops the run. transformers loads
+  that code from the other repo's default branch, so it is never pinned or scanned.
+- Kernel repos named in any config file, or passed to `get_kernel`, are listed in the
+  warning, not only `kernels-community/...` ones.
+
 ## [0.9.3] - 2026-12-13
 
 ### Added

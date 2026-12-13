@@ -13,7 +13,12 @@ Checks, in order:
   are left out: never promoted, and listed in the run. So are TensorBoard training logs,
   which are also never downloaded. Any other file Lazaret does not recognize fails the
   check.
-- ``remote-code``: ``.py`` files or ``auto_map`` are a warning that needs sign-off. The
+- ``remote-code``: ``.py`` files, or ``auto_map``, ``custom_pipelines`` or a custom
+  sentence-transformers module in any config file (``*config.json``, ``modules.json``,
+  read from the files themselves), are a warning that needs sign-off. A class reference
+  to another repo (``org/repo--module.Class``) fails and stops the run: transformers
+  loads that code from the other repo's default branch, so it is never pinned or
+  scanned. The
   text of each ``.py`` file is fetched (read as text, never run) and searched for code
   that loads custom kernels: Hub kernel repos (``get_kernel``, the ``kernels`` package,
   ``use_kernel_forward_from_hub``), compiled extensions (``torch.utils.cpp_extension``,
@@ -28,6 +33,7 @@ because of setup (Hub unreachable, missing token) is failed, and the run continu
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -309,33 +315,98 @@ KERNEL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("ctypes", re.compile(r"\bctypes\b|\b(?:cdll|CDLL|windll|WinDLL)\b")),
 )
 KERNEL_REPO = re.compile(r"\bkernels-community/[\w.-]+")
+# get_kernel("org/repo") takes any Hub repo, not only kernels-community.
+KERNEL_CALL = re.compile(r"""\bget_kernel\s*\(\s*(?:repo_id\s*=\s*)?["']([\w.-]+/[\w.-]+)["']""")
 MAX_CODE_FILES = 50
 MAX_CODE_BYTES = 2 * 1024 * 1024
+
+# Config files transformers, sentence-transformers and PEFT read class names from. Their
+# real contents are fetched: the Hub API's config summary leaves most keys out (it shows
+# tokenizer_config without auto_map, for one).
+MAX_CONFIG_FILES = 200
+MAX_CONFIG_BYTES = 1024 * 1024
+# "org/repo--module.Class": transformers loads that code from the other repo at its
+# default branch, never at a pinned commit.
+CROSS_REPO = re.compile(r"([\w.-]+/[\w.-]+)--[\w.]+")
+REMOTE_CODE_KEYS = ("auto_map", "custom_pipelines")
 
 
 def kernel_loading(text: str) -> list[str]:
     """What in this Python source loads custom kernels or native code."""
     found = [name for name, pattern in KERNEL_PATTERNS if pattern.search(text)]
-    found += sorted(set(KERNEL_REPO.findall(text)))
+    found += sorted(set(KERNEL_REPO.findall(text)) | set(KERNEL_CALL.findall(text)))
     return found
+
+
+def is_code_config(path: str) -> bool:
+    name = PurePosixPath(path).name.lower()
+    return name.endswith("config.json") or name == "modules.json"
+
+
+@dataclass
+class CodeReferences:
+    """What a config file says about code: remote code, other repos' code, kernel repos."""
+
+    remote: list[str]
+    other_repos: list[str]
+    kernels: list[str]
+
+
+def code_references(path: str, data: object) -> CodeReferences:
+    refs = CodeReferences([], [], [])
+    stack: list[object] = [data]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key in REMOTE_CODE_KEYS and f"{key} in {path}" not in refs.remote:
+                    refs.remote.append(f"{key} in {path}")
+                stack.append(value)
+        elif isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, str):
+            match = CROSS_REPO.fullmatch(node)
+            if match and match.group(1) not in refs.other_repos:
+                refs.other_repos.append(match.group(1))
+            refs.kernels.extend(k for k in KERNEL_REPO.findall(node) if k not in refs.kernels)
+    if PurePosixPath(path).name.lower() == "modules.json" and isinstance(data, list):
+        for module in data:
+            kind = module.get("type") if isinstance(module, dict) else None
+            if isinstance(kind, str) and not kind.startswith("sentence_transformers."):
+                refs.remote.append(f"custom module {kind[:100]} in {path}")
+    refs.other_repos.sort()
+    return refs
 
 
 def _check_remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> _Outcome:
     code = sorted(f.path for f in info.files if f.path.lower().endswith(".py"))
-    found = list(code)
-    if "auto_map" in info.config:
-        found.append("auto_map in config.json")
-    tokenizer_config = info.config.get("tokenizer_config")
-    if isinstance(tokenizer_config, dict) and "auto_map" in tokenizer_config:
-        found.append("auto_map in tokenizer_config.json")
-    kernels = [
-        f"config.json ({repo})" for repo in sorted(set(KERNEL_REPO.findall(str(info.config))))
-    ]
+    configs = sorted((f for f in info.files if is_code_config(f.path)), key=lambda f: f.path)
     if len(code) > MAX_CODE_FILES:
         return _Outcome(
             Status.FAILED,
             f"{len(code)} Python files; more than {MAX_CODE_FILES} cannot be checked for kernels",
         )
+    if len(configs) > MAX_CONFIG_FILES:
+        return _Outcome(
+            Status.FAILED,
+            f"{len(configs)} config files; more than {MAX_CONFIG_FILES} cannot be checked",
+        )
+    found = list(code)
+    kernels: list[str] = []
+    other_repos: dict[str, list[str]] = {}
+
+    def add(refs: CodeReferences, path: str) -> None:
+        found.extend(r for r in refs.remote if r not in found)
+        if refs.kernels:
+            kernels.append(f"{path} ({', '.join(refs.kernels)})")
+        for repo in refs.other_repos:
+            other_repos.setdefault(repo, []).append(path)
+
+    # The API's summary, in case config.json itself is not in the listing.
+    summary = {k: v for k, v in info.config.items() if k != "tokenizer_config"}
+    add(code_references("config.json", summary), "config.json")
+    tokenizer = info.config.get("tokenizer_config")
+    add(code_references("tokenizer_config.json", tokenizer), "tokenizer_config.json")
     for path in code:
         try:
             raw = hub.fetch_small(repo_id, info.commit, path, MAX_CODE_BYTES)
@@ -344,11 +415,37 @@ def _check_remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> _Outcom
         hits = kernel_loading(raw.decode("utf-8", errors="replace"))
         if hits:
             kernels.append(f"{path} ({', '.join(hits)})")
+    for file in configs:
+        if file.size > MAX_CONFIG_BYTES:
+            return _Outcome(Status.FAILED, f"{file.path} is too large to check for remote code")
+        try:
+            raw = hub.fetch_small(repo_id, info.commit, file.path, MAX_CONFIG_BYTES)
+        except HubError as exc:
+            return _Outcome(
+                Status.FAILED, f"cannot read {file.path} to check for remote code: {exc}"
+            )
+        try:
+            data = json.loads(raw)
+        except (ValueError, RecursionError):
+            return _Outcome(Status.FAILED, f"{file.path} is not valid JSON", stop=True)
+        add(code_references(file.path, data), file.path)
+
+    if other_repos:
+        listed = "; ".join(
+            f"{repo} (from {', '.join(dict.fromkeys(paths))})"
+            for repo, paths in sorted(other_repos.items())
+        )
+        return _Outcome(
+            Status.FAILED,
+            f"loads code from another repo at an unpinned revision: {listed}. "
+            "That code is never scanned and can change after sign-off",
+            stop=True,
+        )
     if not found and not kernels:
         return _Outcome(Status.PASSED, "no remote code")
     detail = f"remote code needs human sign-off: {', '.join(found)}" if found else ""
     if kernels:
-        loads = f"loads custom kernels: {'; '.join(kernels)}"
+        loads = f"loads custom kernels: {'; '.join(dict.fromkeys(kernels))}"
         detail = f"{detail}; {loads}" if detail else f"needs human sign-off: {loads}"
     return _Outcome(Status.WARNING, detail)
 
