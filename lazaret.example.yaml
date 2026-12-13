@@ -40,8 +40,10 @@ templates:
   allowlist: null
 
 sandbox:
-  # Built with `lazaret sandbox build`. Leave unset to use the default tag.
-  # image: lazaret-worker:0.4.0
+  # Leave unset to use the image this release published to ghcr.io (pinned by digest;
+  # `lazaret sandbox pull`), or from a source checkout the local build
+  # (`lazaret sandbox build`). Set it to use your own build.
+  # image: lazaret-worker:0.16.0
   memory_gb: 4
   cpus: 2
   timeout_minutes: 120

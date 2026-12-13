@@ -123,7 +123,9 @@ class TemplateConfig(_Strict):
 
 
 class SandboxConfig(_Strict):
-    # Docker image for sandboxed work; build it with `lazaret sandbox build`.
+    # Docker image for sandboxed work. Unset: the image this release published to
+    # ghcr.io, pinned by digest (`lazaret sandbox pull`), or for a source checkout the
+    # local build (`lazaret sandbox build`).
     image: str | None = None
     memory_gb: float = Field(default=4, gt=0)
     cpus: float = Field(default=2, gt=0)

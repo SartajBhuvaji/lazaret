@@ -25,6 +25,7 @@ import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from importlib.resources import files as package_files
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -154,8 +155,31 @@ def host_nameservers(files: Sequence[Path] = RESOLV_FILES) -> list[str]:
     return []
 
 
-def default_image() -> str:
+# Written into the package by the release workflow: the image it published to GitHub's
+# container registry for this version, pinned by digest. Absent in a source checkout.
+PUBLISHED = "worker-image.txt"
+_PINNED = re.compile(r"ghcr\.io/[a-z0-9][a-z0-9-]*/lazaret-worker@sha256:[0-9a-f]{64}")
+
+
+def local_image() -> str:
+    """The tag `lazaret sandbox build` gives the image it builds."""
     return f"{IMAGE_REPO}:{re.sub(r'[^A-Za-z0-9_.-]', '-', __version__)}"
+
+
+def published_image() -> str | None:
+    """This release's image on ghcr.io, pinned by digest, or None for a source checkout."""
+    try:
+        text = (package_files("lazaret_ml") / "data" / PUBLISHED).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    if not _PINNED.fullmatch(text.strip()):
+        raise SandboxSetupError(f"data/{PUBLISHED} does not name a digest-pinned image")
+    return text.strip()
+
+
+def default_image() -> str:
+    """The published image for this release when there is one, else the local build."""
+    return published_image() or local_image()
 
 
 class DockerSandbox:
@@ -188,9 +212,10 @@ class DockerSandbox:
                     "see scripts/setup-wsl-sandbox.sh"
                 )
         self.monitor_socket()
+        fix = "pull" if "@sha256:" in self.image else "build"
         image_id = self._docker_ok(
             ["image", "inspect", "--format", "{{.Id}}", self.image],
-            f"worker image {self.image} not found; run `lazaret sandbox build`",
+            f"worker image {self.image} not found; run `lazaret sandbox {fix}`",
         ).strip()
         return f"docker + gVisor, image {self.image} ({image_id[:19]})"
 
@@ -394,19 +419,34 @@ class DockerSandbox:
     # -- the image -----------------------------------------------------------------
 
     def build_image(self) -> str:
-        """Build the worker image from this installed copy of lazaret-ml."""
+        """Build the worker image from this installed copy of lazaret-ml.
+
+        It is tagged :func:`local_image`; to use it in place of a published image, set
+        ``sandbox.image`` to that tag.
+        """
         package = Path(lazaret_ml.__file__).parent
+        tag = local_image()
         with tempfile.TemporaryDirectory(prefix="lazaret-image-") as context:
             shutil.copytree(
                 package,
                 Path(context) / "lazaret_ml",
-                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                # The published image is built before its digest is known, so it never
+                # holds PUBLISHED; leave it out here too, to build the same image.
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc", PUBLISHED),
             )
             (Path(context) / "Dockerfile").write_text(dockerfile(), encoding="utf-8")
-            done = self._run([self._docker, "build", "--tag", self.image, context], 1800)
+            done = self._run([self._docker, "build", "--tag", tag, context], 1800)
             if done.returncode != 0:
                 tail = "\n".join(done.stderr.strip().splitlines()[-10:])
                 raise SandboxSetupError(f"image build failed:\n{tail}")
+        return tag
+
+    def pull_image(self) -> str:
+        """Pull the configured image. Docker checks the bytes against a pinned digest."""
+        done = self._run([self._docker, "pull", self.image], 1800)
+        if done.returncode != 0:
+            tail = "\n".join(done.stderr.strip().splitlines()[-5:])
+            raise SandboxSetupError(f"pulling {self.image} failed:\n{tail}")
         return self.image
 
 
@@ -432,7 +472,8 @@ RUN pip install --no-cache-dir --disable-pip-version-check --require-hashes --no
     && rm /tmp/{REQUIREMENTS}
 COPY lazaret_ml {SITE_PACKAGES}/lazaret_ml
 RUN python -m compileall -q /usr/local/lib/python3.12
-LABEL org.opencontainers.image.title="lazaret worker" lazaret.version="{__version__}"
+LABEL org.opencontainers.image.title="lazaret worker" lazaret.version="{__version__}" \\
+    org.opencontainers.image.source="https://github.com/SartajBhuvaji/lazaret"
 USER {NOBODY}:{NOBODY}
 """
 
