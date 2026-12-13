@@ -1,0 +1,618 @@
+"""Step 6, the GPU test, with fake machines and hosts. No GPU, SSH or cloud is used."""
+
+import json
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from pydantic import ValidationError
+
+from lazaret_ml.config import GPU_IMAGES, Config, GpuTestConfig, Secrets
+from lazaret_ml.gpu import harness
+from lazaret_ml.gpu.machine import (
+    MARKER,
+    GpuSetupError,
+    Job,
+    Keys,
+    RemoteHost,
+    Session,
+    compare_hashes,
+    docker_run,
+    parse_result,
+    rented,
+    run_session,
+    user_data,
+)
+from lazaret_ml.providers.aws import DLAMI_PARAMETER, Ec2Gpu
+from lazaret_ml.providers.digitalocean import GpuDroplets
+from lazaret_ml.providers.lambdalabs import LambdaInstances
+from lazaret_ml.runs import RunState, Status
+from lazaret_ml.sandbox.docker import Completed
+from lazaret_ml.steps import gpu_test as step_module
+from lazaret_ml.steps.gpu_test import SESSIONS_FILE, run_gpu_test
+from test_promote import config_for, passed_run, sha
+
+GOOD = {
+    "ok": True,
+    "engine": "vllm 0.35.0",
+    "load_seconds": 41.5,
+    "outputs": ["Paris", "def add(a, b):\n    return a + b", "A fox jumps over a dog."],
+    "generate_seconds": 2.0,
+    "programs": ["/usr/bin/python3.12", "/usr/local/cuda/bin/ptxas"],
+    "interfaces": ["lo"],
+}
+JOB = Job(
+    engine="vllm",
+    image=GPU_IMAGES["vllm"],
+    prompts=["a", "b", "c"],
+    max_tokens=16,
+    gpus=1,
+    max_minutes=30,
+)
+
+
+class FakeHost:
+    def __init__(self, result: dict[str, Any] | None = None, pull: int = 0) -> None:
+        self.root = "/r"
+        self.docker = "docker"
+        self.result = GOOD if result is None else result
+        self.pull = pull
+        self.files: dict[str, bytes] = {}
+        self.commands: list[str] = []
+        self.tamper: str | None = None
+
+    def run(self, command: str, timeout: float) -> Completed:
+        self.commands.append(command)
+        if command.startswith("nvidia-smi"):
+            return Completed(0, "NVIDIA H100 80GB HBM3\n", "")
+        if "sha256sum" in command:
+            if self.tamper:
+                self.files[self.tamper] = b"changed"
+            lines = [f"{sha(data)}  ./{name}" for name, data in self.files.items()]
+            return Completed(0, "\n".join(lines) + "\n", "")
+        if " pull " in command:
+            return Completed(self.pull, "", "manifest unknown" if self.pull else "")
+        if " run " in command:
+            return Completed(0, "loading...\n" + MARKER + json.dumps(self.result) + "\n", "")
+        return Completed(0, "", "")
+
+    def upload(self, files: Sequence[tuple[str, Path]], dest: str, timeout: float) -> None:
+        if dest.endswith("/model"):
+            for name, path in files:
+                self.files[name] = path.read_bytes()
+
+
+def gpu_config(tmp_path: Path, provider: str = "local", **extra: Any) -> Config:
+    config = config_for(tmp_path, None)
+    data = config.model_dump(mode="json")
+    data["gpu_test"] = {"provider": provider, **extra}
+    return Config.model_validate(data)
+
+
+def ready_run(tmp_path: Path) -> RunState:
+    run = passed_run(tmp_path)
+    step = run.step("gpu-test")
+    step.status = Status.PENDING
+    step.checks = []
+    return run
+
+
+def checks(run: RunState) -> dict[str, tuple[Status, str]]:
+    return {c.name: (c.status, c.detail) for c in run.step("gpu-test").checks}
+
+
+def gpu(
+    tmp_path: Path, run: RunState, host: FakeHost, provider: str = "local", **extra: Any
+) -> dict[str, tuple[Status, str]]:
+    run_gpu_test(
+        run,
+        gpu_config(tmp_path, provider, **extra),
+        Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "runs",
+        local_host=lambda folder: host,
+    )
+    return checks(run)
+
+
+# -- the step ---------------------------------------------------------------------------
+
+
+def test_a_clean_model_passes_on_this_machine(tmp_path: Path) -> None:
+    run = ready_run(tmp_path)
+    host = FakeHost()
+    found = gpu(tmp_path, run, host)
+    assert run.step("gpu-test").status is Status.PASSED, found
+    assert found["files"] == (
+        Status.PASSED,
+        "3 file(s) on the machine, hashes match the promoted set",
+    )
+    assert sorted(host.files) == ["README.md", "config.json", "model.safetensors"]
+    assert (
+        host.files["model.safetensors"]
+        == (tmp_path / "quarantine/rebuilt/model.safetensors").read_bytes()
+    )
+    assert "vllm 0.35.0 loaded the promoted files in 41.5s" in found["load"][1]
+    assert "'Paris'" in found["prompts"][1]
+    assert found["activity"][0] is Status.PASSED
+    assert found["teardown"] == (Status.PASSED, "nothing to tear down: ran on this machine")
+    assert not (tmp_path / "runs" / SESSIONS_FILE).exists()  # local runs are not logged
+
+
+def test_no_provider_leaves_the_step_waiting(tmp_path: Path) -> None:
+    run = ready_run(tmp_path)
+    gpu(tmp_path, run, FakeHost(), provider="none")
+    assert run.step("gpu-test").status is Status.PENDING
+    assert run.step("gpu-test").checks == []
+
+
+def test_it_waits_for_the_rebuild(tmp_path: Path) -> None:
+    run = ready_run(tmp_path)
+    run.step("rebuild").status = Status.FAILED
+    found = gpu(tmp_path, run, FakeHost())
+    assert run.step("gpu-test").status is Status.FAILED
+    assert found["load"] == (Status.FAILED, "not run: the rebuild did not pass")
+
+
+def test_gguf_is_not_applicable_and_needs_sign_off(tmp_path: Path) -> None:
+    run = ready_run(tmp_path)
+    run.rebuilt[0].path = "model.Q4_K_M.gguf"
+    (tmp_path / "quarantine/rebuilt/model.Q4_K_M.gguf").write_bytes(b"gguf")
+    found = gpu(tmp_path, run, FakeHost())
+    assert run.step("gpu-test").status is Status.WARNING
+    assert found["machine"][1].startswith("not applicable: GGUF weights")
+    assert "needs sign-off" in found["machine"][1]
+
+
+def test_a_file_changed_on_the_machine_fails(tmp_path: Path) -> None:
+    run = ready_run(tmp_path)
+    host = FakeHost()
+    host.tamper = "config.json"
+    found = gpu(tmp_path, run, host)
+    assert found["files"] == (Status.FAILED, "config.json: hash differs on the machine")
+    assert found["load"] == (Status.FAILED, "not run: an earlier check failed")
+    assert not any(" run " in c for c in host.commands)
+
+
+def test_a_model_that_does_not_load_fails(tmp_path: Path) -> None:
+    run = ready_run(tmp_path)
+    broken = {
+        "ok": False,
+        "error": "ValueError: missing tokenizer",
+        "programs": [],
+        "interfaces": ["lo"],
+    }
+    found = gpu(tmp_path, run, FakeHost(result=broken))
+    assert found["load"] == (
+        Status.FAILED,
+        "vllm did not load the model: ValueError: missing tokenizer",
+    )
+    assert found["prompts"][0] is Status.FAILED
+
+
+def test_an_image_that_cannot_be_pulled_is_a_setup_failure(tmp_path: Path) -> None:
+    run = ready_run(tmp_path)
+    found = gpu(tmp_path, run, FakeHost(pull=1))
+    assert found["files"][0] is Status.PASSED
+    assert found["load"][0] is Status.FAILED
+    assert found["load"][1].startswith("setup: cannot pull vllm/vllm-openai")
+
+
+def test_empty_answers_and_odd_programs_are_warnings(tmp_path: Path) -> None:
+    run = ready_run(tmp_path)
+    odd = {**GOOD, "outputs": ["Paris", "", "x"], "programs": ["/usr/bin/python3.12", "/bin/curl"]}
+    found = gpu(tmp_path, run, FakeHost(result=odd))
+    assert found["prompts"][0] is Status.WARNING
+    assert "empty answer to prompt(s) 2" in found["prompts"][1]
+    assert found["activity"] == (Status.WARNING, "unexpected program(s) ran in the container: curl")
+    assert run.step("gpu-test").status is Status.WARNING
+
+
+def test_a_network_interface_fails(tmp_path: Path) -> None:
+    run = ready_run(tmp_path)
+    found = gpu(tmp_path, run, FakeHost(result={**GOOD, "interfaces": ["eth0", "lo"]}))
+    assert found["activity"][0] is Status.FAILED
+
+
+def test_a_rented_machine_is_logged_outside_run_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = FakeHost()
+
+    @contextmanager
+    def fake_rented(machines: Any, name: str, minutes: int, session: Session) -> Iterator[FakeHost]:
+        session.teardown = "machine 42"
+        try:
+            yield host
+        finally:
+            session.teardown = "machine 42 destroyed"
+            session.minutes = 12.5
+
+    monkeypatch.setattr(step_module, "rented", fake_rented)
+    run = ready_run(tmp_path)
+    run_gpu_test(
+        run,
+        gpu_config(tmp_path, "digitalocean"),
+        Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "runs",
+        machines=lambda config, secrets: object(),  # type: ignore[arg-type,return-value]
+    )
+    found = checks(run)
+    assert found["machine"] == (Status.PASSED, "a fresh machine for this run, 1 GPU(s)")
+    assert found["teardown"] == (Status.PASSED, "machine 42 destroyed")
+    state = run.model_dump_json()
+    assert "H100" not in state and "digitalocean" not in state
+    entry = json.loads((tmp_path / "runs" / SESSIONS_FILE).read_text(encoding="utf-8"))
+    assert entry["provider"] == "digitalocean"
+    assert entry["gpus"] == ["NVIDIA H100 80GB HBM3"]
+    assert entry["minutes"] == 12.5
+
+
+def test_a_missing_token_is_a_setup_failure(tmp_path: Path) -> None:
+    run = ready_run(tmp_path)
+    run_gpu_test(
+        run,
+        gpu_config(tmp_path, "digitalocean"),
+        Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "runs",
+    )
+    found = checks(run)
+    assert found["machine"] == (
+        Status.FAILED,
+        "setup: the GPU test on DigitalOcean needs DIGITALOCEAN_TOKEN",
+    )
+    assert found["teardown"] == (Status.PASSED, "no machine was created")
+    assert run.step("gpu-test").status is Status.FAILED
+
+
+# -- the machine ------------------------------------------------------------------------
+
+
+def fake_keygen(argv: Sequence[str], timeout: float) -> Completed:
+    if argv[0] == "ssh-keygen":
+        path = Path(argv[argv.index("-f") + 1])
+        path.write_text("PRIVATE " + path.name, encoding="utf-8")
+        path.with_suffix(".pub").write_text(
+            f"ssh-ed25519 {path.name.upper()} lazaret\n", encoding="utf-8"
+        )
+        return Completed(0, "", "")
+    if argv[0] == "ssh":
+        return Completed(0, "0\n", "")  # the machine is ready
+    raise AssertionError(argv)
+
+
+class FakeMachines:
+    ssh_user = "root"
+
+    def __init__(self, destroy_error: bool = False, create_error: bool = False) -> None:
+        self.created: list[tuple[str, str]] = []
+        self.destroyed: list[str] = []
+        self.destroy_error = destroy_error
+        self.create_error = create_error
+
+    def create(self, name: str, user_data: str) -> str:
+        if self.create_error:
+            raise RuntimeError("quota exceeded")
+        self.created.append((name, user_data))
+        return "42"
+
+    def address(self, machine_id: str) -> str | None:
+        return "203.0.113.7"
+
+    def destroy(self, machine_id: str) -> None:
+        if self.destroy_error:
+            raise RuntimeError("API down")
+        self.destroyed.append(machine_id)
+
+
+def test_a_rented_machine_is_destroyed_even_when_the_test_fails() -> None:
+    machines = FakeMachines()
+    session = Session()
+    with (
+        pytest.raises(RuntimeError, match="boom"),
+        rented(machines, "lazaret-x", 30, session, run=fake_keygen, sleep=lambda s: None) as host,
+    ):
+        assert host.address == "203.0.113.7"
+        assert (
+            host.known_hosts.read_text(encoding="utf-8") == "203.0.113.7 ssh-ed25519 HOST lazaret\n"
+        )
+        raise RuntimeError("boom")
+    assert machines.destroyed == ["42"]
+    assert session.teardown == "machine 42 destroyed"
+    config = machines.created[0][1]
+    assert config.startswith("#cloud-config\n")
+    cloud = json.loads(config.split("\n", 1)[1])
+    assert cloud["ssh_keys"]["ed25519_public"] == "ssh-ed25519 HOST lazaret"
+    assert cloud["ssh_authorized_keys"] == ["ssh-ed25519 LOGIN lazaret"]
+    assert cloud["ssh_pwauth"] is False
+    assert "ssh_genkeytypes" not in cloud  # cloud-init rejects an empty list
+    assert "shutdown -h +30" in cloud["write_files"][0]["content"]
+
+
+def test_a_machine_that_cannot_be_destroyed_is_reported() -> None:
+    session = Session()
+    with rented(
+        FakeMachines(destroy_error=True), "x", 30, session, run=fake_keygen, sleep=lambda s: None
+    ):
+        pass
+    assert session.teardown_ok is False
+    assert "machine 42 may still be running" in str(session.teardown)
+
+
+def test_a_machine_that_cannot_be_created_is_a_setup_error() -> None:
+    session = Session()
+    with (
+        pytest.raises(GpuSetupError, match="quota exceeded"),
+        rented(FakeMachines(create_error=True), "x", 30, session, run=fake_keygen),
+    ):
+        pass
+    assert session.teardown == "no machine was created"
+
+
+def keys(tmp_path: Path) -> Keys:
+    return Keys(tmp_path, tmp_path / "login", "ssh-ed25519 L", "PRIVATE", "ssh-ed25519 H")
+
+
+def test_ssh_checks_the_host_key_it_handed_out(tmp_path: Path) -> None:
+    host = RemoteHost("203.0.113.7", "ubuntu", keys(tmp_path), run=fake_keygen)
+    argv = host.ssh_argv()
+    assert "StrictHostKeyChecking=yes" in argv
+    assert f"UserKnownHostsFile={tmp_path / 'known_hosts'}" in argv
+    assert argv[-1] == "ubuntu@203.0.113.7"
+    assert host.docker == "sudo -n docker"
+
+
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        (Completed(0, "100\n", ""), "the boot script failed"),
+        (Completed(255, "", "Host key verification failed."), "host key is not the one"),
+    ],
+)
+def test_wait_ready_fails_closed(tmp_path: Path, answer: Completed, message: str) -> None:
+    host = RemoteHost("203.0.113.7", "root", keys(tmp_path), run=lambda a, t: answer)
+    with pytest.raises(GpuSetupError, match=message):
+        host.wait_ready(60, sleep=lambda s: None)
+
+
+def test_the_container_has_no_network_and_a_read_only_model() -> None:
+    command = docker_run(FakeHost(), JOB)
+    for part in (
+        "--gpus all",
+        "--network none",
+        "--read-only",
+        '"/r/model:/model:ro"',
+        "--cap-drop ALL",
+    ):
+        assert part in command
+    assert command.endswith("/job/harness.py /job/job.json")
+    assert GPU_IMAGES["vllm"] in command
+
+
+def test_compare_hashes_needs_exactly_the_promoted_set() -> None:
+    listing = f"{'a' * 64}  ./x\n{'b' * 64}  ./extra\n"
+    assert compare_hashes({"x": "a" * 64, "y": "c" * 64}, listing) == [
+        "y: missing on the machine",
+        "extra: not in the promoted set",
+    ]
+
+
+def test_parse_result_takes_the_last_marker_line() -> None:
+    assert parse_result("noise\n" + MARKER + '{"ok": true}\n') == {"ok": True}
+    assert parse_result("no marker") is None
+    assert parse_result(MARKER + "not json") is None
+
+
+def test_a_session_runs_the_steps_in_order(tmp_path: Path) -> None:
+    source = tmp_path / "w"
+    source.write_bytes(b"weights")
+    host = FakeHost()
+    session = Session()
+    run_session(host, [("model.safetensors", source, sha(b"weights"))], JOB, session)
+    assert session.result == GOOD
+    order = [c.split()[0] for c in host.commands]
+    assert order[0] == "nvidia-smi"
+    assert next(c for c in host.commands if " pull " in c or " run " in c).startswith("docker pull")
+
+
+# -- the harness ------------------------------------------------------------------------
+
+
+def test_the_harness_reports_outputs_and_what_ran(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(harness, "render", lambda prompts: [f"<user>{p}" for p in prompts])
+    engines = {"vllm": lambda gpus: ("vllm 9", lambda texts, n: [t.upper() for t in texts])}
+    result = harness.run({"engine": "vllm", "prompts": ["hi"], "max_tokens": 4}, engines)
+    assert result["ok"] is True
+    assert result["outputs"] == ["<USER>HI"]
+    assert result["engine"] == "vllm 9"
+    assert isinstance(result["programs"], list)
+
+
+def test_the_harness_reports_a_load_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(gpus: int) -> Any:
+        raise ValueError("no weights")
+
+    result = harness.run({"engine": "vllm", "prompts": ["hi"], "max_tokens": 4}, {"vllm": broken})
+    assert result["ok"] is False
+    assert result["error"] == "ValueError: no weights"
+    assert "load_seconds" not in result
+
+
+def test_the_harness_lists_interfaces(tmp_path: Path) -> None:
+    (tmp_path / "lo").mkdir()
+    assert harness.interfaces(tmp_path) == ["lo"]
+    assert harness.interfaces(tmp_path / "missing") == []
+
+
+# -- config and providers ---------------------------------------------------------------
+
+
+def test_gpu_config_rules() -> None:
+    with pytest.raises(ValidationError, match="pinned by digest"):
+        GpuTestConfig(image="vllm/vllm-openai:latest")
+    with pytest.raises(ValidationError, match="ssh_key_name"):
+        GpuTestConfig(provider="lambda")
+    with pytest.raises(ValidationError, match="security_group_id"):
+        GpuTestConfig(provider="aws")
+    assert GpuTestConfig(engine="sglang").serving_image() == GPU_IMAGES["sglang"]
+    assert all("@sha256:" in image for image in GPU_IMAGES.values())
+
+
+class FakeDroplets:
+    def __init__(self) -> None:
+        self.body: dict[str, Any] = {}
+        self.status = "new"
+        self.destroyed: list[int] = []
+
+    def create(self, body: dict[str, Any]) -> dict[str, Any]:
+        self.body = body
+        return {"droplet": {"id": 7}}
+
+    def get(self, droplet_id: int) -> dict[str, Any]:
+        networks = {
+            "v4": [
+                {"type": "private", "ip_address": "10.0.0.2"},
+                {"type": "public", "ip_address": "203.0.113.9"},
+            ]
+        }
+        return {"droplet": {"status": self.status, "networks": networks}}
+
+    def destroy(self, droplet_id: int) -> None:
+        self.destroyed.append(droplet_id)
+
+
+def test_digitalocean_gpu_droplets() -> None:
+    droplets = FakeDroplets()
+    client = type("Client", (), {"droplets": droplets})()
+    machines = GpuDroplets(GpuTestConfig().digitalocean, Secrets(), client=client)
+    assert machines.create("lazaret-x", "#cloud-config") == "7"
+    assert droplets.body["size"] == "gpu-h100x1-80gb"
+    assert droplets.body["image"] == "gpu-h100x1-base"
+    assert droplets.body["user_data"] == "#cloud-config"
+    assert machines.address("7") is None
+    droplets.status = "active"
+    assert machines.address("7") == "203.0.113.9"
+    machines.destroy("7")
+    assert droplets.destroyed == [7]
+
+
+class FakeEc2:
+    def __init__(self) -> None:
+        self.launch: dict[str, Any] = {}
+        self.terminated: list[str] = []
+
+    def describe_images(self, ImageIds: list[str]) -> dict[str, Any]:
+        return {"Images": [{"RootDeviceName": "/dev/sda1"}]}
+
+    def run_instances(self, **kw: Any) -> dict[str, Any]:
+        self.launch = kw
+        return {"Instances": [{"InstanceId": "i-123"}]}
+
+    def describe_instances(self, InstanceIds: list[str]) -> dict[str, Any]:
+        return {
+            "Reservations": [
+                {"Instances": [{"State": {"Name": "running"}, "PublicIpAddress": "203.0.113.5"}]}
+            ]
+        }
+
+    def terminate_instances(self, InstanceIds: list[str]) -> None:
+        self.terminated += InstanceIds
+
+
+class FakeSsm:
+    def get_parameter(self, Name: str) -> dict[str, Any]:
+        assert Name == DLAMI_PARAMETER
+        return {"Parameter": {"Value": "ami-dl"}}
+
+
+def test_aws_gpu_instances_get_no_role_and_terminate_on_shutdown() -> None:
+    ec2 = FakeEc2()
+    config = GpuTestConfig(provider="aws", aws={"security_group_id": "sg-1"}).aws
+    machines = Ec2Gpu(config, ec2=ec2, ssm=FakeSsm())
+    assert machines.create("lazaret-x", "#cloud-config") == "i-123"
+    assert ec2.launch["ImageId"] == "ami-dl"
+    assert ec2.launch["InstanceInitiatedShutdownBehavior"] == "terminate"
+    assert "IamInstanceProfile" not in ec2.launch
+    assert ec2.launch["NetworkInterfaces"][0]["Groups"] == ["sg-1"]
+    assert ec2.launch["BlockDeviceMappings"][0]["Ebs"]["DeleteOnTermination"] is True
+    assert machines.address("i-123") == "203.0.113.5"
+    machines.destroy("i-123")
+    assert ec2.terminated == ["i-123"]
+
+
+def test_lambda_instances() -> None:
+    calls: list[tuple[str, str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else None
+        calls.append((request.method, request.url.path, body))
+        if request.url.path.endswith("/launch"):
+            return httpx.Response(200, json={"data": {"instance_ids": ["abc"]}})
+        if request.url.path.endswith("/instances/abc"):
+            return httpx.Response(200, json={"data": {"status": "active", "ip": "203.0.113.8"}})
+        return httpx.Response(200, json={"data": {}})
+
+    client = httpx.Client(
+        base_url="https://lambda.test/api/v1", transport=httpx.MockTransport(handler)
+    )
+    config = GpuTestConfig(provider="lambda", lambda_cloud={"ssh_key_name": "mine"}).lambda_cloud
+    machines = LambdaInstances(config, Secrets(), client=client)
+    assert machines.create("lazaret-x", "#cloud-config") == "abc"
+    assert calls[0][2]["ssh_key_names"] == ["mine"]
+    assert calls[0][2]["user_data"] == "#cloud-config"
+    assert machines.address("abc") == "203.0.113.8"
+    machines.destroy("abc")
+    assert calls[-1] == ("POST", "/api/v1/instance-operations/terminate", {"instance_ids": ["abc"]})
+
+
+def test_lambda_errors_are_setup_errors() -> None:
+    client = httpx.Client(
+        base_url="https://lambda.test/api/v1",
+        transport=httpx.MockTransport(
+            lambda r: httpx.Response(
+                400, json={"error": {"code": "insufficient-capacity", "message": "none left"}}
+            )
+        ),
+    )
+    config = GpuTestConfig(provider="lambda", lambda_cloud={"ssh_key_name": "mine"}).lambda_cloud
+    with pytest.raises(GpuSetupError, match="insufficient-capacity: none left"):
+        LambdaInstances(config, Secrets(), client=client).create("x", "")
+
+
+def test_provider_tokens_are_needed() -> None:
+    with pytest.raises(GpuSetupError, match="LAMBDA_API_KEY"):
+        LambdaInstances(GpuTestConfig().lambda_cloud, Secrets())
+    with pytest.raises(GpuSetupError, match="DIGITALOCEAN_TOKEN"):
+        GpuDroplets(GpuTestConfig().digitalocean, Secrets())
+
+
+def test_the_boot_config_never_carries_provider_tokens(tmp_path: Path) -> None:
+    text = user_data(keys(tmp_path), 30)
+    for name in ("DIGITALOCEAN_TOKEN", "LAMBDA_API_KEY", "AWS_", "HF_TOKEN"):
+        assert name not in text
+
+
+def test_the_harness_watches_programs(tmp_path: Path) -> None:
+    import threading
+
+    (tmp_path / "1").mkdir()
+    (tmp_path / "self").mkdir()
+    seen: set[str] = set()
+    problems: list[str] = []
+    stop = threading.Event()
+    stop.set()
+    harness.programs_seen(stop, seen, problems, tmp_path)  # pid 1 has no exe link: skipped
+    assert seen == set() and problems == []
+    harness.programs_seen(stop, seen, problems, tmp_path / "missing")
+    assert problems and problems[0].startswith("cannot list processes")
+
+
+def test_an_unwatched_container_is_a_warning(tmp_path: Path) -> None:
+    run = ready_run(tmp_path)
+    found = gpu(tmp_path, run, FakeHost(result={**GOOD, "watch_error": "cannot list processes"}))
+    assert found["activity"][0] is Status.WARNING
