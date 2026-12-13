@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-13
+
 ### Added
 
 - Step 8, promotion. A run that nothing blocks gets a CycloneDX 1.6 ML-BOM manifest, is
