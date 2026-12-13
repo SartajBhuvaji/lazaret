@@ -5,6 +5,17 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `lazaret verify <location>`: downloads a promoted folder and checks the marker, every
+  object's hash, the signature (key or Sigstore identity) and the signed manifest. Exits 1
+  unless all pass; `--to` keeps the verified copy.
+
+### Fixed
+
+- The signature skipped `.git*` files (model-signing's default), so a promoted
+  `.gitattributes` was covered only by the manifest. Signing now covers every file.
+
 ## [0.11.0] - 2026-12-13
 
 ### Changed

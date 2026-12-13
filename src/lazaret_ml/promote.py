@@ -40,6 +40,7 @@ from lazaret_ml.config import Config, Secrets, SigningConfig, StorageConfig
 from lazaret_ml.download import _Outcome
 from lazaret_ml.rebuild_step import KINDS, REBUILT_DIR
 from lazaret_ml.runs import Check, Promotion, RunState, Status
+from lazaret_ml.verify import signing_hashes
 
 CHECKS = ("gate", "files", "manifest", "signature", "upload")
 MODEL_DIR = "model"
@@ -254,7 +255,7 @@ def sign(model_dir: Path, signature: Path, signing: SigningConfig, secrets: Secr
         raise SigningError(
             "setup: model-signing is not installed; install lazaret-ml[promote]"
         ) from None
-    hashing = model_signing.hashing.Config().use_file_serialization(hashing_algorithm="sha256")
+    hashing = signing_hashes()
     try:
         if signing.method == "key":
             if signing.key_file is None or not signing.key_file.is_file():
@@ -272,6 +273,7 @@ def sign(model_dir: Path, signature: Path, signing: SigningConfig, secrets: Secr
                 )
                 (
                     model_signing.verifying.Config()
+                    .set_hashing_config(signing_hashes())
                     .use_elliptic_key_verifier(public_key=public)
                     .verify(model_dir, signature)
                 )
@@ -289,6 +291,7 @@ def sign(model_dir: Path, signature: Path, signing: SigningConfig, secrets: Secr
         )
         (
             model_signing.verifying.Config()
+            .set_hashing_config(signing_hashes())
             .use_sigstore_verifier(identity=signing.identity, oidc_issuer=signing.oidc_issuer)
             .verify(model_dir, signature)
         )

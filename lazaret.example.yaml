@@ -45,6 +45,7 @@ signing:
   method: key
   key_file: /etc/lazaret/signing.pem
   # Checked before upload. Unset with method key: derived from key_file.
+  # Also what `lazaret verify` checks against.
   # public_key_file: /etc/lazaret/signing.pub.pem
   # Required with sigstore: the expected signer, to check the signature before upload.
   # identity: you@example.com

@@ -8,6 +8,7 @@ Commands that are not built yet exit with code 1.
 from __future__ import annotations
 
 import json
+import shutil
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,7 +20,9 @@ from lazaret_ml import __version__
 from lazaret_ml.config import (
     DEFAULT_CONFIG_PATH,
     DEFAULT_ENV_FILE,
+    Config,
     ConfigError,
+    Secrets,
     Settings,
     load_settings,
 )
@@ -44,6 +47,14 @@ from lazaret_ml.sandbox import DockerSandbox, Sandbox, SandboxSetupError
 from lazaret_ml.scan import run_scan
 from lazaret_ml.source import SourceError, parse_model_ref
 from lazaret_ml.template_check import run_template
+from lazaret_ml.verify import (
+    Reader,
+    Signer,
+    VerifyError,
+    make_reader,
+    parse_location,
+    verify_promoted,
+)
 
 TESTING_WARNING = "Testing, not promotable"
 
@@ -303,11 +314,101 @@ def reject(
 
 @app.command()
 def verify(
-    location: Annotated[str, typer.Argument(help="s3:// path of a promoted model.")],
+    ctx: typer.Context,
+    location: Annotated[
+        str,
+        typer.Argument(help="Promoted folder: s3:// or file:// ending in <org>/<model>/<commit>/."),
+    ],
+    public_key: Annotated[
+        Path | None, typer.Option(help="Public key the signature must verify against.")
+    ] = None,
+    identity: Annotated[str | None, typer.Option(help="Expected Sigstore signer.")] = None,
+    oidc_issuer: Annotated[str | None, typer.Option(help="Expected Sigstore issuer.")] = None,
+    to: Annotated[
+        Path | None,
+        typer.Option(help="Keep the verified copy in this new folder. Default: a temp folder."),
+    ] = None,
     json_out: JsonOption = False,
 ) -> None:
-    """Verify the signature and manifest of a promoted model."""
-    _not_built("verify", json_out)
+    """Download a promoted model and check its marker, hashes, signature and manifest.
+
+    The signer comes from the options, or else from signing.public_key_file or
+    signing.identity and signing.oidc_issuer in the config. Exits 1 unless every check
+    passes; then the copy in --to is the verified model."""
+    paths = cast(_Paths, ctx.obj)
+    config: Config | None = None
+    secrets = Secrets()
+    if paths.config.is_file():
+        settings = _settings(ctx, json_out)
+        config, secrets = settings.config, settings.secrets
+    signer = _signer(public_key, identity, oidc_issuer, config, json_out)
+    try:
+        parse_location(location)
+        reader = _reader(location, config.storage.region if config else None, secrets)
+    except VerifyError as exc:
+        _fail(str(exc), json_out)
+    if to is not None and to.exists() and any(to.iterdir()):
+        _fail(f"{to} is not empty", json_out)
+    with tempfile.TemporaryDirectory(prefix="lazaret-verify-") as scratch:
+        target = to if to is not None else Path(scratch)
+        result = verify_promoted(location, reader, signer, target)
+        if to is not None and not result.verified:
+            shutil.rmtree(to, ignore_errors=True)  # never leave an unverified copy behind
+    if json_out:
+        _print_json(
+            {
+                "location": result.location,
+                "repo_id": result.repo_id,
+                "commit": result.commit,
+                "run_id": result.run_id,
+                "verified": result.verified,
+                "checks": [c.model_dump(mode="json") for c in result.checks],
+            }
+        )
+    else:
+        typer.echo(f"Model    {result.repo_id} @ {result.commit}")
+        typer.echo(f"Run      {result.run_id or 'unknown'}")
+        for check in result.checks:
+            typer.echo(f"  {check.name:<10} ", nl=False)
+            typer.secho(f"{check.status.value:<8}", fg=STATUS_COLORS.get(check.status), nl=False)
+            typer.echo(f" {check.detail}")
+        if result.verified:
+            typer.secho(
+                "Verified" + (f"; the copy is in {to}" if to else ""), fg=typer.colors.GREEN
+            )
+        else:
+            typer.secho("Not verified: do not use this model", fg=typer.colors.RED)
+    if not result.verified:
+        raise typer.Exit(1)
+
+
+def _signer(
+    public_key: Path | None,
+    identity: str | None,
+    oidc_issuer: str | None,
+    config: Config | None,
+    json_out: bool,
+) -> Signer | None:
+    if public_key is not None and (identity or oidc_issuer):
+        _fail("give --public-key, or --identity and --oidc-issuer, not both", json_out)
+    if bool(identity) != bool(oidc_issuer):
+        _fail("--identity and --oidc-issuer go together", json_out)
+    if public_key is not None:
+        return Signer(public_key=public_key)
+    if identity:
+        return Signer(identity=identity, oidc_issuer=oidc_issuer)
+    if config is not None:
+        signing = config.signing
+        if signing.method == "key" and signing.public_key_file is not None:
+            return Signer(public_key=signing.public_key_file)
+        if signing.method == "sigstore" and signing.identity and signing.oidc_issuer:
+            return Signer(identity=signing.identity, oidc_issuer=signing.oidc_issuer)
+    return None  # the signature check fails as a setup problem
+
+
+def _reader(location: str, region: str | None, secrets: Secrets) -> Reader:
+    """The bucket reader for `verify`. Tests replace this."""
+    return make_reader(location, region, secrets)
 
 
 def _settings(ctx: typer.Context, json_out: bool) -> Settings:
