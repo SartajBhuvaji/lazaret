@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-13
+
 ### Fixed
 
 - The rebuild copied safetensors `__metadata__` and GGUF metadata through unchanged, so
