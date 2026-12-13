@@ -18,7 +18,7 @@ from lazaret_ml.gguf_file import (
 )
 from weightfiles import NEG_ZERO, ONE, f32, gguf, q8_block
 
-F32, Q8_0, Q4_0, Q2_K, IQ2_XXS = 0, 8, 2, 10, 16
+F32, Q8_0, Q4_0, Q2_K, IQ2_XXS, IQ1_M, MXFP4 = 0, 8, 2, 10, 16, 29, 39
 
 
 def test_clean_file_rewrites_to_the_same_tensors(tmp_path: Path) -> None:
@@ -92,9 +92,75 @@ def test_q2_k_clears_only_the_nibbles_a_zero_scale_governs() -> None:
 
 
 def test_unsupported_tensor_type_fails(tmp_path: Path) -> None:
-    source = gguf(tmp_path / "m.gguf", [("q", (256,), IQ2_XXS, b"\0" * 66)])
+    source = gguf(tmp_path / "m.gguf", [("q", (32,), MXFP4, b"\0" * 17)])
     with pytest.raises(GgufError, match="not supported for rebuild yet"):
         parse(source)
+
+
+# Block sizes from llama.cpp's gguf-py GGML_QUANT_SIZES.
+IQ_SIZES = {
+    16: (256, 66),
+    17: (256, 74),
+    18: (256, 98),
+    19: (256, 50),
+    20: (32, 18),
+    21: (256, 110),
+    22: (256, 82),
+    23: (256, 136),
+    29: (256, 56),
+    34: (256, 54),
+    35: (256, 66),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(IQ_SIZES))
+def test_iq_and_tq_block_sizes(kind: int) -> None:
+    assert (GGML_TYPES[kind].block, GGML_TYPES[kind].size) == IQ_SIZES[kind]
+
+
+@pytest.mark.parametrize("kind", [16, 17, 18, 19, 20, 21, 22, 23, 34, 35])
+def test_iq_zero_scale_blocks_are_cleared(kind: int) -> None:
+    ggml = GGML_TYPES[kind]
+    (at, ((begin, end),)) = ggml.layout.scales[0]  # type: ignore[union-attr]
+    kept = bytearray(b"\x37" * ggml.size)
+    kept[at : at + 2] = struct.pack("<H", ONE)
+    zero = bytearray(b"\x37" * ggml.size)
+    zero[at : at + 2] = struct.pack("<H", NEG_ZERO)
+    data, cleanup = canonical_data(bytes(kept + zero), ggml)
+    assert data[: ggml.size] == kept
+    assert data[ggml.size :] == bytes(ggml.size)
+    assert (cleanup.negative_zero, cleanup.hidden_blocks) == (1, 1)
+    assert end - begin == ggml.size - 2
+
+
+def iq1_m_block(scale: int, quants: bytes, sub: int) -> bytes:
+    """56 bytes: 48 of quants, then four uint16 with a 12-bit sub-scale and one nibble of
+    the fp16 scale each (lowest nibble first)."""
+    words = [(sub & 0x0FFF) | (((scale >> (4 * k)) & 0xF) << 12) for k in range(4)]
+    return quants + struct.pack("<4H", *words)
+
+
+def test_iq1_m_scale_is_read_from_its_nibbles() -> None:
+    ggml = GGML_TYPES[IQ1_M]
+    kept = iq1_m_block(ONE, b"\x21" * 48, 0x0ABC)
+    data, cleanup = canonical_data(kept, ggml)
+    assert data == kept
+    assert cleanup.hidden_blocks == 0
+    for scale in (0, NEG_ZERO):
+        data, cleanup = canonical_data(iq1_m_block(scale, b"hidden!!" * 6, 0x0ABC), ggml)
+        assert data == bytes(56)
+        assert cleanup.hidden_blocks == 1
+        assert cleanup.negative_zero == (scale == NEG_ZERO)
+
+
+def test_iq_tensor_rewrites_and_verifies(tmp_path: Path) -> None:
+    blocks = struct.pack("<H", ONE) + bytes(range(64)) + struct.pack("<H", 0) + b"x" * 64
+    source = gguf(tmp_path / "m.gguf", [("q", (512,), IQ2_XXS, blocks)])
+    hashes, cleanup = write_canonical(parse(source), source, tmp_path / "out.gguf")
+    assert cleanup.hidden_blocks == 1
+    again, problems = verify_canonical(tmp_path / "out.gguf")
+    assert problems == []
+    assert again == hashes
 
 
 def test_rows_must_fill_whole_blocks(tmp_path: Path) -> None:
