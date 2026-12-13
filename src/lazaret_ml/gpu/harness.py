@@ -12,6 +12,7 @@ container, and at the end it lists the network interfaces it can see.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -100,7 +101,28 @@ ENGINES: dict[str, Callable[[int], tuple[str, Generate]]] = {
 }
 
 
+CACHE_VARIABLES = (
+    "HOME",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "TRITON_CACHE_DIR",
+    "TORCHINDUCTOR_CACHE_DIR",
+    "VLLM_CACHE_ROOT",
+)
+
+
+def make_cache_dirs() -> None:
+    """Create the cache folders the container points into its scratch space."""
+    for name in CACHE_VARIABLES:
+        folder = os.environ.get(name)
+        if folder:
+            # A read-only place stays as it is: the engine's own error will say so.
+            with contextlib.suppress(OSError):
+                Path(folder).mkdir(parents=True, exist_ok=True)
+
+
 def run(job: dict[str, Any], engines: dict[str, Any] = ENGINES) -> dict[str, Any]:
+    make_cache_dirs()
     result: dict[str, Any] = {"ok": False}
     seen: set[str] = set()
     problems: list[str] = []
