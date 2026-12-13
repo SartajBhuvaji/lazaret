@@ -5,6 +5,13 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- fickling 0.1.13 as a third pickle scanner, pinned by hash in the worker image. Pickle
+  weights now need ModelScan, ModelAudit and fickling for coverage. An unsafe import from
+  a known ML library and a malformed pickle are warnings; overtly malicious code and other
+  unsafe imports fail.
+
 ## [0.21.0] - 2026-12-13
 
 ### Added
