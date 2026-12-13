@@ -1,0 +1,1035 @@
+{
+  "bytes_scanned": 724,
+  "issues": [
+    {
+      "message": "Tensor w offsets out of bounds",
+      "severity": "critical",
+      "location": "/quarantine/files/bad_offsets.safetensors",
+      "details": {
+        "tensor": "w",
+        "begin": 0,
+        "end": 4096,
+        "data_size": 16,
+        "max_platform_offset": 18446744073709551615
+      },
+      "timestamp": 1797143703.0484848,
+      "type": "safetensors_check"
+    },
+    {
+      "message": "Tensor data does not cover entire file",
+      "severity": "info",
+      "location": "/quarantine/files/bad_offsets.safetensors",
+      "details": {
+        "last_offset": 0,
+        "data_size": 16
+      },
+      "timestamp": 1797143703.0493076,
+      "type": "safetensors_check"
+    },
+    {
+      "message": "Found REDUCE opcode invoking dangerous global: posix.system",
+      "severity": "critical",
+      "location": "/quarantine/files/evil.pkl (pos 45)",
+      "details": {
+        "pickle_source": "/quarantine/files/evil.pkl",
+        "opcode": "REDUCE",
+        "module": "posix",
+        "name": "system",
+        "import_reference": "posix.system",
+        "global_position": 28,
+        "opcode_position": 45,
+        "function": "system",
+        "associated_global": "posix.system",
+        "pickle_rule_code": "DANGEROUS_CALL"
+      },
+      "why": "The 'posix' module provides direct access to POSIX system calls on Unix-like systems. Like the 'os' module, it can execute arbitrary system commands and manipulate the file system. The 'posix.system' function is equivalent to 'os.system' and poses the same security risks.",
+      "timestamp": 1797143703.1778507,
+      "type": "pickle_check",
+      "rule_code": "S201"
+    },
+    {
+      "message": "GGUF file contains 81 unexplained bytes after its declared content",
+      "severity": "warning",
+      "location": "/quarantine/files/trailing.gguf",
+      "details": {
+        "logical_end": 69,
+        "trailing_bytes": 81,
+        "alignment_tolerance": 32,
+        "declared_alignment": 32
+      },
+      "timestamp": 1797143703.1927772,
+      "type": "gguf_check",
+      "rule_code": "S902"
+    },
+    {
+      "message": "Error parsing ONNX model: Error parsing message with type 'onnx.ModelProto': Wire format was corrupt",
+      "severity": "critical",
+      "location": "/quarantine/files/onnx/model.onnx",
+      "details": {
+        "exception": "Error parsing message with type 'onnx.ModelProto': Wire format was corrupt",
+        "exception_type": "DecodeError"
+      },
+      "timestamp": 1797143703.2054386,
+      "type": "onnx_check",
+      "rule_code": "S902"
+    }
+  ],
+  "checks": [
+    {
+      "name": "Path Exists",
+      "status": "passed",
+      "message": "Path exists",
+      "location": "/quarantine/files/bad_offsets.safetensors",
+      "details": {
+        "path": "/quarantine/files/bad_offsets.safetensors"
+      },
+      "timestamp": 1797143703.0473108
+    },
+    {
+      "name": "Path Readable",
+      "status": "passed",
+      "message": "Path is readable",
+      "location": "/quarantine/files/bad_offsets.safetensors",
+      "details": {
+        "path": "/quarantine/files/bad_offsets.safetensors"
+      },
+      "timestamp": 1797143703.0473764
+    },
+    {
+      "name": "File Type Validation",
+      "status": "passed",
+      "message": "File type validation passed",
+      "location": "/quarantine/files/bad_offsets.safetensors",
+      "details": {},
+      "timestamp": 1797143703.04743
+    },
+    {
+      "name": "Header Length Validation",
+      "status": "passed",
+      "message": "SafeTensors header length is valid",
+      "location": "/quarantine/files/bad_offsets.safetensors",
+      "details": {
+        "header_len": 67
+      },
+      "timestamp": 1797143703.0475848
+    },
+    {
+      "name": "Header Size Limit",
+      "status": "passed",
+      "message": "SafeTensors header is within configured size limit",
+      "location": "/quarantine/files/bad_offsets.safetensors",
+      "details": {
+        "header_len": 67,
+        "max_allowed": 16777216
+      },
+      "timestamp": 1797143703.0476162
+    },
+    {
+      "name": "File Integrity Hash",
+      "status": "passed",
+      "message": "File integrity hashes calculated",
+      "location": "/quarantine/files/bad_offsets.safetensors",
+      "details": {
+        "md5": "20459b0b921eb1611205cb0d956f5f30",
+        "sha256": "edd75a32789e981a69b4a5ce8444d863606e8f85f93a1c0fb29e85ef6b498ba8",
+        "sha512": "7cab2c4befa241081c558b8bab534590c34ca2dea145e1e20c78ada9669e7af4d262b3b0ac36b91777245cf98ac2a8311b621f43e42e1b3725469f6d581ca0b9",
+        "file_size": 91
+      },
+      "timestamp": 1797143703.0477982
+    },
+    {
+      "name": "Header Format Validation",
+      "status": "passed",
+      "message": "First non-whitespace SafeTensors header byte is '{'",
+      "location": "/quarantine/files/bad_offsets.safetensors",
+      "details": {},
+      "timestamp": 1797143703.0478237
+    },
+    {
+      "name": "Tensor Offset Validation",
+      "status": "failed",
+      "message": "Tensor w offsets out of bounds",
+      "severity": "critical",
+      "location": "/quarantine/files/bad_offsets.safetensors",
+      "details": {
+        "tensor": "w",
+        "begin": 0,
+        "end": 4096,
+        "data_size": 16,
+        "max_platform_offset": 18446744073709551615
+      },
+      "timestamp": 1797143703.0484571
+    },
+    {
+      "name": "Tensor Data Coverage Check",
+      "status": "failed",
+      "message": "Tensor data does not cover entire file",
+      "severity": "info",
+      "location": "/quarantine/files/bad_offsets.safetensors",
+      "details": {
+        "last_offset": 0,
+        "data_size": 16
+      },
+      "timestamp": 1797143703.0492837
+    },
+    {
+      "name": "Path Exists",
+      "status": "passed",
+      "message": "Path exists",
+      "location": "/quarantine/files/clean.gguf",
+      "details": {
+        "path": "/quarantine/files/clean.gguf"
+      },
+      "timestamp": 1797143703.081138
+    },
+    {
+      "name": "Path Readable",
+      "status": "passed",
+      "message": "Path is readable",
+      "location": "/quarantine/files/clean.gguf",
+      "details": {
+        "path": "/quarantine/files/clean.gguf"
+      },
+      "timestamp": 1797143703.0812116
+    },
+    {
+      "name": "File Type Validation",
+      "status": "passed",
+      "message": "File type validation passed",
+      "location": "/quarantine/files/clean.gguf",
+      "details": {},
+      "timestamp": 1797143703.0813015
+    },
+    {
+      "name": "File Integrity Hash",
+      "status": "passed",
+      "message": "File integrity hashes calculated",
+      "location": "/quarantine/files/clean.gguf",
+      "details": {
+        "md5": "5b42dff9e2517c949e7125ee3bb188a5",
+        "sha256": "cf76e0dbe671a1e63b53fdb51dd86a92600a0dd794aa05fbc2905cedaf3f41a1",
+        "sha512": "df66c656e0214653608af02d44a01099c0b7702b0e6183a53996bac9664a17b57dd0df2d0902008fcf2aa7b43c063baa45a8512428bc865506d43ee164b8850a",
+        "file_size": 69
+      },
+      "timestamp": 1797143703.0815766
+    },
+    {
+      "name": "Path Exists",
+      "status": "passed",
+      "message": "Path exists",
+      "location": "/quarantine/files/clean.pkl",
+      "details": {
+        "path": "/quarantine/files/clean.pkl"
+      },
+      "timestamp": 1797143703.1215127
+    },
+    {
+      "name": "Path Readable",
+      "status": "passed",
+      "message": "Path is readable",
+      "location": "/quarantine/files/clean.pkl",
+      "details": {
+        "path": "/quarantine/files/clean.pkl"
+      },
+      "timestamp": 1797143703.1215723
+    },
+    {
+      "name": "File Type Validation",
+      "status": "passed",
+      "message": "File type validation passed",
+      "location": "/quarantine/files/clean.pkl",
+      "details": {},
+      "timestamp": 1797143703.1216586
+    },
+    {
+      "name": "File Size Limit",
+      "status": "passed",
+      "message": "File size within limit",
+      "location": "/quarantine/files/clean.pkl",
+      "details": {
+        "file_size": 29,
+        "max_file_read_size": 536870912
+      },
+      "timestamp": 1797143703.1217804
+    },
+    {
+      "name": "File Integrity Hash",
+      "status": "passed",
+      "message": "File integrity hashes calculated",
+      "location": "/quarantine/files/clean.pkl",
+      "details": {
+        "md5": "9dd5df751915eb1b3d33cd535f34cbc5",
+        "sha256": "7a25f5f28c7b22e53179f18094051b58fa8db5189c90c5aff8ccedee55382ab3",
+        "sha512": "13802c7122735b33b0374e65897f41c7b75dd903942d132ca0ad3ba2984de0f169e48ba2ea1a69ea1a74239577cacd0f6a842a3fa4a90a9e1dfed2b712160971",
+        "file_size": 29
+      },
+      "timestamp": 1797143703.1228697
+    },
+    {
+      "name": "Standalone Pickle Scan",
+      "status": "passed",
+      "message": "No suspicious pickle content detected",
+      "location": "/quarantine/files/clean.pkl",
+      "details": {
+        "pickle_source": "/quarantine/files/clean.pkl"
+      },
+      "timestamp": 1797143703.133499
+    },
+    {
+      "name": "Network Communication Detection",
+      "status": "passed",
+      "message": "No network communication patterns detected",
+      "location": "/quarantine/files/clean.pkl",
+      "details": {},
+      "timestamp": 1797143703.1341047
+    },
+    {
+      "name": "Path Exists",
+      "status": "passed",
+      "message": "Path exists",
+      "location": "/quarantine/files/clean.safetensors",
+      "details": {
+        "path": "/quarantine/files/clean.safetensors"
+      },
+      "timestamp": 1797143703.1384113
+    },
+    {
+      "name": "Path Readable",
+      "status": "passed",
+      "message": "Path is readable",
+      "location": "/quarantine/files/clean.safetensors",
+      "details": {
+        "path": "/quarantine/files/clean.safetensors"
+      },
+      "timestamp": 1797143703.1384432
+    },
+    {
+      "name": "File Type Validation",
+      "status": "passed",
+      "message": "File type validation passed",
+      "location": "/quarantine/files/clean.safetensors",
+      "details": {},
+      "timestamp": 1797143703.1384876
+    },
+    {
+      "name": "Header Length Validation",
+      "status": "passed",
+      "message": "SafeTensors header length is valid",
+      "location": "/quarantine/files/clean.safetensors",
+      "details": {
+        "header_len": 65
+      },
+      "timestamp": 1797143703.1386075
+    },
+    {
+      "name": "Header Size Limit",
+      "status": "passed",
+      "message": "SafeTensors header is within configured size limit",
+      "location": "/quarantine/files/clean.safetensors",
+      "details": {
+        "header_len": 65,
+        "max_allowed": 16777216
+      },
+      "timestamp": 1797143703.1386254
+    },
+    {
+      "name": "File Integrity Hash",
+      "status": "passed",
+      "message": "File integrity hashes calculated",
+      "location": "/quarantine/files/clean.safetensors",
+      "details": {
+        "md5": "7a227cfca7f7895b62058a661aafb3d3",
+        "sha256": "4b8f8a012e7774ac0fae6151bcbf1f19fee7a41bd812cfb49666ec87b9d56651",
+        "sha512": "a99c143d270749046b9881a89b1585a2d3bb02d35db4b4163d2f0a894a18bea1c623d35edda6a3f17740be380d409cce0cb960a619a7b891277ca28bc2689711",
+        "file_size": 89
+      },
+      "timestamp": 1797143703.1387866
+    },
+    {
+      "name": "Header Format Validation",
+      "status": "passed",
+      "message": "First non-whitespace SafeTensors header byte is '{'",
+      "location": "/quarantine/files/clean.safetensors",
+      "details": {},
+      "timestamp": 1797143703.1388175
+    },
+    {
+      "name": "Tensor Offset Validation",
+      "status": "passed",
+      "message": "Tensor w offsets are valid",
+      "location": "/quarantine/files/clean.safetensors",
+      "details": {
+        "tensor": "w",
+        "begin": 0,
+        "end": 16
+      },
+      "timestamp": 1797143703.13897
+    },
+    {
+      "name": "Tensor Size Consistency Check",
+      "status": "passed",
+      "message": "Tensor w size matches dtype/shape",
+      "location": "/quarantine/files/clean.safetensors",
+      "details": {
+        "tensor": "w",
+        "size": 16
+      },
+      "timestamp": 1797143703.1390183
+    },
+    {
+      "name": "Offset Continuity Check",
+      "status": "passed",
+      "message": "Tensor offsets are continuous without gaps",
+      "location": "/quarantine/files/clean.safetensors",
+      "details": {
+        "total_offsets": 1
+      },
+      "timestamp": 1797143703.1390393
+    },
+    {
+      "name": "Path Exists",
+      "status": "passed",
+      "message": "Path exists",
+      "location": "/quarantine/files/config.json",
+      "details": {
+        "path": "/quarantine/files/config.json"
+      },
+      "timestamp": 1797143703.163499
+    },
+    {
+      "name": "Path Readable",
+      "status": "passed",
+      "message": "Path is readable",
+      "location": "/quarantine/files/config.json",
+      "details": {
+        "path": "/quarantine/files/config.json"
+      },
+      "timestamp": 1797143703.1635363
+    },
+    {
+      "name": "File Type Validation",
+      "status": "passed",
+      "message": "File type validation passed",
+      "location": "/quarantine/files/config.json",
+      "details": {},
+      "timestamp": 1797143703.163576
+    },
+    {
+      "name": "File Size Limit",
+      "status": "passed",
+      "message": "File size within limit",
+      "location": "/quarantine/files/config.json",
+      "details": {
+        "file_size": 23,
+        "max_file_read_size": 536870912
+      },
+      "timestamp": 1797143703.1636174
+    },
+    {
+      "name": "Path Exists",
+      "status": "passed",
+      "message": "Path exists",
+      "location": "/quarantine/files/evil.pkl",
+      "details": {
+        "path": "/quarantine/files/evil.pkl"
+      },
+      "timestamp": 1797143703.1753943
+    },
+    {
+      "name": "Path Readable",
+      "status": "passed",
+      "message": "Path is readable",
+      "location": "/quarantine/files/evil.pkl",
+      "details": {
+        "path": "/quarantine/files/evil.pkl"
+      },
+      "timestamp": 1797143703.1754546
+    },
+    {
+      "name": "File Type Validation",
+      "status": "passed",
+      "message": "File type validation passed",
+      "location": "/quarantine/files/evil.pkl",
+      "details": {},
+      "timestamp": 1797143703.175501
+    },
+    {
+      "name": "File Size Limit",
+      "status": "passed",
+      "message": "File size within limit",
+      "location": "/quarantine/files/evil.pkl",
+      "details": {
+        "file_size": 48,
+        "max_file_read_size": 536870912
+      },
+      "timestamp": 1797143703.1755767
+    },
+    {
+      "name": "File Integrity Hash",
+      "status": "passed",
+      "message": "File integrity hashes calculated",
+      "location": "/quarantine/files/evil.pkl",
+      "details": {
+        "md5": "f63206ba38d6dee8c699c5ce6d55dbf0",
+        "sha256": "de4e240c47bb26dc9eb77e0cae169c4798845fe4aa8929c710bc7e92bcbb88bd",
+        "sha512": "25ea0db6789f4dd21a3b8fb42dadddb732ba478c9268c14cebf35bff1fce52c54a4521d69694c705f631880a489368d43e923e23f00fd82946e16a43cdb24bf0",
+        "file_size": 48
+      },
+      "timestamp": 1797143703.1762834
+    },
+    {
+      "name": "REDUCE Opcode Safety Check",
+      "status": "failed",
+      "message": "Found REDUCE opcode invoking dangerous global: posix.system",
+      "severity": "critical",
+      "location": "/quarantine/files/evil.pkl (pos 45)",
+      "details": {
+        "pickle_source": "/quarantine/files/evil.pkl",
+        "opcode": "REDUCE",
+        "module": "posix",
+        "name": "system",
+        "import_reference": "posix.system",
+        "global_position": 28,
+        "opcode_position": 45,
+        "function": "system",
+        "associated_global": "posix.system",
+        "pickle_rule_code": "DANGEROUS_CALL"
+      },
+      "why": "The 'posix' module provides direct access to POSIX system calls on Unix-like systems. Like the 'os' module, it can execute arbitrary system commands and manipulate the file system. The 'posix.system' function is equivalent to 'os.system' and poses the same security risks.",
+      "rule_code": "S201",
+      "timestamp": 1797143703.1778193
+    },
+    {
+      "name": "Path Exists",
+      "status": "passed",
+      "message": "Path exists",
+      "location": "/quarantine/files/trailing.gguf",
+      "details": {
+        "path": "/quarantine/files/trailing.gguf"
+      },
+      "timestamp": 1797143703.1911352
+    },
+    {
+      "name": "Path Readable",
+      "status": "passed",
+      "message": "Path is readable",
+      "location": "/quarantine/files/trailing.gguf",
+      "details": {
+        "path": "/quarantine/files/trailing.gguf"
+      },
+      "timestamp": 1797143703.1912003
+    },
+    {
+      "name": "File Type Validation",
+      "status": "passed",
+      "message": "File type validation passed",
+      "location": "/quarantine/files/trailing.gguf",
+      "details": {},
+      "timestamp": 1797143703.1912754
+    },
+    {
+      "name": "File Integrity Hash",
+      "status": "passed",
+      "message": "File integrity hashes calculated",
+      "location": "/quarantine/files/trailing.gguf",
+      "details": {
+        "md5": "27a7c388777593d53bbcadfa5ae628f6",
+        "sha256": "5611d306f9a6d6bf527ba6e9ffd7d4248f19ea4d06329e523f0c67e286f85b86",
+        "sha512": "dda4f8e98a6a4211f492bb25dcd046706d259fea3cb401a4892beccfb852595d96b59413d77cb674645a6662868d5fb1cc24cefe17125e1b562756064843a845",
+        "file_size": 150
+      },
+      "timestamp": 1797143703.191809
+    },
+    {
+      "name": "GGUF Trailing Content Validation",
+      "status": "failed",
+      "message": "GGUF file contains 81 unexplained bytes after its declared content",
+      "severity": "warning",
+      "location": "/quarantine/files/trailing.gguf",
+      "details": {
+        "logical_end": 69,
+        "trailing_bytes": 81,
+        "alignment_tolerance": 32,
+        "declared_alignment": 32
+      },
+      "rule_code": "S902",
+      "timestamp": 1797143703.1927266
+    },
+    {
+      "name": "Path Exists",
+      "status": "passed",
+      "message": "Path exists",
+      "location": "/quarantine/files/onnx/model.onnx",
+      "details": {
+        "path": "/quarantine/files/onnx/model.onnx"
+      },
+      "timestamp": 1797143703.2026074
+    },
+    {
+      "name": "Path Readable",
+      "status": "passed",
+      "message": "Path is readable",
+      "location": "/quarantine/files/onnx/model.onnx",
+      "details": {
+        "path": "/quarantine/files/onnx/model.onnx"
+      },
+      "timestamp": 1797143703.2026916
+    },
+    {
+      "name": "File Type Validation",
+      "status": "passed",
+      "message": "File type validation passed",
+      "location": "/quarantine/files/onnx/model.onnx",
+      "details": {},
+      "timestamp": 1797143703.20277
+    },
+    {
+      "name": "File Integrity Hash",
+      "status": "passed",
+      "message": "File integrity hashes calculated",
+      "location": "/quarantine/files/onnx/model.onnx",
+      "details": {
+        "md5": "7960a5d2ccd3a6c7417351b6288d8da4",
+        "sha256": "02786d3f97249e9790b8b9e37ec6db3e7f629e3a5f2954456ab1864621ebf3d1",
+        "sha512": "ca16db177ed349e8478840c1afd1220aded214f299f758fb1072fbe93a969d170658280045fecbf56f905146837e8f3623b752b4ae5e4aa9d4ca3dcdcf33a65e",
+        "file_size": 300
+      },
+      "timestamp": 1797143703.2030811
+    },
+    {
+      "name": "ONNX Model Parsing",
+      "status": "failed",
+      "message": "Error parsing ONNX model: Error parsing message with type 'onnx.ModelProto': Wire format was corrupt",
+      "severity": "critical",
+      "location": "/quarantine/files/onnx/model.onnx",
+      "details": {
+        "exception": "Error parsing message with type 'onnx.ModelProto': Wire format was corrupt",
+        "exception_type": "DecodeError"
+      },
+      "rule_code": "S902",
+      "timestamp": 1797143703.205355
+    }
+  ],
+  "files_scanned": 9,
+  "assets": [
+    {
+      "path": "/quarantine/files/bad_offsets.safetensors",
+      "type": "safetensors",
+      "size": 91,
+      "tensors": [
+        "w"
+      ]
+    },
+    {
+      "path": "/quarantine/files/clean.gguf",
+      "type": "gguf",
+      "size": 69,
+      "tensors": []
+    },
+    {
+      "path": "/quarantine/files/clean.pkl",
+      "type": "pickle",
+      "size": 29
+    },
+    {
+      "path": "/quarantine/files/clean.safetensors",
+      "type": "safetensors",
+      "size": 89,
+      "tensors": [
+        "w"
+      ]
+    },
+    {
+      "path": "/quarantine/files/config.json",
+      "type": "manifest",
+      "size": 23,
+      "keys": [
+        "model_type"
+      ]
+    },
+    {
+      "path": "/quarantine/files/evil.pkl",
+      "type": "pickle",
+      "size": 48
+    },
+    {
+      "path": "/quarantine/files/notes.xyz",
+      "type": "unknown"
+    },
+    {
+      "path": "/quarantine/files/trailing.gguf",
+      "type": "gguf",
+      "size": 150,
+      "tensors": []
+    },
+    {
+      "path": "/quarantine/files/onnx/model.onnx",
+      "type": "onnx",
+      "size": 300
+    }
+  ],
+  "has_errors": false,
+  "scanner_names": [
+    "safetensors",
+    "gguf",
+    "pickle",
+    "manifest",
+    "onnx"
+  ],
+  "file_metadata": {
+    "/quarantine/files/bad_offsets.safetensors": {
+      "file_size": 91,
+      "file_hashes": {
+        "md5": "20459b0b921eb1611205cb0d956f5f30",
+        "sha256": "edd75a32789e981a69b4a5ce8444d863606e8f85f93a1c0fb29e85ef6b498ba8",
+        "sha512": "7cab2c4befa241081c558b8bab534590c34ca2dea145e1e20c78ada9669e7af4d262b3b0ac36b91777245cf98ac2a8311b621f43e42e1b3725469f6d581ca0b9"
+      },
+      "member_file_hashes": {},
+      "license_info": [],
+      "copyright_notices": [],
+      "license_files_nearby": [],
+      "is_dataset": false,
+      "is_model": true,
+      "risk_score": 0.0,
+      "scan_timestamp": 1797143703.0534933,
+      "scanner_dependency_ids": [
+        "safetensors"
+      ],
+      "tensor_count": 1,
+      "tensors": [
+        "w"
+      ],
+      "tensor_count_reported": 1,
+      "tensor_metadata_truncated": false,
+      "max_reported_tensors": 1024,
+      "tensor_name_utf8_bytes": 1,
+      "max_tensor_name_utf8_bytes": 1,
+      "tensor_name_preview_truncated_count": 0,
+      "tensor_names_digest": "cf626a33f2573d2290490583b14cadab6ab122238c26f9b5f6621e407e40995d",
+      "tensor_name_injection_count": 0,
+      "tensor_name_injection_findings_truncated": false,
+      "tensor_metadata_injection_count": 0,
+      "tensor_metadata_injection_findings_truncated": false,
+      "tensor_validation_record_counts": {
+        "Tensor Offset Validation": {
+          "passed": 0,
+          "failed": 1,
+          "reported": 1
+        }
+      },
+      "analysis_incomplete": true,
+      "scan_outcome": "inconclusive",
+      "scan_outcome_reasons": [
+        "safetensors_structure_validation_failed"
+      ],
+      "content_hash": "edd75a32789e981a69b4a5ce8444d863606e8f85f93a1c0fb29e85ef6b498ba8"
+    },
+    "/quarantine/files/clean.gguf": {
+      "file_size": 69,
+      "file_hashes": {
+        "md5": "5b42dff9e2517c949e7125ee3bb188a5",
+        "sha256": "cf76e0dbe671a1e63b53fdb51dd86a92600a0dd794aa05fbc2905cedaf3f41a1",
+        "sha512": "df66c656e0214653608af02d44a01099c0b7702b0e6183a53996bac9664a17b57dd0df2d0902008fcf2aa7b43c063baa45a8512428bc865506d43ee164b8850a"
+      },
+      "member_file_hashes": {},
+      "license_info": [],
+      "copyright_notices": [],
+      "license_files_nearby": [],
+      "is_dataset": false,
+      "is_model": false,
+      "risk_score": 0.0,
+      "scan_timestamp": 1797143703.083183,
+      "scanner_dependency_ids": [
+        "gguf"
+      ],
+      "format": "gguf",
+      "version": 3,
+      "n_tensors": 0,
+      "n_kv": 1,
+      "metadata": {
+        "general.architecture": "llama"
+      },
+      "tensors": [],
+      "tensor_count_reported": 0,
+      "content_hash": "cf76e0dbe671a1e63b53fdb51dd86a92600a0dd794aa05fbc2905cedaf3f41a1"
+    },
+    "/quarantine/files/clean.pkl": {
+      "file_size": 29,
+      "file_hashes": {
+        "md5": "9dd5df751915eb1b3d33cd535f34cbc5",
+        "sha256": "7a25f5f28c7b22e53179f18094051b58fa8db5189c90c5aff8ccedee55382ab3",
+        "sha512": "13802c7122735b33b0374e65897f41c7b75dd903942d132ca0ad3ba2984de0f169e48ba2ea1a69ea1a74239577cacd0f6a842a3fa4a90a9e1dfed2b712160971"
+      },
+      "member_file_hashes": {},
+      "opcode_count": 15,
+      "license_info": [],
+      "copyright_notices": [],
+      "license_files_nearby": [],
+      "is_model": true,
+      "risk_score": 0.0,
+      "scan_timestamp": 1797143703.1351767,
+      "scanner_dependency_ids": [
+        "pickle"
+      ],
+      "opcode_counts": {
+        "EMPTY_LIST": 1,
+        "MEMOIZE": 3,
+        "STOP": 1,
+        "PROTO": 1,
+        "BININT1": 3,
+        "SETITEM": 1,
+        "APPENDS": 1,
+        "EMPTY_DICT": 1,
+        "FRAME": 1,
+        "MARK": 1,
+        "SHORT_BINUNICODE": 1
+      },
+      "nested_opcode_counts": {},
+      "follow_on_opcode_counts": {},
+      "globals_count": 0,
+      "import_references": [],
+      "import_references_truncated": false,
+      "callable_invocations": [],
+      "callable_invocations_truncated": false,
+      "non_allowlisted_global_imports_truncated": false,
+      "protocols": [
+        4
+      ],
+      "first_pickle_end_pos": 29,
+      "pickle_report_status": "complete",
+      "pickle_verdict": "clean",
+      "pickle_source": "/quarantine/files/clean.pkl",
+      "pickle_coverage": {
+        "bytes_scanned": 29,
+        "bytes_total": 29,
+        "opcode_count": 15,
+        "raw_scan_complete": true,
+        "opcode_scan_complete": true
+      },
+      "pickle_primary_engine": "rust",
+      "pickle_raw_text_detector_skipped": true,
+      "pickle_cve_streams_analyzed": 1,
+      "pickle_cve_raw_detector_skipped": true,
+      "pickle_expensive_raw_detectors_skipped": true,
+      "pickle_expensive_raw_detector_skip_reason": "rust_complete_clean_no_expensive_raw_seeds",
+      "content_hash": "7a25f5f28c7b22e53179f18094051b58fa8db5189c90c5aff8ccedee55382ab3"
+    },
+    "/quarantine/files/clean.safetensors": {
+      "file_size": 89,
+      "file_hashes": {
+        "md5": "7a227cfca7f7895b62058a661aafb3d3",
+        "sha256": "4b8f8a012e7774ac0fae6151bcbf1f19fee7a41bd812cfb49666ec87b9d56651",
+        "sha512": "a99c143d270749046b9881a89b1585a2d3bb02d35db4b4163d2f0a894a18bea1c623d35edda6a3f17740be380d409cce0cb960a619a7b891277ca28bc2689711"
+      },
+      "member_file_hashes": {},
+      "license_info": [],
+      "copyright_notices": [],
+      "license_files_nearby": [],
+      "is_dataset": false,
+      "is_model": true,
+      "risk_score": 0.0,
+      "scan_timestamp": 1797143703.1400764,
+      "scanner_dependency_ids": [
+        "safetensors"
+      ],
+      "tensor_count": 1,
+      "tensors": [
+        "w"
+      ],
+      "tensor_count_reported": 1,
+      "tensor_metadata_truncated": false,
+      "max_reported_tensors": 1024,
+      "tensor_name_utf8_bytes": 1,
+      "max_tensor_name_utf8_bytes": 1,
+      "tensor_name_preview_truncated_count": 0,
+      "tensor_names_digest": "cf626a33f2573d2290490583b14cadab6ab122238c26f9b5f6621e407e40995d",
+      "tensor_name_injection_count": 0,
+      "tensor_name_injection_findings_truncated": false,
+      "tensor_metadata_injection_count": 0,
+      "tensor_metadata_injection_findings_truncated": false,
+      "tensor_validation_record_counts": {
+        "Tensor Offset Validation": {
+          "passed": 1,
+          "failed": 0,
+          "reported": 1
+        },
+        "Tensor Size Consistency Check": {
+          "passed": 1,
+          "failed": 0,
+          "reported": 1
+        }
+      },
+      "content_hash": "4b8f8a012e7774ac0fae6151bcbf1f19fee7a41bd812cfb49666ec87b9d56651"
+    },
+    "/quarantine/files/config.json": {
+      "file_size": 23,
+      "member_file_hashes": {},
+      "license_info": [],
+      "copyright_notices": [],
+      "license_files_nearby": [],
+      "is_dataset": true,
+      "is_model": false,
+      "risk_score": 0.0,
+      "scan_timestamp": 1797143703.1667035,
+      "scanner_dependency_ids": [
+        "manifest"
+      ],
+      "root_type": "dict",
+      "keys": [
+        "model_type"
+      ],
+      "model_info": {
+        "model_type": "llama"
+      },
+      "content_hash": "013e93c1cc397541961e670f84ea0d42784536cab4e9d3c5d5b13589f53ab684"
+    },
+    "/quarantine/files/evil.pkl": {
+      "file_size": 48,
+      "file_hashes": {
+        "md5": "f63206ba38d6dee8c699c5ce6d55dbf0",
+        "sha256": "de4e240c47bb26dc9eb77e0cae169c4798845fe4aa8929c710bc7e92bcbb88bd",
+        "sha512": "25ea0db6789f4dd21a3b8fb42dadddb732ba478c9268c14cebf35bff1fce52c54a4521d69694c705f631880a489368d43e923e23f00fd82946e16a43cdb24bf0"
+      },
+      "member_file_hashes": {},
+      "opcode_count": 15,
+      "license_info": [],
+      "copyright_notices": [],
+      "license_files_nearby": [],
+      "is_model": true,
+      "risk_score": 0.0,
+      "scan_timestamp": 1797143703.1816466,
+      "scanner_dependency_ids": [
+        "pickle"
+      ],
+      "opcode_counts": {
+        "STACK_GLOBAL": 1,
+        "PROTO": 1,
+        "SHORT_BINUNICODE": 3,
+        "REDUCE": 1,
+        "FRAME": 1,
+        "STOP": 1,
+        "TUPLE1": 1,
+        "MEMOIZE": 6
+      },
+      "nested_opcode_counts": {},
+      "follow_on_opcode_counts": {},
+      "globals_count": 1,
+      "import_references": [
+        {
+          "opcode": "STACK_GLOBAL",
+          "module": "posix",
+          "name": "system",
+          "import_reference": "posix.system",
+          "position": 28,
+          "is_dangerous": true
+        }
+      ],
+      "import_references_truncated": false,
+      "callable_invocations": [
+        {
+          "opcode": "REDUCE",
+          "module": "posix",
+          "name": "system",
+          "import_reference": "posix.system",
+          "global_position": 28,
+          "opcode_position": 45,
+          "positional_arg_count": 1,
+          "template_execution_complete": false
+        }
+      ],
+      "callable_invocations_truncated": false,
+      "non_allowlisted_global_imports_truncated": false,
+      "protocols": [
+        4
+      ],
+      "first_pickle_end_pos": 48,
+      "pickle_report_status": "complete",
+      "pickle_verdict": "malicious",
+      "pickle_source": "/quarantine/files/evil.pkl",
+      "pickle_coverage": {
+        "bytes_scanned": 48,
+        "bytes_total": 48,
+        "opcode_count": 15,
+        "raw_scan_complete": true,
+        "opcode_scan_complete": true
+      },
+      "pickle_primary_engine": "rust",
+      "pickle_cve_streams_analyzed": 1,
+      "pickle_cve_raw_detector_skipped": true,
+      "pickle_secrets_raw_detector_skipped": true,
+      "pickle_jit_raw_detector_skipped": true,
+      "pickle_network_raw_detector_skipped": true,
+      "content_hash": "de4e240c47bb26dc9eb77e0cae169c4798845fe4aa8929c710bc7e92bcbb88bd"
+    },
+    "/quarantine/files/notes.xyz": {
+      "member_file_hashes": {},
+      "license_info": [],
+      "copyright_notices": [],
+      "license_files_nearby": [],
+      "is_dataset": false,
+      "is_model": false,
+      "risk_score": 0.0,
+      "scan_timestamp": 1797143703.1876109,
+      "scanner_dependency_ids": [
+        "unknown"
+      ],
+      "content_hash": "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+    },
+    "/quarantine/files/trailing.gguf": {
+      "file_size": 150,
+      "file_hashes": {
+        "md5": "27a7c388777593d53bbcadfa5ae628f6",
+        "sha256": "5611d306f9a6d6bf527ba6e9ffd7d4248f19ea4d06329e523f0c67e286f85b86",
+        "sha512": "dda4f8e98a6a4211f492bb25dcd046706d259fea3cb401a4892beccfb852595d96b59413d77cb674645a6662868d5fb1cc24cefe17125e1b562756064843a845"
+      },
+      "member_file_hashes": {},
+      "license_info": [],
+      "copyright_notices": [],
+      "license_files_nearby": [],
+      "is_dataset": false,
+      "is_model": false,
+      "risk_score": 0.0,
+      "scan_timestamp": 1797143703.195737,
+      "scanner_dependency_ids": [
+        "gguf"
+      ],
+      "format": "gguf",
+      "version": 3,
+      "n_tensors": 0,
+      "n_kv": 1,
+      "metadata": {
+        "general.architecture": "llama"
+      },
+      "tensors": [],
+      "tensor_count_reported": 0,
+      "content_hash": "5611d306f9a6d6bf527ba6e9ffd7d4248f19ea4d06329e523f0c67e286f85b86"
+    },
+    "/quarantine/files/onnx/model.onnx": {
+      "file_size": 300,
+      "file_hashes": {
+        "md5": "7960a5d2ccd3a6c7417351b6288d8da4",
+        "sha256": "02786d3f97249e9790b8b9e37ec6db3e7f629e3a5f2954456ab1864621ebf3d1",
+        "sha512": "ca16db177ed349e8478840c1afd1220aded214f299f758fb1072fbe93a969d170658280045fecbf56f905146837e8f3623b752b4ae5e4aa9d4ca3dcdcf33a65e"
+      },
+      "member_file_hashes": {},
+      "license_info": [],
+      "copyright_notices": [],
+      "license_files_nearby": [],
+      "is_dataset": false,
+      "is_model": true,
+      "risk_score": 0.0,
+      "scan_timestamp": 1797143703.207471,
+      "scanner_dependency_ids": [
+        "onnx"
+      ],
+      "content_hash": "02786d3f97249e9790b8b9e37ec6db3e7f629e3a5f2954456ab1864621ebf3d1"
+    }
+  },
+  "start_time": 1797143702.5242763,
+  "duration": 0.6891522407531738,
+  "total_checks": 49,
+  "passed_checks": 45,
+  "failed_checks": 4,
+  "success": false,
+  "incomplete_coverage": true
+}
