@@ -57,6 +57,7 @@ class ScanReport:
 class Scanner(Protocol):
     name: str
     allowed_programs: Programs
+    may_fork: bool
     env: ClassVar[dict[str, str]]
 
     def wanted(self, path: str, kind: str) -> bool:
@@ -118,6 +119,7 @@ class ModelScan:
 
     name = "modelscan"
     allowed_programs: Programs = PLATFORM_UNAME
+    may_fork = False
     suffixes = (".bin", ".pt", ".pth", ".pkl", ".pickle", ".ckpt", ".h5", ".keras", ".pb")
     # 0 clean, 1 issues found, 3 no supported files. 2 (errors) and 4 (usage) are errors.
     exit_codes = frozenset({0, 1, 3})
@@ -170,6 +172,8 @@ class ModelAudit:
 
     name = "modelaudit"
     allowed_programs: Programs = PLATFORM_UNAME
+    # It forks worker processes for larger models. They are still watched like the rest.
+    may_fork = True
     env: ClassVar[dict[str, str]] = {}
     # 0 clean, 1 issues found. 2 means errors during the scan.
     exit_codes = frozenset({0, 1})
@@ -230,6 +234,7 @@ class GgufRadar:
 
     name = "gguf-radar"
     allowed_programs: Programs = frozenset()
+    may_fork = False
     env: ClassVar[dict[str, str]] = {}
     # 0 clean, 2 suspicious or malicious, 3 incomplete. 1 means an error.
     exit_codes = frozenset({0, 2, 3})

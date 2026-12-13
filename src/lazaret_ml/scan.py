@@ -57,6 +57,7 @@ class _Activity:
         report: MonitorReport | None,
         container_id: str,
         programs: Programs = frozenset(),
+        may_fork: bool = False,
     ) -> None:
         report = report or MonitorReport()
         events = report.for_container(container_id) if container_id else []
@@ -64,7 +65,9 @@ class _Activity:
         if blind is not None:
             self.blind.append(f"{label}: {blind}")
             return
-        self.lines.extend(f"{label}: {line}" for line in findings(events, frozenset(), programs))
+        self.lines.extend(
+            f"{label}: {line}" for line in findings(events, frozenset(), programs, may_fork)
+        )
         self.seen.append(f"{label} ({summary(events)})")
 
     def outcome(self) -> _Outcome:
@@ -204,7 +207,13 @@ def _run_scanner(
     if not paths:
         return None
     output = sandbox.run_program(scanner.command(paths, timeout), quarantine, env=dict(scanner.env))
-    activity.add(scanner.name, output.monitor, output.container_id, scanner.allowed_programs)
+    activity.add(
+        scanner.name,
+        output.monitor,
+        output.container_id,
+        scanner.allowed_programs,
+        scanner.may_fork,
+    )
     return scanner.parse(output, paths)
 
 

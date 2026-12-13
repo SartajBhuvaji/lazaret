@@ -19,8 +19,9 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- The monitor no longer fails a scan when ModelAudit creates Python multiprocessing
-  semaphores (`/dev/shm/sem.*`), which it does on larger models.
+- The monitor no longer fails a scan when ModelAudit forks worker processes and creates
+  their semaphores (`/dev/shm/sem.*`), which it does on larger models. Programs it starts,
+  connections and other writes are still findings.
 
 ## [0.6.0] - 2026-12-13
 

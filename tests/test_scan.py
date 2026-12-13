@@ -382,3 +382,11 @@ def test_scanner_activity(tmp_path: Path, scanner: str, event: Event, message: s
     else:
         assert statuses(run)["activity"] is Status.FAILED
         assert message in details(run)["activity"]
+
+
+def test_modelaudit_may_fork_but_modelscan_may_not(tmp_path: Path) -> None:
+    forks = [Event("process", "", "x"), Event("process", "", "x")]
+    assert statuses(activity_run(tmp_path / "a", forks, "modelaudit"))["activity"] is Status.PASSED
+    run = activity_run(tmp_path / "b", forks, "modelscan")
+    assert statuses(run)["activity"] is Status.FAILED
+    assert "modelscan: created 2 new process(es)" in details(run)["activity"]

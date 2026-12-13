@@ -396,12 +396,14 @@ def findings(
     events: list[Event],
     allowed_connects: frozenset[str] = frozenset(),
     allowed_programs: Programs = frozenset(),
+    may_fork: bool = False,
 ) -> list[str]:
     """Activity a sandbox container has no business doing.
 
     ``allowed_programs`` lists exact command lines a scanner is known to run (Python's
     ``platform`` module runs ``uname -p``). A container may create no more processes
-    than it starts allowed programs, so a fork that does anything else still shows.
+    than it starts allowed programs, unless ``may_fork``: then copies of the program
+    itself are fine. Either way, everything a new process does is checked like the rest.
     """
     found: list[str] = []
     processes = allowed_runs = 0
@@ -434,7 +436,7 @@ def findings(
                 path.startswith("/proc/") and path.endswith("/environ")
             ):
                 found.append(f"{event.process} read {path}")
-    if processes > allowed_runs:
+    if processes > allowed_runs and not may_fork:
         found.append(f"created {processes} new process(es)")
     return list(dict.fromkeys(found))
 
