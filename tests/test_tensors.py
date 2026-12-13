@@ -1,0 +1,159 @@
+"""Reading PyTorch checkpoints with the restricted unpickler, and writing safetensors."""
+
+import hashlib
+import struct
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from lazaret_ml.tensors import (
+    TensorError,
+    TensorHash,
+    read_safetensors,
+    read_torch,
+    write_safetensors_from,
+)
+from weightfiles import (
+    f32,
+    glob,
+    num,
+    safetensors,
+    simple_checkpoint,
+    state_dict,
+    storage,
+    tensor,
+    text,
+    torch_zip,
+    tup,
+)
+
+
+def convert(source: Path, target: Path) -> dict[str, TensorHash]:
+    layout, data = read_torch(source)
+    return dict(write_safetensors_from(target, layout, data(), {"format": "pt"}))
+
+
+def test_checkpoint_becomes_safetensors_with_views_made_contiguous(tmp_path: Path) -> None:
+    hashes = convert(
+        simple_checkpoint(tmp_path / "pytorch_model.bin"), tmp_path / "out.safetensors"
+    )
+    metadata, items = read_safetensors(tmp_path / "out.safetensors")
+    found = {name: (dtype, shape, data) for name, dtype, shape, data in items}
+    assert metadata == {"format": "pt"}
+    assert found["w"] == ("F32", (2, 3), f32(1, 2, 3, 4, 5, 6))
+    assert found["w_t"] == ("F32", (3, 2), f32(1, 4, 2, 5, 3, 6))
+    assert found["b"] == ("F16", (2,), struct.pack("<2e", 2.0, 3.0))
+    assert set(hashes) == {"w", "w_t", "b"}
+    assert hashes["w"].sha256 == hashlib.sha256(f32(1, 2, 3, 4, 5, 6)).hexdigest()
+
+
+def test_written_file_is_sorted_and_packed(tmp_path: Path) -> None:
+    convert(simple_checkpoint(tmp_path / "a.bin"), tmp_path / "out.safetensors")
+    raw = (tmp_path / "out.safetensors").read_bytes()
+    (length,) = struct.unpack("<Q", raw[:8])
+    assert (8 + length) % 8 == 0
+    header = raw[8 : 8 + length].decode()
+    assert header.index('"b"') < header.index('"w"') < header.index('"w_t"')
+
+
+def test_os_system_is_never_called(tmp_path: Path) -> None:
+    pickled = b"\x80\x02" + glob("os", "system") + tup(text("echo pwned")) + b"R."
+    path = torch_zip(tmp_path / "evil.bin", pickled, {})
+    with pytest.raises(TensorError, match=r"os\.system, which is not allowed"):
+        read_torch(path)
+
+
+def test_build_cannot_change_a_checked_tensor(tmp_path: Path) -> None:
+    store = storage("FloatStorage", "0", 2)
+    built = tensor(store, 0, (2,), (1,)) + b"}" + text("offset") + num(5) + b"sb"
+    path = torch_zip(tmp_path / "a.bin", state_dict([("w", built)]), {"0": f32(1, 2)})
+    with pytest.raises(TensorError, match=r"change an object.s state"):
+        read_torch(path)
+
+
+@pytest.mark.parametrize(
+    ("offset", "shape", "stride", "message"),
+    [
+        (1, (2,), (1,), "past the end of its storage"),
+        (0, (2, 2), (2, 1), "past the end of its storage"),
+        (0, (2,), (5,), "past the end of its storage"),
+    ],
+)
+def test_views_outside_the_storage_fail(
+    tmp_path: Path, offset: int, shape: tuple[int, ...], stride: tuple[int, ...], message: str
+) -> None:
+    pickled = state_dict([("w", tensor(storage("FloatStorage", "0", 2), offset, shape, stride))])
+    path = torch_zip(tmp_path / "a.bin", pickled, {"0": f32(1, 2)})
+    with pytest.raises(TensorError, match=message):
+        read_torch(path)
+
+
+def test_storage_size_must_match(tmp_path: Path) -> None:
+    pickled = state_dict([("w", tensor(storage("FloatStorage", "0", 3), 0, (2,), (1,)))])
+    path = torch_zip(tmp_path / "a.bin", pickled, {"0": f32(1, 2)})
+    with pytest.raises(TensorError, match="holds 8 bytes"):
+        read_torch(path)
+
+
+def test_missing_storage_fails(tmp_path: Path) -> None:
+    pickled = state_dict([("w", tensor(storage("FloatStorage", "0", 2), 0, (2,), (1,)))])
+    with pytest.raises(TensorError, match="missing from the archive"):
+        read_torch(torch_zip(tmp_path / "a.bin", pickled, {}))
+
+
+def test_unknown_storage_type_fails(tmp_path: Path) -> None:
+    pickled = state_dict([("w", tensor(storage("QInt8Storage", "0", 2), 0, (2,), (1,)))])
+    with pytest.raises(TensorError, match="not allowed"):
+        read_torch(torch_zip(tmp_path / "a.bin", pickled, {"0": b"ab"}))
+
+
+def test_only_a_flat_mapping_of_tensors_is_accepted(tmp_path: Path) -> None:
+    nested = state_dict([("model", state_dict([])[2:-1])])
+    with pytest.raises(TensorError, match="is not a tensor"):
+        read_torch(torch_zip(tmp_path / "a.bin", nested, {}))
+    a_list = b"\x80\x02" + tup(num(1)) + b"."
+    with pytest.raises(TensorError, match="not a mapping"):
+        read_torch(torch_zip(tmp_path / "b.bin", a_list, {}))
+
+
+def test_legacy_and_odd_archives_fail(tmp_path: Path) -> None:
+    legacy = tmp_path / "legacy.bin"
+    legacy.write_bytes(b"\x80\x02\x8a\x0al\xfc\x9cF\xf9 j\xa8P\x19.")
+    with pytest.raises(TensorError, match="legacy PyTorch format"):
+        read_torch(legacy)
+    two = tmp_path / "two.bin"
+    with zipfile.ZipFile(two, "w") as zf:
+        zf.writestr("a/data.pkl", b".")
+        zf.writestr("b/data.pkl", b".")
+    with pytest.raises(TensorError, match="exactly one"):
+        read_torch(two)
+    with zipfile.ZipFile(tmp_path / "be.bin", "w") as zf:
+        zf.writestr("archive/data.pkl", state_dict([]))
+        zf.writestr("archive/byteorder", "big")
+    with pytest.raises(TensorError, match="big-endian"):
+        read_torch(tmp_path / "be.bin")
+
+
+def test_safetensors_rewrite_sorts_and_drops_padding(tmp_path: Path) -> None:
+    source = safetensors(
+        tmp_path / "in.safetensors",
+        {"a": ("F32", [2], f32(1, 2)), "b": ("F32", [1], f32(3))},
+        pad=13,
+    )
+    metadata, items = read_safetensors(source)
+    listed = list(items)
+    assert [name for name, *_ in listed] == ["a", "b"]
+    layout = [(n, d, s, len(b)) for n, d, s, b in listed]
+    hashes = write_safetensors_from(tmp_path / "out.safetensors", layout, iter(listed), metadata)
+    _, again = read_safetensors(tmp_path / "out.safetensors")
+    assert [(n, d, s, b) for n, d, s, b in again] == listed
+    assert hashes["a"].sha256 == hashlib.sha256(f32(1, 2)).hexdigest()
+
+
+def test_writer_refuses_data_that_does_not_match_the_layout(tmp_path: Path) -> None:
+    layout = [("a", "F32", (2,), 8)]
+    with pytest.raises(TensorError, match="planned layout"):
+        write_safetensors_from(
+            tmp_path / "x.safetensors", layout, iter([("a", "F32", (2,), b"1234")])
+        )

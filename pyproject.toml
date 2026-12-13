@@ -42,9 +42,10 @@ dev = [
     "pre-commit>=4.0",
     "tox>=4.0",
     "types-PyYAML>=6.0",
-    # Only the sandbox worker uses these; the tests run its template checks directly.
+    # Only the sandbox worker uses these; the tests run its checks directly.
     "jinja2>=3.1",
     "gguf-radar==0.2.0",
+    "numpy>=2.0",
 ]
 
 [build-system]
