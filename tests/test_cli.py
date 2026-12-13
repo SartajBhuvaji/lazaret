@@ -250,7 +250,7 @@ def test_left_out_files_are_listed(
     text = run(config, "request", "org/model")
     assert text.exit_code == 0, text.output
     assert "Left out (other formats; never promoted):" in text.stdout
-    assert "  model.onnx (downloaded for scanning)" in text.stdout
+    assert "  model.onnx (scanned by modelaudit)" in text.stdout
     data = json.loads(run(config, "request", "org/model", "--json").stdout)
     assert data["excluded_files"] == ["model.onnx", "tf_model.h5"]
     assert data["promotable"] is False

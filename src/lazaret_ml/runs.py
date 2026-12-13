@@ -130,6 +130,7 @@ class PinnedFile(_Model):
     kind: str  # a weight format, data, docs, code, or the runtime of a left-out file
     left_out: bool = False
     downloaded: bool = False
+    scanned_by: list[str] = Field(default_factory=list)  # checks that covered the file
 
 
 class RunState(_Model):
@@ -148,6 +149,7 @@ class RunState(_Model):
     # scanned, when the scan settings allow it.
     excluded_files: list[str] = Field(default_factory=list)
     files: list[PinnedFile] = Field(default_factory=list)
+    scanners: dict[str, str] = Field(default_factory=dict)  # name -> version used
 
     def step(self, step_id: StepId) -> Step:
         for step in self.steps:

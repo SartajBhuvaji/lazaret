@@ -37,6 +37,7 @@ from lazaret_ml.runs import (
     new_run,
 )
 from lazaret_ml.sandbox import DockerSandbox, Sandbox, SandboxSetupError
+from lazaret_ml.scan import run_scan
 from lazaret_ml.source import SourceError, parse_model_ref
 
 TESTING_WARNING = "Testing, not promotable"
@@ -151,7 +152,10 @@ def request(
         run_resolve(run, settings.config, settings.secrets, hub)
         store.save(run)
         quarantine = store.path(run.run_id).parent / "quarantine"
-        run_download(run, settings.config, settings.secrets, hub, _sandbox(settings), quarantine)
+        sandbox = _sandbox(settings)
+        run_download(run, settings.config, settings.secrets, hub, sandbox, quarantine)
+        store.save(run)
+        run_scan(run, settings.config, sandbox, quarantine)
     finally:
         store.save(run)
         close = getattr(hub, "close", None)
@@ -160,7 +164,7 @@ def request(
 
     _report(run, settings, json_out)
     if not json_out:
-        typer.echo("Steps after download are not built yet.", err=True)
+        typer.echo("Steps after the scans are not built yet.", err=True)
 
 
 @sandbox_app.command("build")
@@ -327,15 +331,17 @@ def _report(run: RunState, settings: Settings, json_out: bool) -> None:
         typer.echo("Left out (other formats; never promoted):")
         _, not_scanned = files_to_download(run, settings.config)
         too_large = {f.path for f in not_scanned}
-        downloaded = {f.path for f in run.files if f.downloaded}
+        pinned = {f.path: f for f in run.files}
         for path in run.excluded_files:
-            note = (
-                " (not scanned)"
-                if path in too_large
-                else " (downloaded for scanning)"
-                if path in downloaded
-                else ""
-            )
+            file = pinned.get(path)
+            if file is not None and file.scanned_by:
+                note = f" (scanned by {', '.join(file.scanned_by)})"
+            elif path in too_large:
+                note = " (not scanned)"
+            elif file is not None and file.downloaded:
+                note = " (downloaded for scanning)"
+            else:
+                note = ""
             typer.echo(f"  {path}{note}")
     if run.stopped:
         typer.secho(f"Stopped: {run.stopped}", fg=typer.colors.RED)
