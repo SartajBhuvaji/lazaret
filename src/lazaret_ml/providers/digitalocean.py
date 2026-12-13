@@ -1,0 +1,160 @@
+"""DigitalOcean Spaces as the trusted bucket.
+
+Spaces speaks the S3 API, with less to enforce write-once (per the Spaces API reference):
+it has versioning, but no object lock, and no ``If-None-Match`` on writes. So with
+Spaces, write-once is checked by Lazaret rather than enforced by the store:
+
+- ``storage.require_object_lock`` must be false, and versioning must be on, so a file
+  replaced by someone else keeps its earlier version.
+- Before each upload the key must not exist, and after it the ETag Spaces returns (the
+  MD5 of what it stored, or of its parts) must match the file.
+- ``lazaret verify`` downloads and hashes every file against the signed manifest, which
+  is what a consumer should rely on.
+
+There is no STS, so ``storage.promote_role_arn`` is not allowed. Credentials are a
+Spaces access key in ``SPACES_ACCESS_KEY_ID`` / ``SPACES_SECRET_ACCESS_KEY``; give it
+access to the trusted bucket only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from lazaret_ml.trust import bucket as store
+from lazaret_ml.trust.bucket import BucketError, S3Bucket, bucket_and_prefix, reason
+
+if TYPE_CHECKING:
+    from lazaret_ml.config import Secrets, StorageConfig
+
+# Regions with Spaces Standard Storage.
+REGIONS = frozenset(
+    [
+        "nyc3",
+        "ams3",
+        "sfo2",
+        "sfo3",
+        "sgp1",
+        "lon1",
+        "fra1",
+        "tor1",
+        "blr1",
+        "syd1",
+        "atl1",
+        "ric1",
+        "mkc1",
+    ]
+)
+KEY_NAME = "SPACES_ACCESS_KEY_ID"
+SECRET_NAME = "SPACES_SECRET_ACCESS_KEY"  # noqa: S105 - the variable name, not a value
+
+
+def endpoint(region: str) -> str:
+    return f"https://{region}.digitaloceanspaces.com"
+
+
+def client(region: str | None, secrets: Secrets) -> Any:  # noqa: ANN401 - boto3 is untyped
+    if region not in REGIONS:
+        raise BucketError(f"{region} is not a Spaces region: {', '.join(sorted(REGIONS))}")
+    if not (secrets.is_set(KEY_NAME) and secrets.is_set(SECRET_NAME)):
+        raise BucketError(f"Spaces needs {KEY_NAME} and {SECRET_NAME}")
+    try:
+        import boto3
+        from botocore.config import Config
+    except ImportError:
+        raise BucketError("boto3 is not installed; install lazaret-ml[promote]") from None
+    try:
+        return boto3.Session(
+            region_name=region,
+            aws_access_key_id=secrets.get(KEY_NAME) or "",
+            aws_secret_access_key=secrets.get(SECRET_NAME) or "",
+        ).client(
+            "s3",
+            endpoint_url=endpoint(region),
+            # Send only the checksums Lazaret asks for: Spaces documents SHA-256, not
+            # the CRC32 that boto3 adds by default.
+            config=Config(
+                request_checksum_calculation="when_required",
+                response_checksum_validation="when_required",
+            ),
+        )
+    except Exception as exc:
+        raise BucketError(f"cannot open Spaces: {reason(exc)}") from None
+
+
+def object_store(storage: StorageConfig, secrets: Secrets) -> SpacesBucket:
+    bucket, prefix = bucket_and_prefix(storage.trusted_bucket)
+    return SpacesBucket(client(storage.region, secrets), bucket, prefix, storage.region)
+
+
+def md5_etag(path: Path) -> str:
+    """The ETag Spaces gives a file uploaded the way :class:`SpacesBucket` uploads it."""
+    if path.stat().st_size <= store.SINGLE_PUT_MAX:
+        digest = hashlib.md5(usedforsecurity=False)
+        with path.open("rb") as handle:
+            while chunk := handle.read(1024 * 1024):
+                digest.update(chunk)
+        return digest.hexdigest()
+    parts = b""
+    count = 0
+    with path.open("rb") as handle:
+        while chunk := handle.read(store.PART_SIZE):
+            parts += hashlib.md5(chunk, usedforsecurity=False).digest()
+            count += 1
+    return f"{hashlib.md5(parts, usedforsecurity=False).hexdigest()}-{count}"
+
+
+class SpacesBucket(S3Bucket):
+    def __init__(self, client: Any, bucket: str, prefix: str, region: str) -> None:  # noqa: ANN401
+        super().__init__(client, bucket, prefix, require_object_lock=False)
+        self.region = region
+
+    def _if_absent(self) -> dict[str, str]:
+        return {}  # Spaces does not support If-None-Match on writes
+
+    def describe(self) -> str:
+        try:
+            versioning = self.client.get_bucket_versioning(Bucket=self.bucket)
+        except Exception as exc:
+            raise BucketError(f"cannot read bucket {self.bucket}: {reason(exc)}") from None
+        if versioning.get("Status") != "Enabled":
+            raise BucketError(
+                f"bucket {self.bucket} does not have versioning on (turn it on with the API)"
+            )
+        return (
+            f"s3://{self.bucket} on DigitalOcean Spaces ({self.region}), versioned; "
+            "no object lock, so write-once is checked by Lazaret, not enforced by the store"
+        )
+
+    def put(self, key: str, path: Path, sha256: str) -> None:
+        if self._head(key) is not None:
+            raise BucketError(f"{key} already exists; promoted files are never replaced")
+        expected = md5_etag(path)
+        try:
+            stored = self._upload(self.prefix + key, path, sha256)
+        except BucketError:
+            raise
+        except Exception as exc:
+            raise BucketError(f"upload of {key} failed: {reason(exc)}") from None
+        if stored.strip('"') != expected:
+            raise BucketError(f"{key}: Spaces stored different bytes (ETag {stored})")
+
+    def matches(self, key: str, path: Path, sha256: str) -> bool | None:
+        head = self._head(key)
+        if head is None:
+            return None
+        if head.get("ContentLength") != path.stat().st_size:
+            return False
+        return str(head.get("ETag", "")).strip('"') == md5_etag(path)
+
+    def _head(self, key: str) -> dict[str, Any] | None:
+        try:
+            head: dict[str, Any] = self.client.head_object(
+                Bucket=self.bucket, Key=self.prefix + key
+            )
+        except Exception as exc:
+            if reason(exc).split(":")[0] in {"404", "NoSuchKey", "NotFound"}:
+                return None
+            raise BucketError(f"cannot check {key}: {reason(exc)}") from None
+        return head

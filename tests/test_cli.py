@@ -8,7 +8,7 @@ from typer.testing import CliRunner
 from fakes import COMMIT, INFO, FakeHub, FakeSandbox, content, file
 from lazaret_ml import __version__, cli
 from lazaret_ml.cli import TESTING_WARNING, app
-from lazaret_ml.config import load_settings
+from lazaret_ml.config import SECRET_NAMES, load_settings
 from lazaret_ml.hub.client import HubError
 
 CONFIG = """
@@ -29,7 +29,7 @@ REAL_HUB_FACTORY = cli._hub
 
 @pytest.fixture
 def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    for name in ("HF_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "REVIEW_MODEL_API_KEY"):
+    for name in SECRET_NAMES:
         monkeypatch.delenv(name, raising=False)
     path = tmp_path / "lazaret.yaml"
     path.write_text(CONFIG, encoding="utf-8")
