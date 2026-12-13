@@ -43,6 +43,16 @@ sudo apt-get install -y runsc
 
 # Adds the "runsc" runtime to /etc/docker/daemon.json.
 sudo runsc install
+
+echo "== Monitoring"
+# A second runtime, runsc-monitor, reports what happens inside each container
+# (programs started, connections, file opens) to a socket Lazaret listens on.
+# Containers on this runtime refuse to start if nothing is listening.
+here="$(cd "$(dirname "$0")" && pwd)"
+sudo install -d -m 0755 /etc/lazaret
+sudo install -m 0644 "$here/gvisor-trace.json" /etc/lazaret/gvisor-trace.json
+sudo install -d -m 0750 -o "$USER" -g "$(id -gn)" /var/lib/lazaret
+sudo runsc install --runtime=runsc-monitor -- --pod-init-config=/etc/lazaret/gvisor-trace.json
 sudo systemctl restart docker
 
 echo "== Check"
@@ -50,6 +60,7 @@ sudo docker info --format '{{json .Runtimes}}' | grep -q '"runsc"' && echo "runs
 sudo docker run --rm --runtime=runsc hello-world >/dev/null && echo "hello-world under gVisor: ok"
 # Inside gVisor the kernel version ends in -gvisor, not the host kernel's.
 echo "kernel inside the sandbox: $(sudo docker run --rm --runtime=runsc alpine uname -r)"
+sudo docker info --format '{{json .Runtimes}}' | grep -q '"runsc-monitor"' && echo "runsc-monitor runtime: registered"
 
 echo
 echo "Done. Run 'wsl --shutdown' from Windows (or log out and back in) so the docker group applies."

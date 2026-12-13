@@ -5,10 +5,21 @@ from pathlib import Path
 
 import pytest
 
-from fakes import COMMIT, CONFIG, FakeHub, FakeSandbox, git_blob
+from fakes import (
+    COMMIT,
+    CONFIG,
+    DOWNLOAD_CID,
+    SELFTEST_CID,
+    FakeHub,
+    FakeSandbox,
+    download_events,
+    git_blob,
+    selftest_events,
+)
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.download import files_to_download, run_download
 from lazaret_ml.hub import HubError
+from lazaret_ml.monitor import Event, MonitorReport
 from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
 from lazaret_ml.source import parse_model_ref
 
@@ -74,7 +85,7 @@ def test_clean_download_passes(tmp_path: Path) -> None:
     sandbox = FakeSandbox(contents=dict(CONTENTS))
     run = download(tmp_path, sandbox=sandbox)
     assert statuses(run) == dict.fromkeys(
-        ["sandbox", "download", "hashes", "files", "egress"], Status.PASSED
+        ["sandbox", "download", "hashes", "files", "egress", "activity"], Status.PASSED
     )
     assert run.step("download").status is Status.PASSED
     assert all(f.downloaded for f in run.files)
@@ -259,3 +270,93 @@ def test_downloaded_run_is_still_blocked_until_later_steps(tmp_path: Path) -> No
     run = download(tmp_path)
     run.step("resolve").status = Status.PASSED
     assert "step scan is pending" in run.promotion_blockers()
+
+
+def test_monitor_that_missed_the_selftest_probes_is_blind(tmp_path: Path) -> None:
+    events = [e for e in selftest_events() if e.kind != "connect"]
+    sandbox = FakeSandbox(contents=dict(CONTENTS), selftest_report=MonitorReport(events=events))
+    run = download(tmp_path, sandbox=sandbox)
+    assert statuses(run)["sandbox"] is Status.FAILED
+    assert "connect:169.254.169.254:80" in details(run)["sandbox"]
+    assert len(sandbox.jobs) == 1
+
+
+@pytest.mark.parametrize(
+    ("report", "reason"),
+    [
+        (MonitorReport(), "no events from the container"),
+        (MonitorReport(events=selftest_events(), dropped=3), "3 event(s) dropped"),
+        (MonitorReport(events=selftest_events(), errors=["DecodeError: bad varint"]), "bad varint"),
+    ],
+)
+def test_blind_monitor_fails_the_sandbox_check(
+    tmp_path: Path, report: MonitorReport, reason: str
+) -> None:
+    run = download(tmp_path, sandbox=FakeSandbox(contents=dict(CONTENTS), selftest_report=report))
+    assert statuses(run)["sandbox"] is Status.FAILED
+    assert reason in details(run)["sandbox"]
+
+
+def test_events_from_other_containers_do_not_count(tmp_path: Path) -> None:
+    events = [Event(e.kind, "9" * 64, e.process, e.detail) for e in selftest_events()]
+    sandbox = FakeSandbox(contents=dict(CONTENTS), selftest_report=MonitorReport(events=events))
+    run = download(tmp_path, sandbox=sandbox)
+    assert "no events from the container" in details(run)["sandbox"]
+
+
+def with_download_events(*extra: Event) -> FakeSandbox:
+    report = MonitorReport(events=[*download_events(), *extra])
+    return FakeSandbox(contents=dict(CONTENTS), download_report=report)
+
+
+@pytest.mark.parametrize(
+    ("event", "finding"),
+    [
+        (
+            Event("exec", DOWNLOAD_CID, "python", {"path": "/bin/sh", "argv": ["sh", "-c", "id"]}),
+            "started a program: /bin/sh (sh -c id)",
+        ),
+        (Event("process", DOWNLOAD_CID, "python", {"flags": 17}), "python created a new process"),
+        (
+            Event("connect", DOWNLOAD_CID, "python", {"address": "169.254.169.254:80"}),
+            "python connected to 169.254.169.254:80",
+        ),
+        (
+            Event("connect", DOWNLOAD_CID, "python", {"address": "unix:/var/run/docker.sock"}),
+            "python connected to unix:/var/run/docker.sock",
+        ),
+        (
+            Event("open", DOWNLOAD_CID, "python", {"path": "/etc/cron.d/x", "flags": 0o101}),
+            "python opened /etc/cron.d/x for writing",
+        ),
+        (
+            Event("open", DOWNLOAD_CID, "python", {"path": "/proc/1/environ", "flags": 0}),
+            "python read /proc/1/environ",
+        ),
+        (
+            Event("socket", DOWNLOAD_CID, "python", {"family": "netlink"}),
+            "python opened a netlink socket",
+        ),
+        (
+            Event("bind", DOWNLOAD_CID, "python", {"address": "0.0.0.0:4444"}),
+            "python bound a socket to 0.0.0.0:4444",
+        ),
+    ],
+)
+def test_suspicious_activity_fails(tmp_path: Path, event: Event, finding: str) -> None:
+    run = download(tmp_path, sandbox=with_download_events(event))
+    assert statuses(run)["activity"] is Status.FAILED
+    assert finding in details(run)["activity"]
+    assert run.step("download").status is Status.FAILED
+
+
+def test_blind_download_monitor_fails_activity(tmp_path: Path) -> None:
+    sandbox = FakeSandbox(contents=dict(CONTENTS), download_report=MonitorReport(dropped=1))
+    run = download(tmp_path, sandbox=sandbox)
+    assert details(run)["activity"].startswith("monitor is blind")
+
+
+def test_clean_activity_summary(tmp_path: Path) -> None:
+    run = download(tmp_path)
+    assert details(run)["activity"].startswith("nothing unexpected (")
+    assert SELFTEST_CID != DOWNLOAD_CID

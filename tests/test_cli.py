@@ -266,6 +266,7 @@ def test_request_downloads_into_the_run_folder(config: Path, fake_sandbox: FakeS
         "hashes",
         "files",
         "egress",
+        "activity",
     ]
     quarantine = config.parent / "runs" / data["run_id"] / "quarantine" / "files"
     assert (quarantine / "model.safetensors").read_bytes() == content("model.safetensors")

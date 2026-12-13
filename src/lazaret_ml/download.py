@@ -9,6 +9,10 @@ Checks:
   at the pinned commit: sha256 for large (LFS) files, the git blob id for the rest.
 - ``files``: quarantine holds exactly the expected files: nothing extra, no links.
 - ``egress``: every connection the download tried went to Hugging Face.
+- ``activity``: what gVisor saw inside the download container: no programs started, no
+  new processes, no connections except to the proxy, no writes outside quarantine, no
+  reads of secrets. A monitor that saw nothing, dropped events or errored is blind, and
+  blind is a fail.
 
 The files are written and hashed, never parsed. A failure in any check is never a pass;
 a sandbox that cannot be set up is a setup failure, and nothing falls back to the host.
@@ -24,11 +28,14 @@ from typing import Any
 
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub import HubClient, HubError, resolve_url
+from lazaret_ml.monitor import MonitorReport, blind_reason, findings, summary
 from lazaret_ml.runs import Check, PinnedFile, RunState, Status
-from lazaret_ml.sandbox import Sandbox, SandboxSetupError
+from lazaret_ml.sandbox import Sandbox, SandboxSetupError, TaskOutput
 
 FILES_DIR = "files"
-CHECKS = ("sandbox", "download", "hashes", "files", "egress")
+CHECKS = ("sandbox", "download", "hashes", "files", "egress", "activity")
+# What the self-test does on purpose. If the monitor did not see these, it is blind.
+SELFTEST_PROBES = ("connect:169.254.169.254:80", "write:/etc/lazaret-selftest")
 # Small files of gated models are fetched by the host, as bytes only, up to this size.
 HOST_FETCH_MAX_BYTES = 10 * 1024 * 1024
 GB = 1024**3
@@ -92,7 +99,10 @@ def run_download(
         record("sandbox", _Outcome(Status.FAILED, f"setup: {exc}"))
         not_run("no sandbox")
         return
-    record("sandbox", _selftest_outcome(description, selftest.result, selftest.error))
+    outcome = _selftest_outcome(description, selftest.result, selftest.error)
+    if outcome.status is Status.PASSED:
+        outcome = _monitor_sees(selftest, outcome)
+    record("sandbox", outcome)
     if results["sandbox"].status is Status.FAILED:
         not_run("sandbox self-test failed")
         return
@@ -124,6 +134,7 @@ def run_download(
     # 3. Download in the sandbox; small gated files as bytes on the host.
     errors: list[str] = []
     proxy_log: list[dict[str, Any]] = []
+    activity = _Outcome(Status.PASSED, "nothing ran in the sandbox: no files to fetch")
     if jobs:
         try:
             output = sandbox.run_task({"task": "download", "files": jobs}, quarantine, egress=True)
@@ -132,6 +143,7 @@ def run_download(
             not_run("no sandbox")
             return
         proxy_log = output.proxy_log
+        activity = _check_activity(output)
         if output.error or output.result is None:
             errors.append(output.error or "no result")
         else:
@@ -154,6 +166,7 @@ def run_download(
     record("hashes", _check_hashes(wanted, quarantine / FILES_DIR))
     record("files", _check_files(wanted, quarantine))
     record("egress", _check_egress(proxy_log))
+    record("activity", activity)
 
     verified = results["hashes"].status is Status.PASSED
     for file in wanted:
@@ -180,6 +193,40 @@ def _selftest_outcome(
         return _Outcome(Status.FAILED, "self-test failed: " + "; ".join(failed or ["not ok"]))
     kernel = next((c.get("detail") for c in checks if c.get("name") == "gvisor"), "")
     return _Outcome(Status.PASSED, f"{description}; {kernel}; {len(checks)} self-checks passed")
+
+
+def _monitor_sees(selftest: TaskOutput, passed: _Outcome) -> _Outcome:
+    """The self-test probes on purpose; a monitor that missed them is blind."""
+    report = selftest.monitor or MonitorReport()
+    events = report.for_container(selftest.container_id) if selftest.container_id else []
+    blind = blind_reason(report, events)
+    if blind is None:
+        seen = set()
+        for event in events:
+            if event.kind == "connect":
+                seen.add(f"connect:{event.detail.get('address')}")
+            elif event.kind == "open" and int(event.detail.get("flags", 0)) & 0o3:
+                seen.add(f"write:{event.detail.get('path')}")
+        missing = [probe for probe in SELFTEST_PROBES if probe not in seen]
+        if missing:
+            blind = "did not see the self-test's probes: " + ", ".join(missing)
+    if blind is not None:
+        return _Outcome(Status.FAILED, f"monitor is blind: {blind}")
+    return _Outcome(Status.PASSED, f"{passed.detail}; monitor saw the self-test's probes")
+
+
+def _check_activity(output: TaskOutput) -> _Outcome:
+    report = output.monitor or MonitorReport()
+    events = report.for_container(output.container_id) if output.container_id else []
+    blind = blind_reason(report, events)
+    if blind is not None:
+        return _Outcome(Status.FAILED, f"monitor is blind: {blind}")
+    allowed = frozenset({output.proxy_address}) if output.proxy_address else frozenset()
+    found = findings(events, allowed)
+    if found:
+        more = f" (+{len(found) - 5} more)" if len(found) > 5 else ""
+        return _Outcome(Status.FAILED, "; ".join(found[:5]) + more)
+    return _Outcome(Status.PASSED, f"nothing unexpected ({summary(events)})")
 
 
 def _host_fetch(
