@@ -42,6 +42,7 @@ from lazaret_ml.runs import (
     new_run,
 )
 from lazaret_ml.sandbox.docker import DockerSandbox, Sandbox, SandboxSetupError
+from lazaret_ml.sandbox.remote import SESSIONS_FILE, RemoteSandbox
 from lazaret_ml.steps.download import files_to_download, run_download
 from lazaret_ml.steps.gpu_test import run_gpu_test
 from lazaret_ml.steps.promote import run_promote
@@ -167,6 +168,7 @@ def request(
         _fail(str(exc), json_out)
 
     hub = _hub(settings)
+    sandbox: Sandbox | None = None
     try:
         run_resolve(run, settings.config, settings.secrets, hub)
         store.save(run)
@@ -192,6 +194,7 @@ def request(
         close = getattr(hub, "close", None)
         if close is not None:
             close()
+        _close_sandbox(sandbox)
 
     _report(run, settings, json_out)
     if not json_out and settings.config.gpu_test.provider == "none":
@@ -279,6 +282,8 @@ def sandbox_check(ctx: typer.Context, json_out: JsonOption = False) -> None:
             output = sandbox.run_task({"task": "selftest"}, Path(scratch) / "q", egress=True)
         except SandboxSetupError as exc:
             _fail(str(exc), json_out, code=1)
+        finally:
+            _close_sandbox(sandbox)
     result = output.result or {}
     raw = result.get("checks")
     checks: list[Any] = raw if isinstance(raw, list) else []
@@ -510,7 +515,23 @@ def _hub(settings: Settings) -> HubClient:
 
 def _sandbox(settings: Settings) -> Sandbox:
     """The sandbox for a command. Tests replace this."""
-    return DockerSandbox(settings.config.sandbox)
+    config = settings.config.sandbox
+    if config.provider == "local":
+        return DockerSandbox(config)
+    runs_dir = settings.config.runs_dir
+    if not runs_dir.is_absolute():
+        runs_dir = settings.config_path.parent / runs_dir
+    return RemoteSandbox(config, settings.secrets, log_path=runs_dir / SESSIONS_FILE)
+
+
+def _close_sandbox(sandbox: object) -> None:
+    """Destroy a remote sandbox's machine; say so loudly if that may have failed."""
+    close = getattr(sandbox, "close", None)
+    if close is None:
+        return
+    warning = close()
+    if warning:
+        typer.secho(warning, fg=typer.colors.RED, err=True)
 
 
 def _parse_skip(skip: str | None) -> list[StepId]:
