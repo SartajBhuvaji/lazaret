@@ -322,6 +322,33 @@ From a source checkout there is no published image: run `lazaret sandbox build` 
 After building, set `sandbox.image` to the printed tag to use your build over the
 published image.
 
+### On a remote machine
+
+With `sandbox.provider` set to `digitalocean` or `aws`, the sandbox runs on a fresh
+cloud machine instead of this one, so untrusted files never reach this machine's kernel.
+The first sandboxed task of a command creates the machine; it is destroyed when the
+command ends, whatever happens. If it cannot be destroyed, the command says so and names
+it.
+
+- The machine's boot script installs Docker, gVisor and the monitored runtime, the same
+  sandbox as `scripts/setup-wsl-sandbox.sh`, and schedules a shutdown after
+  `sandbox.max_minutes` (240 by default).
+- It runs the published worker image, pinned by digest, which it pulls from ghcr.io. A
+  source checkout must set `sandbox.image` to an image pinned by digest.
+- It gets no secrets. Lazaret copies its own code to it and drives its sandbox over SSH,
+  checking the host key it handed out at boot.
+- The quarantine is kept on both sides: new or changed files go up before each task, and
+  come back after a writable one, each checked against the SHA-256 the machine reported.
+  Promotion still runs on this machine, so the model's bytes come back here.
+- `digitalocean` needs `DIGITALOCEAN_TOKEN` and `pip install lazaret-ml[digitalocean]`
+  (default size `s-4vcpu-8gb`, Ubuntu 24.04). `aws` uses this machine's AWS
+  credentials and `pip install lazaret-ml[aws]`, and needs `sandbox.aws.security_group_id`
+  (default `m7i.xlarge`, Ubuntu 24.04, 100 GB disk).
+
+These are ordinary VMs, each with its own kernel under the provider's hypervisor; size
+them for the model, since the weight diff downloads its base model too. The provider,
+size and minutes go to `runs/gpu_sessions.jsonl`, not to run state.
+
 ## Usage
 
 Copy `lazaret.example.yaml` to `lazaret.yaml` and `.env.example` to `.env`, then:
