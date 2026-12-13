@@ -9,9 +9,11 @@ from fakes import ACCOUNT, COMMIT, CONFIG, INFO, NOW, FakeHub, file, sha256_of
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub import Account, HubError
 from lazaret_ml.resolve import (
+    MAX_CODE_FILES,
     TRAINING_LOG_KIND,
     alternative_format,
     classify,
+    kernel_loading,
     run_resolve,
     training_log,
 )
@@ -293,12 +295,15 @@ def test_weights_counted_by_format() -> None:
     )
 
 
+PLAIN_CODE = {"modeling_custom.py": b"import torch\n\nclass Model(torch.nn.Module):\n    pass\n"}
+
+
 def test_python_file_is_a_remote_code_warning() -> None:
     info = replace(INFO, files=(*INFO.files, file("modeling_custom.py")))
-    run = resolve(FakeHub(info=info))
+    run = resolve(FakeHub(info=info, small=dict(PLAIN_CODE)))
     status, detail = check(run, "remote-code")
     assert status is Status.WARNING
-    assert "modeling_custom.py" in detail
+    assert detail == "remote code needs human sign-off: modeling_custom.py"
     assert run.stopped is None
     assert run.step("resolve").status is Status.WARNING
 
@@ -316,7 +321,7 @@ def test_tokenizer_auto_map_is_a_remote_code_warning() -> None:
 
 def test_warning_run_needs_sign_off() -> None:
     info = replace(INFO, files=(*INFO.files, file("modeling_custom.py")))
-    run = resolve(FakeHub(info=info))
+    run = resolve(FakeHub(info=info, small=dict(PLAIN_CODE)))
     assert "1 warning(s) need sign-off (0/1 approvals)" in run.promotion_blockers()
 
 
@@ -519,3 +524,79 @@ def test_gated_and_private_recorded() -> None:
     run = resolve(FakeHub(info=replace(INFO, gated=True, private=True)))
     assert run.source.gated is True
     assert run.source.private is True
+
+
+# -- custom kernel loading ----------------------------------------------------------------
+
+KERNEL_SNIPPETS = {
+    "get_kernel": b"from kernels import get_kernel\nact = get_kernel('kernels-community/activation')\n",
+    "use_kernel_forward_from_hub": b"@use_kernel_forward_from_hub('RMSNorm')\nclass Norm: ...\n",
+    "cpp_extension": b"from torch.utils.cpp_extension import load\nops = load('x', ['x.cu'])\n",
+    "load_inline": b"from torch.utils import cpp_extension as c\nm = c.load_inline('m', src)\n",
+    "load_library": b"import torch\ntorch.ops.load_library('libfused.so')\n",
+    "triton": b"import triton\n\n@triton.jit\ndef add(x_ptr): ...\n",
+    "cupy kernel": b"import cupy\nk = cupy.RawKernel(src, 'k')\n",
+    "ctypes": b"import ctypes\nlib = ctypes.CDLL('./libx.so')\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(KERNEL_SNIPPETS))
+def test_kernel_loading_is_named_in_the_warning(name: str) -> None:
+    info = replace(INFO, files=(*INFO.files, file("modeling_custom.py")))
+    hub = FakeHub(info=info, small={"modeling_custom.py": KERNEL_SNIPPETS[name]})
+    run = resolve(hub)
+    status, detail = check(run, "remote-code")
+    assert status is Status.WARNING
+    assert "loads custom kernels: modeling_custom.py (" in detail
+    assert name in detail
+    assert ("fetch_small", "modeling_custom.py") in hub.calls
+    assert run.stopped is None
+
+
+def test_hub_kernel_repo_is_named() -> None:
+    info = replace(INFO, files=(*INFO.files, file("modeling_custom.py")))
+    small = {"modeling_custom.py": KERNEL_SNIPPETS["get_kernel"]}
+    detail = check(resolve(FakeHub(info=info, small=small)), "remote-code")[1]
+    assert "kernels-community/activation" in detail
+
+
+def test_kernel_repo_in_config_is_a_warning() -> None:
+    info = replace(INFO, config={"kernel": {"repo": "kernels-community/flash-attn"}})
+    status, detail = check(resolve(FakeHub(info=info)), "remote-code")
+    assert status is Status.WARNING
+    assert (
+        detail
+        == "needs human sign-off: loads custom kernels: config.json (kernels-community/flash-attn)"
+    )
+
+
+def test_plain_code_is_not_flagged_as_kernels() -> None:
+    text = "def kernel_size(x):\n    # uses no ctypes_like names\n    return x.kernels\n"
+    assert kernel_loading(text) == []
+
+
+def test_unreadable_code_fails_the_check() -> None:
+    info = replace(INFO, files=(*INFO.files, file("modeling_custom.py")))
+    status, detail = check(resolve(FakeHub(info=info)), "remote-code")
+    assert status is Status.FAILED
+    assert detail.startswith("cannot read modeling_custom.py to check for kernels")
+
+
+def test_too_many_code_files_fail_the_check() -> None:
+    many = tuple(file(f"code/m{i}.py") for i in range(MAX_CODE_FILES + 1))
+    info = replace(INFO, files=(*INFO.files, *many))
+    status, detail = check(resolve(FakeHub(info=info)), "remote-code")
+    assert status is Status.FAILED
+    assert "cannot be checked for kernels" in detail
+
+
+@pytest.mark.parametrize(
+    "path", ["kernels/fused.so", "csrc/attn.cu", "build/k.ptx", "build/k.cubin", "lib/x.dll"]
+)
+def test_compiled_kernel_files_still_fail_resolve(path: str) -> None:
+    info = replace(INFO, files=(*INFO.files, file(path)))
+    run = resolve(FakeHub(info=info))
+    status, detail = check(run, "formats")
+    assert status is Status.FAILED
+    assert path in detail
+    assert run.stopped is not None

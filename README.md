@@ -53,6 +53,15 @@ processes created, network connections and file opens. Starting any program, con
 anywhere but the proxy, writing outside quarantine or reading secrets fails the run. The
 self-test's own probes must show up in that report, so a monitor that sees nothing fails too.
 
+## Remote code and kernels
+
+Resolve treats `.py` files and `auto_map` as remote code, a warning that needs sign-off. It
+also reads the text of each `.py` file (never runs it) and names any code that loads custom
+kernels or native code: Hub kernel repos (`get_kernel`, `kernels-community/...`), compiled
+extensions (`cpp_extension`, `load_inline`, `torch.ops.load_library`), Triton or CuPy
+kernels, and `ctypes`. Compiled kernel files (`.so`, `.cu`, `.ptx`, `.cubin`, ...) fail
+resolve. Kernels that the serving stack itself ships are out of scope.
+
 ## Static scans
 
 Each scanner runs as its own container's program, with no network and quarantine mounted
