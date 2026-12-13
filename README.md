@@ -184,6 +184,29 @@ It is the only step with bucket credentials or the signing key, and it needs
    "Resource": "arn:aws:s3:::your-bucket/models/*"}
   ```
 
+## Verify
+
+Before using a promoted model, check it:
+
+```bash
+lazaret verify s3://your-bucket/models/org/model/<commit>/ --public-key signing.pub.pem --to ./model
+```
+
+It downloads the folder with read-only access (the default AWS credentials) and checks:
+
+- `promoted.json` is there and names this commit. Without it the promotion never finished.
+- The folder holds exactly the objects the marker lists, with those hashes.
+- The signature verifies against the public key, or against `--identity` and
+  `--oidc-issuer` for Sigstore, and covers every file in `model/`, `.gitattributes`
+  included. Without these options the signer comes from `signing.public_key_file` or
+  `signing.identity` in `lazaret.yaml`; with neither, the check fails as a setup problem.
+- The signed manifest names this model and commit, was written by a normal-mode run with
+  no failed, skipped or pending step, and lists exactly the files in `model/` with their
+  hashes.
+
+It exits 1 unless every check passes. With `--to`, the verified copy is kept there, and
+removed if anything fails.
+
 ## Running the sandbox
 
 This needs Linux. On Windows, use WSL2 with Ubuntu and run Lazaret inside it:
