@@ -11,6 +11,8 @@ Tasks:
 - ``download``: stream each file into ``/quarantine/files`` through the proxy, hashing
   as it goes. Files are written and hashed, never parsed. The host checks the hashes
   again itself; these are for the report.
+- ``headers``: strict safetensors header validation (see :mod:`lazaret_ml.headers`), with
+  quarantine mounted read-only.
 """
 
 from __future__ import annotations
@@ -28,6 +30,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+
+from lazaret_ml import headers
 
 QUARANTINE = Path("/quarantine")
 FILES_DIR = "files"
@@ -71,6 +75,7 @@ def selftest(
     connect: Connector = tcp_connect,
     kernel: str | None = None,
     uid: int | None = None,
+    quarantine_read_only: bool = False,
 ) -> list[Result]:
     environ = dict(os.environ) if environ is None else environ
     kernel = platform.release() if kernel is None else kernel
@@ -80,7 +85,9 @@ def selftest(
         Result("not-root", uid != 0, f"uid {uid}"),
         _no_secrets(environ),
         _read_only(read_only_probe),
-        _quarantine_writable(quarantine),
+        _quarantine_read_only(quarantine)
+        if quarantine_read_only
+        else _quarantine_writable(quarantine),
         _no_direct_network(connect),
     ]
     if proxy is not None:
@@ -117,6 +124,19 @@ def _quarantine_writable(quarantine: Path) -> Result:
     except OSError as exc:
         return Result("quarantine-writable", False, f"cannot write quarantine: {exc.strerror}")
     return Result("quarantine-writable", True, str(quarantine))
+
+
+def _quarantine_read_only(quarantine: Path) -> Result:
+    """Scanners must not be able to change the files they check."""
+    probe = quarantine / ".selftest"
+    try:
+        probe.write_text("x", encoding="utf-8")
+    except OSError:
+        if not quarantine.is_dir():
+            return Result("quarantine-read-only", False, "quarantine is not mounted")
+        return Result("quarantine-read-only", True, f"{quarantine} is read-only")
+    probe.unlink(missing_ok=True)
+    return Result("quarantine-read-only", False, f"could write {probe}")
 
 
 def _no_direct_network(connect: Connector) -> Result:
@@ -244,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
     task = job["task"]
     output: dict[str, Any]
     if task == "selftest":
-        checks = selftest(job.get("proxy"))
+        checks = selftest(job.get("proxy"), quarantine_read_only=bool(job.get("read_only")))
         output = {
             "task": task,
             "ok": all(c.ok for c in checks),
@@ -253,6 +273,8 @@ def main(argv: list[str] | None = None) -> int:
     elif task == "download":
         files = download(job["files"], job.get("proxy"))
         output = {"task": task, "ok": all(f.ok for f in files), "files": [asdict(f) for f in files]}
+    elif task == "headers":
+        output = {"task": task, **headers.validate(QUARANTINE / FILES_DIR, job["files"])}
     else:
         output = {"task": task, "ok": False, "error": f"unknown task {task!r}"}
     sys.stdout.write(json.dumps(output) + "\n")
