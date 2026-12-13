@@ -1,0 +1,306 @@
+"""Step 1, resolve and pin: Hub metadata only, nothing downloaded.
+
+Checks, in order:
+
+- ``commit``: the requested revision resolves to an exact commit hash, which is pinned.
+- ``access``: the model is not disabled, and a gated model has an ``HF_TOKEN``.
+- ``author``: the account exists. New accounts or namespaces, a repo newer than its
+  account, an author with no other models, or a name that looks like a well-known
+  org are warnings.
+- ``license``: allowed by policy.
+- ``formats``: every file is a supported, allowed format with a safe path.
+- ``remote-code``: ``.py`` files or ``auto_map`` are a warning that needs sign-off.
+
+A check that finds a problem with the model stops the run. A check that cannot run
+because of setup (Hub unreachable, missing token) is failed, and the run continues.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import PurePosixPath
+
+from lazaret_ml.config import Config, Secrets
+from lazaret_ml.hub import HubClient, HubError, ModelInfo, RepoFile
+from lazaret_ml.runs import Check, RunState, Status
+
+_COMMIT = re.compile(r"[0-9a-f]{40}")
+
+WEIGHT_FORMATS = {
+    ".safetensors": "safetensors",
+    ".gguf": "gguf",
+    ".bin": "pytorch-pickle",
+    ".pt": "pytorch-pickle",
+    ".pth": "pytorch-pickle",
+}
+# Config and tokenizer files. Parsed as data, never executed.
+DATA_SUFFIXES = frozenset({".json", ".txt", ".jinja", ".tiktoken"})
+DATA_NAMES = frozenset({"tokenizer.model", "spiece.model", "sentencepiece.bpe.model"})
+# Files no loader reads.
+DOC_SUFFIXES = frozenset({".md", ".png", ".jpg", ".jpeg", ".gif", ".webp"})
+DOC_NAMES = frozenset({".gitattributes", "license", "notice"})
+
+# Orgs whose names are worth impersonating. A close match that is not exact is a warning.
+KNOWN_AUTHORS = (
+    "meta-llama",
+    "facebook",
+    "google",
+    "mistralai",
+    "microsoft",
+    "Qwen",
+    "deepseek-ai",
+    "openai",
+    "openai-community",
+    "nvidia",
+    "apple",
+    "ibm-granite",
+    "allenai",
+    "tiiuae",
+    "HuggingFaceTB",
+    "stabilityai",
+    "EleutherAI",
+    "bigscience",
+    "CohereLabs",
+    "google-bert",
+    "sentence-transformers",
+    "unsloth",
+    "bartowski",
+    "TheBloke",
+    "lmstudio-community",
+    "ggml-org",
+)
+
+
+@dataclass
+class _Outcome:
+    status: Status
+    detail: str
+    stop: bool = False
+
+
+def run_resolve(
+    run: RunState,
+    config: Config,
+    secrets: Secrets,
+    hub: HubClient,
+    now: datetime | None = None,
+) -> None:
+    """Run every resolve check, record the results, and pin the commit."""
+    now = now or datetime.now(UTC)
+    step = run.step("resolve")
+    step.checks = []
+
+    def record(name: str, outcome: _Outcome) -> None:
+        step.checks.append(Check(name=name, status=outcome.status, detail=outcome.detail))
+        if outcome.stop and run.stopped is None:
+            run.stopped = f"resolve/{name}: {outcome.detail}"
+
+    try:
+        info = hub.model_info(run.source.repo_id, run.source.requested_revision)
+    except HubError as exc:
+        record("commit", _Outcome(Status.FAILED, str(exc), stop=True))
+        for name in ("access", "author", "license", "formats", "remote-code"):
+            record(name, _Outcome(Status.FAILED, "not run: model info unavailable"))
+        step.finish()
+        return
+
+    commit = _check_commit(run.source.repo_id, run.source.requested_revision, info)
+    record("commit", commit)
+    if commit.status is not Status.FAILED:
+        run.source.commit = info.commit
+
+    record("access", _check_access(info, secrets))
+    record("author", _check_author(run.source.repo_id, info, hub, config.policy.recent_days, now))
+    record("license", _check_license(info, config.policy.allowed_licenses))
+    record("formats", _check_formats(info.files, config.policy.allowed_formats))
+    record("remote-code", _check_remote_code(info))
+    step.finish()
+
+
+def _check_commit(repo_id: str, revision: str, info: ModelInfo) -> _Outcome:
+    if _COMMIT.fullmatch(revision) and info.commit != revision:
+        return _Outcome(
+            Status.FAILED, f"asked for commit {revision} but the Hub returned {info.commit}", True
+        )
+    detail = f"{revision} is {info.commit}"
+    if info.repo_id.lower() != repo_id.lower():
+        return _Outcome(Status.WARNING, f"{detail}; {repo_id} now redirects to {info.repo_id}")
+    return _Outcome(Status.PASSED, detail)
+
+
+def _check_access(info: ModelInfo, secrets: Secrets) -> _Outcome:
+    if info.disabled:
+        return _Outcome(Status.FAILED, "the model is disabled on the Hub", stop=True)
+    if info.gated and not secrets.is_set("HF_TOKEN"):
+        return _Outcome(Status.FAILED, "gated model: set HF_TOKEN for an account with access")
+    if info.gated:
+        return _Outcome(Status.PASSED, "gated model, HF_TOKEN set")
+    return _Outcome(Status.PASSED, "private" if info.private else "public")
+
+
+def _check_author(
+    repo_id: str, info: ModelInfo, hub: HubClient, recent_days: int, now: datetime
+) -> _Outcome:
+    owner = repo_id.split("/", 1)[0]
+    try:
+        account = hub.account(owner)
+    except HubError as exc:
+        return _Outcome(Status.FAILED, f"cannot check the author: {exc}")
+    if account is None:
+        return _Outcome(Status.FAILED, f"account {owner} does not exist", stop=True)
+
+    notes: list[str] = []
+    if info.author and info.author.lower() != owner.lower():
+        notes.append(f"the Hub lists the author as {info.author}, not {owner}")
+
+    born = account.created_at
+    if born is None:
+        try:
+            born = hub.oldest_model_created(owner)
+        except HubError as exc:
+            return _Outcome(Status.FAILED, f"cannot date the namespace: {exc}")
+        what = "oldest model in the namespace"
+    else:
+        what = "account"
+    if born is None:
+        notes.append("cannot tell how old the namespace is")
+    elif _days(born, now) < recent_days:
+        notes.append(f"{what} is {_days(born, now)} days old")
+
+    if account.created_at and info.created_at and info.created_at < account.created_at:
+        notes.append("the repo is older than the account, so the name may have been re-registered")
+    if info.created_at and _days(info.created_at, now) < recent_days:
+        notes.append(f"repo is {_days(info.created_at, now)} days old")
+    if account.num_models is not None and account.num_models <= 1:
+        notes.append("the author has no other models")
+    lookalike = _lookalike(owner)
+    if lookalike:
+        notes.append(f"{owner} looks like {lookalike}")
+
+    if notes:
+        return _Outcome(Status.WARNING, "; ".join(notes))
+    return _Outcome(Status.PASSED, f"{account.kind} {owner}")
+
+
+def _check_license(info: ModelInfo, allowed: Iterable[str]) -> _Outcome:
+    allowed_lower = {item.lower() for item in allowed}
+    license_ = info.license
+    if license_ and license_.lower() == "other" and info.license_name:
+        license_ = info.license_name
+    if not license_:
+        return _Outcome(Status.FAILED, "no license declared", stop=True)
+    if license_.lower() not in allowed_lower:
+        return _Outcome(Status.FAILED, f"license {license_} is not allowed by policy", stop=True)
+    return _Outcome(Status.PASSED, license_)
+
+
+def _check_formats(files: Iterable[RepoFile], allowed: Iterable[str]) -> _Outcome:
+    allowed_set = set(allowed)
+    unsafe: list[str] = []
+    unsupported: list[str] = []
+    not_allowed: list[str] = []
+    weights: dict[str, int] = {}
+
+    for file in files:
+        path = file.path
+        if not _safe_path(path):
+            unsafe.append(repr(path))
+            continue
+        kind = classify(path)
+        if kind is None:
+            unsupported.append(path)
+        elif kind in WEIGHT_FORMATS.values():
+            if kind not in allowed_set:
+                not_allowed.append(f"{path} ({kind})")
+            weights[kind] = weights.get(kind, 0) + 1
+
+    problems = []
+    if unsafe:
+        problems.append(f"unsafe file paths: {', '.join(sorted(unsafe))}")
+    if unsupported:
+        problems.append(f"not supported yet: {', '.join(sorted(unsupported))}")
+    if not_allowed:
+        problems.append(f"format not allowed by policy: {', '.join(sorted(not_allowed))}")
+    if not weights and not problems:
+        problems.append("no model weights found")
+    if problems:
+        return _Outcome(Status.FAILED, "; ".join(problems), stop=True)
+    return _Outcome(
+        Status.PASSED, ", ".join(f"{count} {kind}" for kind, count in sorted(weights.items()))
+    )
+
+
+def _check_remote_code(info: ModelInfo) -> _Outcome:
+    found = sorted(f.path for f in info.files if f.path.lower().endswith(".py"))
+    if "auto_map" in info.config:
+        found.append("auto_map in config.json")
+    tokenizer_config = info.config.get("tokenizer_config")
+    if isinstance(tokenizer_config, dict) and "auto_map" in tokenizer_config:
+        found.append("auto_map in tokenizer_config.json")
+    if found:
+        return _Outcome(Status.WARNING, f"remote code needs human sign-off: {', '.join(found)}")
+    return _Outcome(Status.PASSED, "no remote code")
+
+
+def classify(path: str) -> str | None:
+    """Return the file's kind: a weight format, ``data``, ``docs``, ``code``, or None."""
+    pure = PurePosixPath(path)
+    name = pure.name.lower()
+    suffix = pure.suffix.lower()
+    if suffix in WEIGHT_FORMATS:
+        return WEIGHT_FORMATS[suffix]
+    if suffix == ".py":
+        return "code"
+    if suffix in DATA_SUFFIXES or name in DATA_NAMES:
+        return "data"
+    if suffix in DOC_SUFFIXES or name in DOC_NAMES or pure.stem.lower() in DOC_NAMES:
+        return "docs"
+    return None
+
+
+def _safe_path(path: str) -> bool:
+    if not path or len(path) > 512 or "\\" in path or ":" in path:
+        return False
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+        return False
+    if path.startswith("/"):
+        return False
+    return all(part not in {"", ".", ".."} for part in path.split("/"))
+
+
+def _lookalike(owner: str) -> str | None:
+    for known in KNOWN_AUTHORS:
+        if owner.lower() == known.lower():
+            return None
+    folded = _fold(owner)
+    for known in KNOWN_AUTHORS:
+        if folded == _fold(known) or (
+            len(known) >= 5 and _within_one_edit(owner.lower(), known.lower())
+        ):
+            return known
+    return None
+
+
+def _fold(name: str) -> str:
+    """Collapse characters that are easy to confuse, and separators."""
+    name = name.lower().replace("rn", "m").replace("vv", "w")
+    name = name.translate(str.maketrans("01i|5", "ollls"))
+    return re.sub(r"[-_.]", "", name)
+
+
+def _within_one_edit(a: str, b: str) -> bool:
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b, strict=True)) == 1
+    short, long_ = sorted((a, b), key=len)
+    return any(long_[:i] + long_[i + 1 :] == short for i in range(len(long_)))
+
+
+def _days(then: datetime, now: datetime) -> int:
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=UTC)
+    return max(0, (now - then).days)
