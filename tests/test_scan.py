@@ -337,16 +337,21 @@ def activity_run(tmp_path: Path, events: list[Event], scanner: str = "modelaudit
 UNAME = {"path": "/usr/bin/uname", "argv": ["uname", "-p"]}
 
 
-def test_modelscan_may_run_uname(tmp_path: Path) -> None:
-    events = [Event("process", "", "modelscan"), Event("exec", "", "uname", UNAME)]
-    run = activity_run(tmp_path, events, "modelscan")
+@pytest.mark.parametrize("scanner", ["modelscan", "modelaudit"])
+def test_scanners_may_run_uname(tmp_path: Path, scanner: str) -> None:
+    events = [Event("process", "", scanner), Event("exec", "", "uname", UNAME)]
+    run = activity_run(tmp_path, events, scanner)
     assert statuses(run)["activity"] is Status.PASSED, details(run)
 
 
 @pytest.mark.parametrize(
     ("scanner", "event", "message"),
     [
-        ("modelaudit", Event("exec", "", "uname", UNAME), "modelaudit: started a program"),
+        (
+            "modelaudit",
+            Event("exec", "", "uname", {"path": "/usr/bin/uname", "argv": ["uname", "-a"]}),
+            "modelaudit: started a program: /usr/bin/uname (uname -a)",
+        ),
         (
             "modelscan",
             Event("exec", "", "sh", {"path": "/bin/sh", "argv": ["sh", "-c", "id"]}),

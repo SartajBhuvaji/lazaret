@@ -4,8 +4,11 @@ Skipped unless LAZARET_SANDBOX_TESTS=1. Needs Docker with the runsc runtime; see
 scripts/setup-wsl-sandbox.sh. Run with ``tox -e sandbox``.
 """
 
+import io
 import os
+import struct
 import subprocess
+import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -17,8 +20,9 @@ from lazaret_ml.download import run_download
 from lazaret_ml.hub import HttpHubClient
 from lazaret_ml.monitor import Monitor, blind_reason, findings
 from lazaret_ml.resolve import _pin_files
-from lazaret_ml.runs import Mode, RunState, Status, new_run
+from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
 from lazaret_ml.sandbox import MONITORED_RUNTIME, DockerSandbox
+from lazaret_ml.scan import run_scan
 from lazaret_ml.source import parse_model_ref
 
 pytestmark = [
@@ -148,3 +152,91 @@ def test_monitor_catches_a_hostile_container(sandbox: DockerSandbox, tmp_path: P
     assert "read /etc/shadow" in found
     assert "opened /etc/cron.d/evil for writing" in found
     assert "connected to 169.254.169.254:80" in found
+
+
+# Synthetic samples for the scanners. The pickle calls os.system("true") when loaded;
+# it is never loaded, only scanned.
+EVIL_PICKLE = b"\x80\x02cposix\nsystem\nq\x00X\x04\x00\x00\x00trueq\x01\x85q\x02Rq\x03."
+CLEAN_PICKLE = b"\x80\x02}q\x00X\x01\x00\x00\x00aq\x01K\x01s."
+
+
+def torch_zip(pickle_bytes: bytes) -> bytes:
+    """The zip layout torch.save writes, holding the given pickle."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("archive/data.pkl", pickle_bytes)
+        archive.writestr("archive/version", "3\n")
+    return buffer.getvalue()
+
+
+def safetensors_bytes(extra: bytes = b"") -> bytes:
+    header = b'{"w":{"dtype":"F32","shape":[2,2],"data_offsets":[0,16]}}'
+    return struct.pack("<Q", len(header)) + header + bytes(16) + extra
+
+
+def gguf_bytes(extra: bytes = b"") -> bytes:
+    def text(s: str) -> bytes:
+        return struct.pack("<Q", len(s)) + s.encode()
+
+    kv = text("general.architecture") + struct.pack("<I", 8) + text("llama")
+    return b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + kv + extra
+
+
+def scan_run(
+    sandbox: DockerSandbox, tmp_path: Path, files: dict[str, tuple[str, bytes]]
+) -> RunState:
+    run = new_run(parse_model_ref("org/model"), Mode.NORMAL, skip=None)
+    run.step("download").status = Status.PASSED
+    quarantine = tmp_path / "quarantine"
+    for path, (kind, data) in files.items():
+        target = quarantine / "files" / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        run.files.append(
+            PinnedFile(path=path, size=len(data), blob_id="0" * 40, kind=kind, downloaded=True)
+        )
+    run_scan(run, CONFIG, sandbox, quarantine)
+    return run
+
+
+def scan_results(run: RunState) -> dict[str, tuple[Status, str]]:
+    return {c.name: (c.status, c.detail) for c in run.step("scan").checks}
+
+
+def test_scan_step_passes_clean_files(sandbox: DockerSandbox, tmp_path: Path) -> None:
+    run = scan_run(
+        sandbox,
+        tmp_path,
+        {
+            "pytorch_model.bin": ("pytorch-pickle", torch_zip(CLEAN_PICKLE)),
+            "model.safetensors": ("safetensors", safetensors_bytes()),
+        },
+    )
+    results = scan_results(run)
+    assert {name: status for name, (status, _) in results.items()} == dict.fromkeys(
+        results, Status.PASSED
+    ), results
+    assert set(run.scanners) == {"modelscan", "modelaudit"}
+
+
+def test_scan_step_catches_synthetic_threats(sandbox: DockerSandbox, tmp_path: Path) -> None:
+    run = scan_run(
+        sandbox,
+        tmp_path,
+        {
+            "pytorch_model.bin": ("pytorch-pickle", torch_zip(EVIL_PICKLE)),
+            "model.safetensors": ("safetensors", safetensors_bytes(b"MZ hidden")),
+            "model.gguf": ("gguf", gguf_bytes(bytes(64) + b"MZ hidden payload")),
+        },
+    )
+    results = scan_results(run)
+    assert results["sandbox"][0] is Status.PASSED, results
+    assert results["headers"][0] is Status.FAILED
+    assert "9 bytes after the last tensor" in results["headers"][1]
+    assert results["modelscan"][0] is Status.FAILED
+    assert "system" in results["modelscan"][1]
+    assert results["modelaudit"][0] is Status.FAILED
+    assert results["gguf-radar"][0] in {Status.WARNING, Status.FAILED}
+    assert results["coverage"][0] is Status.PASSED, results["coverage"]
+    # The scanners themselves did nothing they should not.
+    assert results["activity"][0] is Status.PASSED, results["activity"]

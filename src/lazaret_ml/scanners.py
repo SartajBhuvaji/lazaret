@@ -32,6 +32,9 @@ MAX_FINDINGS = 200
 
 # File kinds each scanner must cover when they are present.
 PICKLE = "pytorch-pickle"
+# Python's platform module runs `uname -p` the first time it is asked for the CPU type.
+# Both ModelScan and ModelAudit do this. The exact command line is allowed, nothing else.
+PLATFORM_UNAME: Programs = frozenset({("uname", "-p")})
 
 
 @dataclass(frozen=True)
@@ -114,8 +117,7 @@ class ModelScan:
     """protectai/modelscan: pickle, PyTorch, Keras .h5/.keras, TensorFlow SavedModel."""
 
     name = "modelscan"
-    # Python's platform module runs `uname -p` the first time it is asked for the CPU.
-    allowed_programs: Programs = frozenset({("uname", "-p")})
+    allowed_programs: Programs = PLATFORM_UNAME
     suffixes = (".bin", ".pt", ".pth", ".pkl", ".pickle", ".ckpt", ".h5", ".keras", ".pb")
     # 0 clean, 1 issues found, 3 no supported files. 2 (errors) and 4 (usage) are errors.
     exit_codes = frozenset({0, 1, 3})
@@ -167,7 +169,7 @@ class ModelAudit:
     """promptfoo/modelaudit: most formats, including ONNX, TF Lite, Flax, GGUF, safetensors."""
 
     name = "modelaudit"
-    allowed_programs: Programs = frozenset()
+    allowed_programs: Programs = PLATFORM_UNAME
     env: ClassVar[dict[str, str]] = {}
     # 0 clean, 1 issues found. 2 means errors during the scan.
     exit_codes = frozenset({0, 1})
