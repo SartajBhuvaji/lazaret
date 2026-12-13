@@ -9,6 +9,8 @@ id_*
 
 # local-only notes, never pushed
 CLAUDE.md
+CLAUDE.local.md
+.claude/
 SPEC.md
 
 # python
