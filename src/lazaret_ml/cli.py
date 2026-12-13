@@ -55,6 +55,7 @@ from lazaret_ml.verify import (
     parse_location,
     verify_promoted,
 )
+from lazaret_ml.weight_diff_step import run_weight_diff
 
 TESTING_WARNING = "Testing, not promotable"
 
@@ -175,6 +176,8 @@ def request(
         store.save(run)
         templates_dir = store.path(run.run_id).parent / "templates"
         run_template(run, settings.config, hub, sandbox, quarantine, templates_dir)
+        store.save(run)
+        run_weight_diff(run, settings.config, settings.secrets, hub, sandbox, quarantine)
         store.save(run)
         run_rebuild(run, sandbox, quarantine)
         store.save(run)

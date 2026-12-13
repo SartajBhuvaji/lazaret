@@ -15,6 +15,7 @@ from lazaret_ml.rebuild import rebuild_one, run_jobs, verify_one
 from lazaret_ml.sandbox import ProgramOutput, SandboxSetupError, TaskOutput
 from lazaret_ml.scanners import ModelScan
 from lazaret_ml.templates import check_files
+from lazaret_ml.weightdiff import compare
 
 NOW = datetime(2026, 12, 12, tzinfo=UTC)
 COMMIT = "607a30d783dfa663caf39e06633721c8d4cfcd7e"
@@ -199,6 +200,9 @@ class FakeSandbox:
     """Writes ``contents`` into quarantine as if the worker had downloaded them."""
 
     contents: dict[str, bytes] = field(default_factory=dict)
+    # What a download into quarantine base/ (the weight diff's base model) fetches.
+    base_contents: dict[str, bytes] = field(default_factory=dict)
+    weight_diff_result: dict[str, Any] | None = None
     setup_error: str | None = None
     selftest: dict[str, Any] = field(default_factory=lambda: SELFTEST_OK)
     proxy_log: list[dict[str, Any]] = field(default_factory=lambda: list(HUB_LOG))
@@ -297,16 +301,25 @@ class FakeSandbox:
             }
             events = [Event("start", "h" * 64, "python")]
             return TaskOutput(result, monitor=MonitorReport(events=events), container_id="h" * 64)
+        if job["task"] == "weight-diff":
+            result = self.weight_diff_result or {
+                "task": "weight-diff",
+                **compare(quarantine / "files", job["candidate"], quarantine / "base", job["base"]),
+            }
+            events = [Event("start", "w" * 64, "python")]
+            return TaskOutput(result, monitor=MonitorReport(events=events), container_id="w" * 64)
         if job["task"] == "selftest":
             return TaskOutput(
                 self.selftest, monitor=self.selftest_report, container_id=SELFTEST_CID
             )
         results = []
+        dest = job.get("dest", "files")
+        contents = self.base_contents if dest == "base" else self.contents
         for spec in job["files"]:
-            path = quarantine / "files" / spec["path"]
+            path = quarantine / dest / spec["path"]
             path.parent.mkdir(parents=True, exist_ok=True)
-            if spec["path"] in self.contents:
-                path.write_bytes(self.contents[spec["path"]])
+            if spec["path"] in contents:
+                path.write_bytes(contents[spec["path"]])
                 results.append({"path": spec["path"], "ok": True})
             else:
                 results.append({"path": spec["path"], "ok": False, "error": "HTTP 404"})

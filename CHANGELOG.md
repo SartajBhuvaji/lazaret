@@ -5,6 +5,15 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Step 5, the weight diff. For a fine-tune, the base model its card names is pinned,
+  downloaded in the sandbox and compared tensor by tensor. A model whose weights do not
+  come from that base, a matrix that changed far more than the same matrix in other
+  layers, and a change concentrated in one direction (a rank-one edit) are warnings. When the diff cannot apply (no base named, a merge, GGUF, adapters,
+  pre-quantised weights, a missing or very large base) it is recorded as "not applicable",
+  a warning that needs sign-off.
+
 ## [0.12.0] - 2026-12-13
 
 ### Added

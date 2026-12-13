@@ -1,0 +1,400 @@
+"""Step 5: compare a fine-tune's weights with the base model it names.
+
+For a fine-tune whose model card names one base model, the base's safetensors weights
+are pinned to a commit and downloaded into quarantine ``base/`` by the same sandboxed
+download as step 2. A second container, with quarantine read-only, compares every
+tensor the two share (see :mod:`lazaret_ml.weightdiff`); then ``base/`` is deleted.
+
+Checks:
+
+- ``base``: which base model, pinned to which commit. When the diff cannot apply, this
+  is the only check, and it is a warning that needs sign-off, so leaving ``base_model``
+  out of a model card does not quietly skip the diff. It cannot apply to: no base model
+  named, several (a merge), the model itself, a missing base, weights that are not
+  top-level safetensors (GGUF, pickle), PEFT adapters, pre-quantised weights, or a base
+  larger than ``weight_diff.max_base_gb``.
+- ``download``: the base was fetched in the sandbox and matches its pinned commit, with
+  the same checks as step 2 (self-test, hashes, files, egress, activity).
+- ``diff``: the comparison ran, and how many tensors it covered.
+- ``lineage``: the weights measurably come from the named base: most tensors match by
+  name and shape, and the median cosine similarity of the matrices is high. A model that
+  names a base it was not trained from is a warning.
+- ``changes``: where the weights changed. A matrix whose change stands far above the same
+  matrix in other layers, or whose change is concentrated in one direction while the same
+  matrix in other layers is not (a rank-one edit of one layer is how ROME-style model
+  edits plant a fact or a trigger),
+  tensors added beyond the base, shape changes other than a resized vocabulary, and NaN
+  or infinite values are warnings.
+- ``activity``: what the monitor saw in the diff container.
+
+These are heuristics: they catch a model that is not what it says, and narrow, local
+edits. They do not rule out a backdoor spread thinly over every layer.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import statistics
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from lazaret_ml.config import Config, Secrets
+from lazaret_ml.download import _Outcome, fetch_files, stopped_reason
+from lazaret_ml.hub import HubClient, HubError
+from lazaret_ml.runs import Check, PinnedFile, RunState, Status
+from lazaret_ml.sandbox import Sandbox, SandboxSetupError
+from lazaret_ml.scan import _Activity, prove_sandbox
+
+CHECKS = ("base", "download", "diff", "lineage", "changes", "activity")
+BASE_DIR = "base"
+GB = 1024**3
+SHOWN = 5
+# Lineage: a fine-tune keeps most tensor names and shapes, and its matrices stay close to
+# the base's (cosine near 1). Unrelated models of the same shape sit near 0.
+MIN_COVERAGE = 0.5
+MIN_COSINE = 0.9
+UNRELATED_COSINE = 0.5
+# A tensor whose change is this many times the median of the same tensor across layers.
+OUTLIER_FACTOR = 5.0
+MIN_LAYERS = 4
+# A change concentrated in one direction: this many times the median share of the same
+# matrix in other layers, and at least this share of the change.
+CONCENTRATION_FACTOR = 4.0
+MIN_SHARE = 0.3
+_LAYER = re.compile(r"\.(\d+)\.")
+_VOCAB = re.compile(r"(embed|wte|lm_head|word_embeddings|output)", re.IGNORECASE)
+
+
+@dataclass
+class _Base:
+    repo_id: str
+    commit: str
+    files: list[PinnedFile]
+    candidate: list[str]
+    needs_token: bool
+
+
+def run_weight_diff(
+    run: RunState,
+    config: Config,
+    secrets: Secrets,
+    hub: HubClient,
+    sandbox: Sandbox,
+    quarantine: Path,
+) -> None:
+    step = run.step("weight-diff")
+    if step.status is Status.SKIPPED or run.stopped is not None or run.source.commit is None:
+        return
+    step.status = Status.RUNNING
+    step.checks = []
+    results: dict[str, _Outcome] = {}
+
+    def record(name: str, outcome: _Outcome) -> None:
+        results[name] = outcome
+        step.checks.append(Check(name=name, status=outcome.status, detail=outcome.detail))
+
+    def not_run(reason: str) -> None:
+        for name in CHECKS:
+            if name not in results:
+                record(name, _Outcome(Status.FAILED, f"not run: {reason}"))
+        step.finish()
+
+    plan = _plan(run, config, hub, quarantine)
+    if isinstance(plan, _Outcome):
+        record("base", plan)
+        step.finish()
+        return
+    size = sum(f.size for f in plan.files)
+    record(
+        "base",
+        _Outcome(
+            Status.PASSED,
+            f"{plan.repo_id} @ {plan.commit}: {len(plan.files)} file(s), {size / GB:.1f} GB",
+        ),
+    )
+
+    base_dir = quarantine / BASE_DIR
+    shutil.rmtree(base_dir, ignore_errors=True)
+    try:
+        expected = _present(quarantine) | {f"{BASE_DIR}/{f.path}" for f in plan.files}
+        fetched = fetch_files(
+            plan.repo_id,
+            plan.commit,
+            plan.needs_token,
+            plan.files,
+            secrets,
+            hub,
+            sandbox,
+            quarantine,
+            BASE_DIR,
+            expected,
+        )
+        record("download", _download_outcome(fetched))
+        if results["download"].status is Status.FAILED:
+            not_run("the base was not downloaded" if len(fetched) == 6 else stopped_reason(fetched))
+            return
+        activity = _Activity()
+        try:
+            proved = prove_sandbox(sandbox, quarantine, read_only=True)
+            if proved.status is Status.FAILED:
+                record("diff", _Outcome(Status.FAILED, f"sandbox: {proved.detail}"))
+                not_run("sandbox self-test failed")
+                return
+            output = sandbox.run_task(
+                {
+                    "task": "weight-diff",
+                    "candidate": plan.candidate,
+                    "base": [f.path for f in plan.files],
+                },
+                quarantine,
+                egress=False,
+                read_only=True,
+            )
+        except SandboxSetupError as exc:
+            record("diff", _Outcome(Status.FAILED, f"setup: {exc}"))
+            not_run(f"setup: {exc}")
+            return
+        activity.add("diff", output.monitor, output.container_id)
+    finally:
+        shutil.rmtree(base_dir, ignore_errors=True)
+
+    result, problem = _parse(output.result, output.error)
+    if problem is not None:
+        record("diff", _Outcome(Status.FAILED, problem))
+        record("activity", activity.outcome())
+        not_run("the diff did not finish")
+        return
+    record("diff", _diff_outcome(result))
+    record("lineage", lineage(result, plan.repo_id))
+    record("changes", changes(result))
+    record("activity", activity.outcome())
+    step.finish()
+
+
+def _plan(run: RunState, config: Config, hub: HubClient, quarantine: Path) -> _Base | _Outcome:
+    """The base to diff against, or why the diff cannot apply (a warning) or failed."""
+
+    def not_applicable(reason: str) -> _Outcome:
+        return _Outcome(Status.WARNING, f"not applicable: {reason}; needs sign-off")
+
+    bases = run.source.base_models
+    if not bases:
+        return not_applicable("the model card names no base model")
+    if len(bases) > 1:
+        return not_applicable(f"the model card names {len(bases)} base models (a merge?)")
+    base = bases[0]
+    if base == run.source.repo_id:
+        return not_applicable("the model card names the model itself as its base")
+    paths = {f.path for f in run.files}
+    if "adapter_config.json" in paths:
+        return not_applicable("a PEFT adapter; adapters are not diffed yet")
+    candidate = sorted(
+        f.path
+        for f in run.files
+        if f.kind == "safetensors" and f.downloaded and not f.left_out and "/" not in f.path
+    )
+    if not candidate:
+        return not_applicable("no top-level safetensors weights (GGUF and pickle are not diffed)")
+    method = _quantised(quarantine / "files" / "config.json")
+    if method is not None:
+        return not_applicable(f"pre-quantised weights ({method}) are not diffed yet")
+    try:
+        info = hub.model_info(base, "main")
+    except HubError as exc:
+        if exc.kind == "not_found":
+            return not_applicable(f"the named base {base} is not on the Hub")
+        if exc.kind == "unauthorized":
+            return not_applicable(f"the named base {base} is gated or private and not readable")
+        return _Outcome(Status.FAILED, f"cannot read the base {base}: {exc}")
+    files = [
+        PinnedFile(path=f.path, size=f.size, blob_id=f.blob_id, sha256=f.sha256, kind="safetensors")
+        for f in info.files
+        if f.path.endswith(".safetensors") and "/" not in f.path
+    ]
+    if not files:
+        return not_applicable(f"the base {base} has no top-level safetensors weights")
+    size = sum(f.size for f in files)
+    if size > config.weight_diff.max_base_gb * GB:
+        return not_applicable(
+            f"the base is {size / GB:.1f} GB, over weight_diff.max_base_gb "
+            f"({config.weight_diff.max_base_gb:g})"
+        )
+    return _Base(base, info.commit, files, candidate, info.gated or info.private)
+
+
+def _quantised(config_json: Path) -> str | None:
+    """The quantisation method a config.json declares, if any. Plain JSON, never code."""
+    try:
+        data = json.loads(config_json.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    quant = data.get("quantization_config") if isinstance(data, dict) else None
+    if quant is None:
+        return None
+    method = quant.get("quant_method") if isinstance(quant, dict) else None
+    return str(method)[:40] if method else "unknown method"
+
+
+def _present(quarantine: Path) -> set[str]:
+    found = set()
+    for root, _, names in os.walk(quarantine, followlinks=False):
+        for name in names:
+            found.add((Path(root) / name).relative_to(quarantine).as_posix())
+    return found
+
+
+def _download_outcome(fetched: list[tuple[str, _Outcome]]) -> _Outcome:
+    failed = [f"{name}: {o.detail}" for name, o in fetched if o.status is Status.FAILED]
+    if failed or len(fetched) < 6:
+        return _Outcome(Status.FAILED, "; ".join(failed[:SHOWN]) or "did not finish")
+    detail = dict(fetched)["download"].detail
+    return _Outcome(
+        Status.PASSED, f"{detail}; hashes match the pinned commit; sandbox checks passed"
+    )
+
+
+def _parse(result: dict[str, Any] | None, error: str | None) -> tuple[dict[str, Any], str | None]:
+    if error or not isinstance(result, dict):
+        return {}, f"the diff did not finish: {error or 'no result'}"
+    if result.get("ok") is not True:
+        return {}, f"the diff failed: {str(result.get('error'))[:300]}"
+    tensors = result.get("tensors")
+    lists = ("only_candidate", "only_base", "not_float")
+    if not (
+        isinstance(tensors, dict)
+        and all(
+            isinstance(v, list)
+            and len(v) == 4
+            and all(x is None or isinstance(x, int | float) for x in (v[0], v[1], v[3]))
+            and type(v[2]) is int
+            for v in tensors.values()
+        )
+        and isinstance(result.get("shape_differs"), dict)
+        and all(isinstance(result.get(k), list) for k in lists)
+        and type(result.get("candidate_count")) is int
+        and type(result.get("base_count")) is int
+    ):
+        return {}, "the diff result is malformed"
+    return result, None
+
+
+def _diff_outcome(result: dict[str, Any]) -> _Outcome:
+    notes = [f"{len(result['tensors'])} of {result['candidate_count']} tensor(s) compared"]
+    if result["only_candidate"]:
+        notes.append(f"{len(result['only_candidate'])} only in the fine-tune")
+    if result["only_base"]:
+        notes.append(f"{len(result['only_base'])} only in the base")
+    if result["shape_differs"]:
+        notes.append(f"{len(result['shape_differs'])} with another shape")
+    if result["not_float"]:
+        notes.append(f"{len(result['not_float'])} not float, not compared")
+    return _Outcome(Status.PASSED, "; ".join(notes))
+
+
+def lineage(result: dict[str, Any], base: str) -> _Outcome:
+    """Whether the weights measurably come from ``base``."""
+    count = result["candidate_count"]
+    coverage = len(result["tensors"]) / count if count else 0.0
+    cosines = [v[1] for v in result["tensors"].values() if v[2] >= 2 and v[1] is not None]
+    median = statistics.median(cosines) if cosines else 0.0
+    shown = f"{coverage:.0%} of tensors match by name and shape, median cosine {median:.3f}"
+    if coverage < MIN_COVERAGE or median < UNRELATED_COSINE:
+        return _Outcome(Status.WARNING, f"not derived from the named base {base}: {shown}")
+    if median < MIN_COSINE:
+        return _Outcome(Status.WARNING, f"far from the named base {base}: {shown}")
+    return _Outcome(Status.PASSED, f"derived from {base}: {shown} over {len(cosines)} matrices")
+
+
+def role(name: str) -> str:
+    """A tensor's name with its layer number taken out."""
+    return _LAYER.sub(".#.", name, count=1)
+
+
+def changes(result: dict[str, Any]) -> _Outcome:
+    """Where the weights changed, and what looks out of place."""
+    tensors: dict[str, list[Any]] = result["tensors"]
+    problems: list[str] = []
+    broken = sorted(n for n, v in tensors.items() if v[0] is None and v[1] is None)
+    if broken:
+        problems.append(f"{len(broken)} tensor(s) with NaN or infinite values: {_names(broken)}")
+    added = result["only_candidate"]
+    if added:
+        problems.append(f"{len(added)} tensor(s) not in the base: {_names(added)}")
+    reshaped = []
+    for name, (ours, theirs) in sorted(result["shape_differs"].items()):
+        vocab = _VOCAB.search(name) and ours[1:] == theirs[1:] and len(ours) == len(theirs)
+        if not vocab:
+            reshaped.append(f"{name[:80]} {ours} vs {theirs}")
+    if reshaped:
+        problems.append(f"{len(reshaped)} tensor(s) changed shape: {'; '.join(reshaped[:SHOWN])}")
+    outliers = _outliers(tensors)
+    if outliers:
+        problems.append(
+            f"{len(outliers)} tensor(s) changed far more than the same tensor in other layers: "
+            + "; ".join(outliers[:SHOWN])
+        )
+    focused = _concentrated(tensors)
+    if focused:
+        problems.append(
+            f"{len(focused)} matrix change(s) concentrated in one direction, unlike the same "
+            "matrix in other layers (a rank-one edit?): " + "; ".join(focused[:SHOWN])
+        )
+    rels = [v[0] for v in tensors.values() if v[0] is not None]
+    if problems:
+        return _Outcome(Status.WARNING, "; ".join(problems))
+    if not rels or max(rels) == 0:
+        return _Outcome(Status.PASSED, "identical to the base")
+    biggest = max((v[0], n) for n, v in tensors.items() if v[0] is not None)
+    vocab = sum(1 for n in result["shape_differs"] if _VOCAB.search(n))
+    resized = f"; vocabulary resized in {vocab} tensor(s)" if vocab else ""
+    return _Outcome(
+        Status.PASSED,
+        f"median relative change {statistics.median(rels):.4f}, largest {biggest[0]:.4f} "
+        f"in {biggest[1][:80]}; no layer stands out{resized}",
+    )
+
+
+def _outliers(tensors: dict[str, list[Any]]) -> list[str]:
+    by_role: dict[str, list[tuple[float, str]]] = {}
+    for name, (rel, _cos, ndim, _share) in tensors.items():
+        # Matrices only: norms and biases are small vectors, and a fine-tune moves some of
+        # them a lot (the first layer's norm, often). Layer edits change matrices.
+        if rel is not None and ndim >= 2 and _LAYER.search(name):
+            by_role.setdefault(role(name), []).append((rel, name))
+    found = []
+    for members in by_role.values():
+        if len(members) < MIN_LAYERS:
+            continue
+        median = statistics.median(rel for rel, _ in members)
+        for rel, name in sorted(members, reverse=True):
+            if rel > 0 and rel > OUTLIER_FACTOR * median:
+                times = (
+                    f"{rel / median:.0f}x the median" if median > 0 else "the only layer changed"
+                )
+                found.append(f"{name[:80]} ({rel:.4f}, {times})")
+    return sorted(found)
+
+
+def _concentrated(tensors: dict[str, list[Any]]) -> list[str]:
+    by_role: dict[str, list[tuple[float, str]]] = {}
+    for name, (_rel, _cos, _ndim, share) in tensors.items():
+        if share is not None and _LAYER.search(name):
+            by_role.setdefault(role(name), []).append((share, name))
+    found = []
+    for members in by_role.values():
+        if len(members) < MIN_LAYERS:
+            continue
+        median = statistics.median(share for share, _ in members)
+        for share, name in members:
+            if share >= MIN_SHARE and share > CONCENTRATION_FACTOR * median:
+                found.append(f"{name[:80]} ({share:.0%} in one direction, median {median:.0%})")
+    return sorted(found)
+
+
+def _names(names: list[str]) -> str:
+    more = f" (+{len(names) - SHOWN} more)" if len(names) > SHOWN else ""
+    return ", ".join(n[:80] for n in names[:SHOWN]) + more

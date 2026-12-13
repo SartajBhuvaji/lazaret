@@ -18,6 +18,8 @@ Tasks:
 - ``rebuild``: write each weight file again in canonical form under
   ``/quarantine/rebuilt``, hashing every tensor (see :mod:`lazaret_ml.rebuild`).
 - ``verify-rebuilt``: re-read the rebuilt files, with quarantine mounted read-only.
+- ``weight-diff``: compare the fine-tune's tensors with the base model's under
+  ``/quarantine/base`` (see :mod:`lazaret_ml.weightdiff`), read-only.
 """
 
 from __future__ import annotations
@@ -36,10 +38,12 @@ from urllib.parse import urlparse
 
 import httpx
 
-from lazaret_ml import headers, rebuild, templates
+from lazaret_ml import headers, rebuild, templates, weightdiff
+from lazaret_ml.tensors import TensorError
 
 QUARANTINE = Path("/quarantine")
 FILES_DIR = "files"
+BASE_DIR = "base"  # the declared base model, for the weight diff
 CHUNK = 1024 * 1024
 DOWNLOAD_ATTEMPTS = 2
 
@@ -190,8 +194,9 @@ def download(
     proxy: str | None,
     quarantine: Path = QUARANTINE,
     transport: httpx.BaseTransport | None = None,
+    dest: str = FILES_DIR,
 ) -> list[Downloaded]:
-    base = quarantine / FILES_DIR
+    base = quarantine / dest
     base.mkdir(parents=True, exist_ok=True)
     results = []
     with httpx.Client(
@@ -276,7 +281,10 @@ def main(argv: list[str] | None = None) -> int:
             "checks": [asdict(c) for c in checks],
         }
     elif task == "download":
-        files = download(job["files"], job.get("proxy"))
+        dest = job.get("dest", FILES_DIR)
+        if dest not in (FILES_DIR, BASE_DIR):
+            raise SystemExit(f"download destination {dest!r} is not allowed")
+        files = download(job["files"], job.get("proxy"), dest=dest)
         output = {"task": task, "ok": all(f.ok for f in files), "files": [asdict(f) for f in files]}
     elif task == "headers":
         output = {"task": task, **headers.validate(QUARANTINE / FILES_DIR, job["files"])}
@@ -296,6 +304,16 @@ def main(argv: list[str] | None = None) -> int:
             "task": task,
             **rebuild.run_jobs(job["jobs"], lambda j: rebuild.verify_one(rebuilt, j)),
         }
+    elif task == "weight-diff":
+        try:
+            output = {
+                "task": task,
+                **weightdiff.compare(
+                    QUARANTINE / FILES_DIR, job["candidate"], QUARANTINE / BASE_DIR, job["base"]
+                ),
+            }
+        except (OSError, ValueError, TensorError, headers.HeaderError) as exc:
+            output = {"task": task, "ok": False, "error": str(exc)[:500]}
     else:
         output = {"task": task, "ok": False, "error": f"unknown task {task!r}"}
     sys.stdout.write(json.dumps(output) + "\n")

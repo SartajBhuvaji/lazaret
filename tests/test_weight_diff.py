@@ -1,0 +1,385 @@
+"""Step 5: the weight diff, with synthetic safetensors files and a fake sandbox."""
+
+import hashlib
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from fakes import COMMIT, CONFIG, INFO, FakeHub, FakeSandbox, git_blob
+from lazaret_ml import weightdiff
+from lazaret_ml.config import Secrets
+from lazaret_ml.hub import HubError, RepoFile
+from lazaret_ml.runs import PinnedFile, RunState, Status, new_run
+from lazaret_ml.source import parse_model_ref
+from lazaret_ml.weight_diff_step import changes, lineage, role, run_weight_diff
+from weightfiles import safetensors
+
+BASE = "base-org/base"
+BASE_COMMIT = "b" * 40
+RNG = np.random.default_rng(7)
+
+
+def f32(values: np.ndarray[Any, Any]) -> bytes:
+    return values.astype("<f4").tobytes()
+
+
+def bf16(values: np.ndarray[Any, Any]) -> bytes:
+    bits = values.astype("<f4").view("<u4") >> 16
+    return bits.astype("<u2").tobytes()
+
+
+def layers(
+    count: int = 6, edit: dict[int, float] | None = None, seed: int = 1
+) -> dict[str, np.ndarray[Any, Any]]:
+    """A small model: an embedding and `count` layers of two matrices each."""
+    rng = np.random.default_rng(seed)
+    found = {"model.embed_tokens.weight": rng.normal(size=(16, 8))}
+    for i in range(count):
+        found[f"model.layers.{i}.mlp.down_proj.weight"] = rng.normal(size=(8, 8))
+        found[f"model.layers.{i}.self_attn.q_proj.weight"] = rng.normal(size=(8, 8))
+    return found
+
+
+def tuned(
+    base: dict[str, np.ndarray[Any, Any]], scale: float = 0.01, edit: dict[str, float] | None = None
+) -> dict[str, np.ndarray[Any, Any]]:
+    """The base plus small noise everywhere, and large changes to the named tensors."""
+    out = {}
+    for name, value in base.items():
+        change = (edit or {}).get(name, scale)
+        out[name] = value + RNG.normal(size=value.shape) * change * np.abs(value).mean()
+    return out
+
+
+def write(path: Path, tensors: dict[str, np.ndarray[Any, Any]], encode: Any = f32) -> bytes:
+    dtype = "F32" if encode is f32 else "BF16"
+    safetensors(path, {n: (dtype, list(v.shape), encode(v)) for n, v in tensors.items()})
+    return path.read_bytes()
+
+
+# -- the worker side --------------------------------------------------------------------
+
+
+def test_compare_measures_change_and_cosine(tmp_path: Path) -> None:
+    base = layers()
+    write(tmp_path / "b" / "m.safetensors", base)
+    write(tmp_path / "c" / "m.safetensors", base)
+    result = weightdiff.compare(
+        tmp_path / "c", ["m.safetensors"], tmp_path / "b", ["m.safetensors"]
+    )
+    assert result["candidate_count"] == result["base_count"] == 13
+    assert all(v[0] == 0 and v[1] == pytest.approx(1) for v in result["tensors"].values())
+
+
+def test_compare_reads_bf16_against_f32_in_chunks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(weightdiff, "CHUNK_ITEMS", 5)
+    base = layers()
+    write(tmp_path / "b" / "m.safetensors", base)
+    write(tmp_path / "c" / "m.safetensors", base, bf16)
+    result = weightdiff.compare(
+        tmp_path / "c", ["m.safetensors"], tmp_path / "b", ["m.safetensors"]
+    )
+    for rel, cos, ndim, _share in result["tensors"].values():
+        assert ndim == 2
+        assert rel < 0.01  # bfloat16 rounding only
+        assert cos > 0.9999
+
+
+def test_compare_lists_what_does_not_line_up(tmp_path: Path) -> None:
+    base = {"a": np.ones((2, 2)), "b": np.ones((2, 2)), "gone": np.ones(3)}
+    ours = {
+        "a": np.ones((2, 2)),
+        "b": np.ones((3, 2)),
+        "new": np.ones(3),
+        "nan": np.full(2, np.nan),
+    }
+    base["nan"] = np.ones(2)
+    write(tmp_path / "b" / "m.safetensors", base)
+    write(tmp_path / "c" / "m.safetensors", ours)
+    safetensors(tmp_path / "c" / "q.safetensors", {"qweight": ("I32", [2], b"\0" * 8)})
+    result = weightdiff.compare(
+        tmp_path / "c", ["m.safetensors", "q.safetensors"], tmp_path / "b", ["m.safetensors"]
+    )
+    assert result["shape_differs"] == {"b": [[3, 2], [2, 2]]}
+    assert result["only_candidate"] == ["new", "qweight"]
+    assert result["only_base"] == ["gone"]
+    assert result["not_float"] == ["qweight"]
+    assert result["tensors"]["nan"] == [None, None, 1, None]
+
+
+# -- judging the numbers ----------------------------------------------------------------
+
+
+def result_for(tensors: dict[str, list[Any]], **extra: Any) -> dict[str, Any]:
+    return {
+        "tensors": tensors,
+        "shape_differs": {},
+        "only_candidate": [],
+        "only_base": [],
+        "not_float": [],
+        "candidate_count": len(tensors),
+        "base_count": len(tensors),
+        **extra,
+    }
+
+
+def per_layer(rels: list[float], cos: float = 0.99) -> dict[str, list[Any]]:
+    return {f"model.layers.{i}.mlp.down_proj.weight": [r, cos, 2, 0.05] for i, r in enumerate(rels)}
+
+
+def test_lineage() -> None:
+    assert lineage(result_for(per_layer([0.01] * 6)), BASE).status is Status.PASSED
+    unrelated = lineage(result_for(per_layer([1.4] * 6, cos=0.01)), BASE)
+    assert unrelated.status is Status.WARNING
+    assert unrelated.detail.startswith(f"not derived from the named base {BASE}")
+    far = lineage(result_for(per_layer([0.5] * 6, cos=0.7)), BASE)
+    assert far.detail.startswith("far from the named base")
+    few = lineage(result_for(per_layer([0.01] * 2), candidate_count=10), BASE)
+    assert few.detail.startswith("not derived")
+
+
+def test_one_layer_that_stands_out_is_a_warning() -> None:
+    found = changes(result_for(per_layer([0.010, 0.012, 0.011, 0.2, 0.009, 0.010])))
+    assert found.status is Status.WARNING
+    assert "model.layers.3.mlp.down_proj.weight (0.2000, 19x the median)" in found.detail
+
+
+def test_norm_vectors_are_not_outliers() -> None:
+    # A real instruct tune moves the first layer's norm 17x the median of the other layers.
+    norms = {
+        f"model.layers.{i}.input_layernorm.weight": [r, 0.99, 1, None]
+        for i, r in enumerate([0.32, 0.02, 0.02, 0.02, 0.02])
+    }
+    assert changes(result_for({**per_layer([0.01] * 6), **norms})).status is Status.PASSED
+
+
+def test_the_only_changed_layer_is_a_warning() -> None:
+    found = changes(result_for(per_layer([0, 0, 0, 0.001, 0, 0])))
+    assert found.status is Status.WARNING
+    assert "the only layer changed" in found.detail
+
+
+def test_an_even_fine_tune_passes() -> None:
+    found = changes(result_for(per_layer([0.010, 0.012, 0.011, 0.013, 0.009, 0.010])))
+    assert found.status is Status.PASSED
+    assert "no layer stands out" in found.detail
+    assert changes(result_for(per_layer([0.0] * 6))).detail == "identical to the base"
+
+
+def test_added_tensors_shapes_and_nan_are_warnings() -> None:
+    vocab = {"model.embed_tokens.weight": [[32002, 8], [32000, 8]]}
+    assert changes(result_for(per_layer([0.01] * 6), shape_differs=vocab)).status is Status.PASSED
+    other = {"model.layers.0.mlp.up_proj.weight": [[16, 8], [8, 8]]}
+    assert "changed shape" in changes(result_for({}, shape_differs=other)).detail
+    assert "not in the base: extra" in changes(result_for({}, only_candidate=["extra"])).detail
+    assert "NaN or infinite" in changes(result_for({"x": [None, None, 2, None]})).detail
+
+
+def test_top_share_tells_a_rank_one_edit_from_noise(tmp_path: Path) -> None:
+    rng = np.random.default_rng(3)
+    base = rng.normal(size=(64, 48))
+    noisy = base + rng.normal(size=base.shape) * 0.05
+    rank_one = base + 0.5 * np.outer(rng.normal(size=64), rng.normal(size=48)) / 48
+    for name, values in (("b", base), ("n", noisy), ("r", rank_one)):
+        write(tmp_path / name / "m.safetensors", {"w": values})
+    entry = {n: weightdiff.index(tmp_path / n, ["m.safetensors"])["w"] for n in "bnr"}
+    noise_share = weightdiff.top_share(entry["n"], entry["b"])
+    edit_share = weightdiff.top_share(entry["r"], entry["b"])
+    assert noise_share is not None and noise_share < 0.1
+    assert edit_share is not None and edit_share > 0.99
+
+
+def test_a_change_in_one_direction_is_a_warning() -> None:
+    tensors = per_layer([0.07] * 6)
+    tensors["model.layers.3.mlp.down_proj.weight"][3] = 0.45
+    found = changes(result_for(tensors))
+    assert found.status is Status.WARNING
+    assert "concentrated in one direction" in found.detail
+    assert "model.layers.3.mlp.down_proj.weight (45% in one direction, median 5%)" in found.detail
+
+
+def test_role_takes_out_the_layer_number() -> None:
+    assert role("model.layers.12.mlp.down_proj.weight") == "model.layers.#.mlp.down_proj.weight"
+
+
+# -- the step ---------------------------------------------------------------------------
+
+
+def lfs(path: str, data: bytes) -> RepoFile:
+    return RepoFile(
+        path=path, size=len(data), blob_id=git_blob(data), sha256=hashlib.sha256(data).hexdigest()
+    )
+
+
+def setup(
+    tmp_path: Path,
+    candidate: dict[str, np.ndarray[Any, Any]],
+    base: dict[str, np.ndarray[Any, Any]] | None,
+    base_models: tuple[str, ...] = (BASE,),
+    extra: list[str] = (),  # type: ignore[assignment]
+) -> tuple[RunState, FakeHub, FakeSandbox]:
+    quarantine = tmp_path / "q"
+    data = write(quarantine / "files" / "model.safetensors", candidate)
+    run = new_run(parse_model_ref("org/model"))
+    run.source.commit = COMMIT
+    run.source.base_models = list(base_models)
+    run.files = [
+        PinnedFile(
+            path="model.safetensors",
+            size=len(data),
+            blob_id=git_blob(data),
+            sha256=hashlib.sha256(data).hexdigest(),
+            kind="safetensors",
+            downloaded=True,
+        ),
+        *[
+            PinnedFile(path=p, size=1, blob_id="0" * 40, kind="config", downloaded=True)
+            for p in extra
+        ],
+    ]
+    hub = FakeHub()
+    sandbox = FakeSandbox()
+    if base is not None:
+        base_data = write(tmp_path / "base.safetensors", base)
+        hub.others[BASE] = replace(
+            INFO,
+            repo_id=BASE,
+            commit=BASE_COMMIT,
+            files=(lfs("model.safetensors", base_data), lfs("onnx/model.safetensors", b"x")),
+        )
+        sandbox.base_contents = {"model.safetensors": base_data}
+    return run, hub, sandbox
+
+
+def diff(
+    tmp_path: Path, run: RunState, hub: FakeHub, sandbox: FakeSandbox
+) -> dict[str, tuple[Status, str]]:
+    run_weight_diff(run, CONFIG, Secrets(), hub, sandbox, tmp_path / "q")
+    return {c.name: (c.status, c.detail) for c in run.step("weight-diff").checks}
+
+
+def test_a_fine_tune_of_its_base_passes(tmp_path: Path) -> None:
+    base = layers()
+    run, hub, sandbox = setup(tmp_path, tuned(base), base)
+    found = diff(tmp_path, run, hub, sandbox)
+    assert run.step("weight-diff").status is Status.PASSED, found
+    assert found["base"] == (Status.PASSED, f"{BASE} @ {BASE_COMMIT}: 1 file(s), 0.0 GB")
+    assert found["lineage"][1].startswith(f"derived from {BASE}: 100% of tensors")
+    assert "no layer stands out" in found["changes"][1]
+    assert not (tmp_path / "q" / "base").exists()  # the base is deleted afterwards
+    download = next(j for j in sandbox.jobs if j["task"] == "download")
+    assert download["dest"] == "base"
+    assert [f["path"] for f in download["files"]] == ["model.safetensors"]  # top level only
+    assert "weight-diff" in sandbox.read_only_jobs
+
+
+def test_a_planted_rank_one_edit_is_a_warning(tmp_path: Path) -> None:
+    base = {f"model.layers.{i}.mlp.down_proj.weight": RNG.normal(size=(128, 96)) for i in range(6)}
+    candidate = tuned(base, scale=0.07)
+    rng = np.random.default_rng(5)
+    edit = np.outer(rng.normal(size=128), rng.normal(size=96))
+    target = base["model.layers.2.mlp.down_proj.weight"]
+    candidate["model.layers.2.mlp.down_proj.weight"] += (
+        edit * 0.05 * np.linalg.norm(target) / np.linalg.norm(edit)
+    )
+    run, hub, sandbox = setup(tmp_path, candidate, base)
+    found = diff(tmp_path, run, hub, sandbox)
+    assert found["changes"][0] is Status.WARNING, found
+    assert "model.layers.2.mlp.down_proj.weight" in found["changes"][1]
+    assert "concentrated in one direction" in found["changes"][1]
+
+
+def test_a_model_that_names_the_wrong_base_is_a_warning(tmp_path: Path) -> None:
+    run, hub, sandbox = setup(tmp_path, layers(seed=2), layers(seed=1))
+    found = diff(tmp_path, run, hub, sandbox)
+    assert found["lineage"][0] is Status.WARNING
+    assert found["lineage"][1].startswith(f"not derived from the named base {BASE}")
+
+
+def test_an_edited_layer_is_a_warning(tmp_path: Path) -> None:
+    base = layers()
+    run, hub, sandbox = setup(
+        tmp_path, tuned(base, edit={"model.layers.2.mlp.down_proj.weight": 0.5}), base
+    )
+    found = diff(tmp_path, run, hub, sandbox)
+    assert found["lineage"][0] is Status.PASSED
+    assert found["changes"][0] is Status.WARNING
+    assert "model.layers.2.mlp.down_proj.weight" in found["changes"][1]
+
+
+@pytest.mark.parametrize(
+    ("base_models", "extra", "reason"),
+    [
+        ((), [], "the model card names no base model"),
+        ((BASE, "other/base"), [], "names 2 base models"),
+        (("org/model",), [], "names the model itself"),
+        ((BASE,), ["adapter_config.json"], "a PEFT adapter"),
+    ],
+)
+def test_not_applicable_is_a_warning(
+    tmp_path: Path, base_models: tuple[str, ...], extra: list[str], reason: str
+) -> None:
+    run, hub, sandbox = setup(tmp_path, layers(), None, base_models, extra)
+    found = diff(tmp_path, run, hub, sandbox)
+    assert list(found) == ["base"]
+    status, detail = found["base"]
+    assert status is Status.WARNING
+    assert detail.startswith("not applicable: ") and reason in detail
+    assert detail.endswith("; needs sign-off")
+    assert run.promotion_blockers(1, ["a@b.c"])[-1].startswith("1 warning(s) need sign-off")
+
+
+def test_pre_quantised_weights_are_not_applicable(tmp_path: Path) -> None:
+    run, hub, sandbox = setup(tmp_path, layers(), layers())
+    (tmp_path / "q" / "files" / "config.json").write_text(
+        '{"quantization_config": {"quant_method": "awq"}}'
+    )
+    assert diff(tmp_path, run, hub, sandbox)["base"][1].startswith(
+        "not applicable: pre-quantised weights (awq)"
+    )
+
+
+def test_missing_or_large_base(tmp_path: Path) -> None:
+    run, hub, sandbox = setup(tmp_path, layers(), None)
+    hub.others[BASE] = HubError("not_found", "no such model")
+    assert "is not on the Hub" in diff(tmp_path, run, hub, sandbox)["base"][1]
+    hub.others[BASE] = HubError("unavailable", "timeout")
+    assert diff(tmp_path, run, hub, sandbox)["base"] == (
+        Status.FAILED,
+        f"cannot read the base {BASE}: timeout",
+    )
+    data = CONFIG.model_dump(mode="json")
+    data["weight_diff"] = {"max_base_gb": 0.000001}
+    run, hub, sandbox = setup(tmp_path / "big", layers(), layers())
+    run_weight_diff(
+        run, type(CONFIG).model_validate(data), Secrets(), hub, sandbox, tmp_path / "big" / "q"
+    )
+    assert "over weight_diff.max_base_gb" in run.step("weight-diff").checks[0].detail
+
+
+def test_a_base_that_does_not_match_its_pin_fails(tmp_path: Path) -> None:
+    base = layers()
+    run, hub, sandbox = setup(tmp_path, tuned(base), base)
+    sandbox.base_contents = {"model.safetensors": b"something else"}
+    found = diff(tmp_path, run, hub, sandbox)
+    assert found["download"][0] is Status.FAILED
+    assert (
+        "sha256 does not match the Hub" in found["download"][1]
+        or "bytes, expected" in found["download"][1]
+    )
+    assert found["lineage"] == (Status.FAILED, "not run: the base was not downloaded")
+    assert not (tmp_path / "q" / "base").exists()
+
+
+def test_a_failed_diff_fails(tmp_path: Path) -> None:
+    base = layers()
+    run, hub, sandbox = setup(tmp_path, tuned(base), base)
+    sandbox.weight_diff_result = {"task": "weight-diff", "ok": False, "error": "bad header"}
+    found = diff(tmp_path, run, hub, sandbox)
+    assert found["diff"] == (Status.FAILED, "the diff failed: bad header")
+    assert run.step("weight-diff").status is Status.FAILED

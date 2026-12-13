@@ -26,6 +26,11 @@ scan:
   # Larger left-out files are not downloaded and are marked "not scanned".
   left_out_max_gb: 20
 
+weight_diff:
+  # Step 5 downloads the base model a fine-tune names. Bases larger than this are not
+  # downloaded, and the diff is "not applicable": a warning that needs sign-off.
+  max_base_gb: 80
+
 templates:
   # A file of approved chat template hashes, one sha256 per line ('#' starts a
   # comment), for example template-allowlist.txt. null: no approved templates yet.
