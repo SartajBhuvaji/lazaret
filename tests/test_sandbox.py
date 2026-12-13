@@ -4,10 +4,12 @@ import json
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
 from lazaret_ml.config import SandboxConfig
+from lazaret_ml.monitor import Event, MonitorReport, MonitorSetupError
 from lazaret_ml.sandbox import (
     BASE_IMAGE,
     Completed,
@@ -18,7 +20,40 @@ from lazaret_ml.sandbox import (
     host_nameservers,
 )
 
-RUNTIMES = json.dumps({"runc": {}, "runsc": {"path": "/usr/bin/runsc"}})
+RUNTIMES = json.dumps({"runc": {}, "runsc": {}, "runsc-monitor": {}})
+CID = "ab" * 32
+EVENTS = [Event("start", CID, "python", {"args": ["python"]}), Event("start", "other", "x")]
+
+
+class FakeMonitor:
+    instances: ClassVar[list["FakeMonitor"]] = []
+    fail: ClassVar[str | None] = None
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.running = False
+        FakeMonitor.instances.append(self)
+
+    def start(self) -> None:
+        if FakeMonitor.fail:
+            raise MonitorSetupError(FakeMonitor.fail)
+        self.running = True
+
+    def stop(self) -> MonitorReport:
+        self.running = False
+        return MonitorReport(events=list(EVENTS), connections=1)
+
+
+@pytest.fixture(autouse=True)
+def fake_monitor(monkeypatch: pytest.MonkeyPatch) -> None:
+    FakeMonitor.instances = []
+    FakeMonitor.fail = None
+    monkeypatch.setattr("lazaret_ml.sandbox.Monitor", FakeMonitor)
+    monkeypatch.setattr(
+        "lazaret_ml.sandbox.endpoint_from_config", lambda path: Path("/var/lib/lazaret/m.sock")
+    )
+
+
 RESULT = json.dumps({"task": "selftest", "ok": True, "checks": []})
 PROXY_LOG = (
     '{"allowed": true, "host": "huggingface.co", "port": 443, "reason": "allowed"}\n'
@@ -46,6 +81,11 @@ class FakeDocker:
         if key == "image":
             return Completed(0, "sha256:" + "ab" * 32 + "\n", "")
         if key == "run":
+            cidfile = next(a for a in argv if a.startswith("--cidfile="))
+            Path(cidfile.removeprefix("--cidfile=")).write_text(CID + "\n", encoding="utf-8")
+            assert FakeMonitor.instances[-1].running, (
+                "monitor must listen before the container runs"
+            )
             return Completed(0, "some noise\n" + RESULT + "\n", "")
         if key == "logs":
             return Completed(0, PROXY_LOG, "")
@@ -70,7 +110,11 @@ def test_describe() -> None:
     ("overrides", "message"),
     [
         ({"info": Completed(1, "", "cannot connect")}, "docker is not running"),
-        ({"info": Completed(0, json.dumps({"runc": {}}), "")}, "gVisor (runsc) is not registered"),
+        ({"info": Completed(0, json.dumps({"runc": {}}), "")}, "runtime runsc is not registered"),
+        (
+            {"info": Completed(0, json.dumps({"runsc": {}}), "")},
+            "runtime runsc-monitor is not registered",
+        ),
         ({"info": Completed(0, "garbage", "")}, "cannot read docker's runtimes"),
         ({"image": Completed(1, "", "no such image")}, "lazaret sandbox build"),
         ({"info": SandboxSetupError("docker is not installed")}, "not installed"),
@@ -90,7 +134,7 @@ def test_offline_task_is_hardened_and_has_no_network(tmp_path: Path) -> None:
     for flag in (
         "--rm",
         "--network=none",
-        "--runtime=runsc",
+        "--runtime=runsc-monitor",
         "--read-only",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
@@ -131,7 +175,9 @@ def test_egress_task_goes_through_the_proxy(tmp_path: Path) -> None:
     assert "--network=bridge" in docker.find("create")
     assert any(a.endswith(":/etc/resolv.conf:ro") for a in docker.find("create"))
     assert ["docker", "network", "connect", net, proxy] in docker.calls
-    assert "--runtime=runsc" in docker.find("create")
+    assert "--runtime=runsc" in docker.find("create")  # the proxy is not monitored
+    assert "--runtime=runsc-monitor" in docker.find("run")
+    assert output.proxy_address == "172.18.0.2:3128"
     assert docker.find("create")[-1] == "lazaret_ml.proxy"
     assert [e["host"] for e in output.proxy_log] == ["huggingface.co", "example.com"]
 
@@ -241,3 +287,36 @@ def test_build_failure_is_a_setup_error() -> None:
     failing = DockerSandbox(SandboxConfig(), run=lambda argv, t: Completed(1, "", "x\nboom"))
     with pytest.raises(SandboxSetupError, match="boom"):
         failing.build_image()
+
+
+def test_monitor_report_is_attached(tmp_path: Path) -> None:
+    output = sandbox(FakeDocker()).run_task({"task": "selftest"}, tmp_path, False)
+    assert output.container_id == CID
+    assert output.monitor is not None
+    assert [e.container_id for e in output.monitor.for_container(CID)] == [CID]
+    assert FakeMonitor.instances[-1].path == Path("/var/lib/lazaret/m.sock")
+    assert not FakeMonitor.instances[-1].running
+
+
+def test_monitor_that_cannot_listen_is_a_setup_error(tmp_path: Path) -> None:
+    FakeMonitor.fail = "another monitor is listening"
+    docker = FakeDocker()
+    with pytest.raises(SandboxSetupError, match="another monitor"):
+        sandbox(docker).run_task({"task": "selftest"}, tmp_path, False)
+    assert not any(c[1] == "run" for c in docker.calls)
+
+
+def test_missing_trace_config_is_a_setup_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing(path: Path) -> Path:
+        raise MonitorSetupError(f"cannot read the trace socket from {path}")
+
+    monkeypatch.setattr("lazaret_ml.sandbox.endpoint_from_config", missing)
+    with pytest.raises(SandboxSetupError, match="trace socket"):
+        sandbox(FakeDocker()).describe()
+
+
+def test_timeout_still_returns_what_the_monitor_saw(tmp_path: Path) -> None:
+    docker = FakeDocker({"run": subprocess.TimeoutExpired("docker", 1)})
+    output = sandbox(docker).run_task({"task": "x"}, tmp_path, False)
+    assert output.error is not None
+    assert output.monitor is not None

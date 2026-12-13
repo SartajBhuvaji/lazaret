@@ -102,6 +102,9 @@ class SandboxConfig(_Strict):
     timeout_minutes: int = Field(default=120, ge=1)
     # DNS servers for the egress proxy. Unset: the host's own, as Docker would use.
     dns: list[IPvAnyAddress] | None = None
+    # gVisor trace config for the monitored runtime; it names the socket Lazaret
+    # listens on. Installed by scripts/setup-wsl-sandbox.sh.
+    monitor_config: Path = Path("/etc/lazaret/gvisor-trace.json")
 
 
 class Config(_Strict):

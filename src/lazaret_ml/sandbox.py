@@ -32,8 +32,11 @@ from typing import Any, Protocol
 import lazaret_ml
 from lazaret_ml import __version__
 from lazaret_ml.config import SandboxConfig
+from lazaret_ml.monitor import Monitor, MonitorReport, MonitorSetupError, endpoint_from_config
 
 RUNTIME = "runsc"
+# Same gVisor, with trace points reported to the monitor. Worker containers use it.
+MONITORED_RUNTIME = "runsc-monitor"
 IMAGE_REPO = "lazaret-worker"
 # python:3.12-slim, multi-arch index digest. Bump on purpose, never float.
 BASE_IMAGE = (
@@ -59,6 +62,10 @@ class TaskOutput:
     result: dict[str, Any] | None
     error: str | None = None
     proxy_log: list[dict[str, Any]] = field(default_factory=list)
+    # What gVisor saw inside the worker container, and the one address it may reach.
+    monitor: MonitorReport | None = None
+    container_id: str = ""
+    proxy_address: str | None = None
 
 
 class Sandbox(Protocol):
@@ -138,15 +145,24 @@ class DockerSandbox:
             runtimes = json.loads(info)
         except json.JSONDecodeError:
             raise SandboxSetupError("cannot read docker's runtimes") from None
-        if RUNTIME not in runtimes:
-            raise SandboxSetupError(
-                "gVisor (runsc) is not registered with docker; see scripts/setup-wsl-sandbox.sh"
-            )
+        for runtime in (RUNTIME, MONITORED_RUNTIME):
+            if runtime not in runtimes:
+                raise SandboxSetupError(
+                    f"gVisor runtime {runtime} is not registered with docker; "
+                    "see scripts/setup-wsl-sandbox.sh"
+                )
+        self.monitor_socket()
         image_id = self._docker_ok(
             ["image", "inspect", "--format", "{{.Id}}", self.image],
             f"worker image {self.image} not found; run `lazaret sandbox build`",
         ).strip()
         return f"docker + gVisor, image {self.image} ({image_id[:19]})"
+
+    def monitor_socket(self) -> Path:
+        try:
+            return endpoint_from_config(self.config.monitor_config)
+        except MonitorSetupError as exc:
+            raise SandboxSetupError(str(exc)) from None
 
     def _docker_ok(self, args: list[str], message: str) -> str:
         done = self._run([self._docker, *args], DOCKER_TIMEOUT)
@@ -156,10 +172,10 @@ class DockerSandbox:
 
     # -- running tasks -------------------------------------------------------------
 
-    def hardening(self) -> list[str]:
+    def hardening(self, runtime: str = RUNTIME) -> list[str]:
         memory = f"{int(self.config.memory_gb * 1024)}m"
         return [
-            f"--runtime={RUNTIME}",
+            f"--runtime={runtime}",
             "--read-only",
             "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m",
             "--cap-drop=ALL",
@@ -175,12 +191,14 @@ class DockerSandbox:
 
     def run_task(self, job: dict[str, Any], quarantine: Path, egress: bool) -> TaskOutput:
         self.describe()
+        socket_path = self.monitor_socket()
         name = f"lazaret-{secrets.token_hex(4)}"
         quarantine.mkdir(parents=True, exist_ok=True)
         job_dir = Path(tempfile.mkdtemp(prefix="lazaret-job-"))
         network = "none"
         proxy_name = f"{name}-proxy"
         proxy_started = False
+        address: str | None = None
         try:
             job_dir.chmod(0o755)
             if egress:
@@ -198,7 +216,8 @@ class DockerSandbox:
                 "--rm",
                 f"--name={name}",
                 f"--network={network}",
-                *self.hardening(),
+                f"--cidfile={job_dir / 'cid'}",
+                *self.hardening(MONITORED_RUNTIME),
                 f"--volume={quarantine.resolve()}:/quarantine:rw",
                 f"--volume={job_dir}:/job:ro",
                 self.image,
@@ -210,11 +229,24 @@ class DockerSandbox:
             ]
             timeout = self.config.timeout_minutes * 60
             try:
+                monitor = Monitor(socket_path)
+                monitor.start()
+            except MonitorSetupError as exc:
+                raise SandboxSetupError(str(exc)) from None
+            try:
                 done = self._run(argv, timeout)
             except subprocess.TimeoutExpired:
                 self._run([self._docker, "kill", name], DOCKER_TIMEOUT)
-                return TaskOutput(None, f"timed out after {self.config.timeout_minutes} minutes")
-            output = _parse_result(done)
+                done = None
+            finally:
+                report = monitor.stop()
+            if done is None:
+                output = TaskOutput(None, f"timed out after {self.config.timeout_minutes} minutes")
+            else:
+                output = _parse_result(done)
+            output.monitor = report
+            output.container_id = _read_cid(job_dir / "cid")
+            output.proxy_address = f"{address}:{PROXY_PORT}" if address else None
             if proxy_started:
                 output.proxy_log = self._proxy_log(proxy_name)
             return output
@@ -307,6 +339,14 @@ RUN python -m compileall -q /usr/local/lib/python3.12/site-packages/lazaret_ml
 LABEL org.opencontainers.image.title="lazaret worker" lazaret.version="{__version__}"
 USER {NOBODY}:{NOBODY}
 """
+
+
+def _read_cid(path: Path) -> str:
+    try:
+        cid = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    return cid if re.fullmatch(r"[0-9a-f]{64}", cid) else ""
 
 
 def _parse_result(done: Completed) -> TaskOutput:
