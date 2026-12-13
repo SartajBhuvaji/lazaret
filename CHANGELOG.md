@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-13
+
 ### Added
 
 - Pickle detonation (`scan.detonate_pickles`, remote sandbox only). Each pickle file is
