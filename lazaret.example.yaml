@@ -34,6 +34,24 @@ weight_diff:
   # downloaded, and the diff is "not applicable": a warning that needs sign-off.
   max_base_gb: 80
 
+gpu_test:
+  # Step 6: none (wait; run `lazaret gpu-test <run-id>` later), local, digitalocean,
+  # lambda or aws. A rented machine is destroyed after the test.
+  provider: none
+  engine: vllm          # or sglang; the image is pinned by digest unless you set image
+  max_minutes: 90       # the machine shuts itself down after this
+  digitalocean:
+    region: tor1
+    size: gpu-h100x1-80gb
+  lambda_cloud:
+    region: us-east-1
+    instance_type: gpu_1x_h100_pcie
+    # ssh_key_name: my-key       # required for lambda: a key registered with Lambda
+  aws:
+    region: us-east-1
+    instance_type: g6e.xlarge
+    # security_group_id: sg-...  # required for aws: allows SSH in
+
 templates:
   # A file of approved chat template hashes, one sha256 per line ('#' starts a
   # comment), for example template-allowlist.txt. null: no approved templates yet.

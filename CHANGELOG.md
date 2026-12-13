@@ -5,6 +5,15 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Step 6, the GPU test. After the rebuild, the promoted files are loaded with vLLM or
+  SGLang (images pinned by digest) on a GPU and given a few test prompts, with no
+  network, a read-only root and model, and remote code off. It runs on a fresh
+  DigitalOcean, Lambda or AWS machine that is destroyed afterwards, or on this machine.
+  `lazaret gpu-test <run-id>` runs it for an existing run. GGUF models are "not
+  applicable", a warning that needs sign-off.
+
 ## [0.16.1] - 2026-12-13
 
 ### Fixed
