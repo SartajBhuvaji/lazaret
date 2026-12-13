@@ -17,6 +17,10 @@ no network and quarantine mounted read-only. Checks:
 - ``activity``: what gVisor saw in each container. A scanner may run only the programs
   its adapter lists; anything else, any connection, or a write outside quarantine and
   /tmp fails. A blind monitor fails.
+- ``detonation`` (with ``scan.detonate_pickles``, remote sandbox only): every pickle is
+  loaded for real, one container each (see :mod:`lazaret_ml.worker.detonate`). Anything
+  gVisor or the audit hook saw it do fails, as does a load that never reported back. A
+  pickle that could not be loaded to the end, with nothing seen, is a warning.
 
 Runs only if the download step passed or warned.
 """
@@ -44,6 +48,8 @@ REQUIRED = {
 }
 LEFT_OUT_REQUIRED = ("modelaudit",)
 SHOWN = 5
+DETONATION = "detonation"
+PICKLE_SUFFIXES = (".bin", ".pt", ".pth", ".pkl", ".pickle", ".joblib", ".ckpt")
 
 
 @dataclass
@@ -113,8 +119,10 @@ def run_scan(run: RunState, config: Config, sandbox: Sandbox, quarantine: Path) 
         results[name] = outcome
         step.checks.append(Check(name=name, status=outcome.status, detail=outcome.detail))
 
+    names = (*CHECKS, DETONATION) if config.scan.detonate_pickles else CHECKS
+
     def not_run(reason: str) -> None:
-        for name in CHECKS:
+        for name in names:
             if name not in results:
                 record(name, _Outcome(Status.FAILED, f"not run: {reason}"))
         step.finish()
@@ -146,6 +154,8 @@ def run_scan(run: RunState, config: Config, sandbox: Sandbox, quarantine: Path) 
         record(HEADERS, _headers(files, sandbox, quarantine, activity, covered))
         # 3. The scanners, one container each.
         timeout = max(60, config.sandbox.timeout_minutes * 60 - 60)
+        if config.scan.detonate_pickles:
+            record(DETONATION, _detonate(files, sandbox, quarantine, config.scan.detonate_seconds))
         for scanner in SCANNERS:
             report = _run_scanner(scanner, files, sandbox, quarantine, timeout, activity)
             if report is None:
@@ -222,6 +232,57 @@ def _run_scanner(
         scanner.may_fork,
     )
     return scanner.parse(output, paths)
+
+
+def _detonate(
+    files: list[PinnedFile], sandbox: Sandbox, quarantine: Path, seconds: int
+) -> _Outcome:
+    """Load each pickle for real, one container each, and judge what was seen."""
+    paths = [
+        f.path for f in files if f.kind == "pytorch-pickle" or f.path.endswith(PICKLE_SUFFIXES)
+    ]
+    if not paths:
+        return _Outcome(Status.PASSED, "no pickle files")
+    bad: list[str] = []
+    unfinished: list[str] = []
+    loaded = 0
+    for path in paths:
+        output = sandbox.run_task(
+            {"task": "detonate", "file": path, "seconds": seconds},
+            quarantine,
+            egress=False,
+            read_only=True,
+        )
+        # gVisor's view comes first: a payload cannot reach it.
+        report = output.monitor or MonitorReport()
+        events = report.for_container(output.container_id) if output.container_id else []
+        blind = blind_reason(report, events)
+        if blind is not None:
+            bad.append(f"{path}: monitor is blind: {blind}")
+        else:
+            bad.extend(f"{path}: {line}" for line in findings(events))
+        result = output.result
+        if output.error or not isinstance(result, dict) or result.get("ok") is not True:
+            reason = output.error or (result or {}).get("error") or "no result"
+            bad.append(f"{path}: did not report back: {str(reason)[:200]}")
+            continue
+        for event in result.get("events", []):
+            if isinstance(event, dict):
+                bad.append(f"{path}: {event.get('event')} {event.get('detail', '')}"[:300])
+        for item in result.get("pickles", []):
+            if not isinstance(item, dict):
+                continue
+            loaded += 1
+            if item.get("error"):
+                unfinished.append(f"{path} ({item.get('name')}): {item['error']}")
+    if bad:
+        more = f" (+{len(bad) - SHOWN} more)" if len(bad) > SHOWN else ""
+        return _Outcome(Status.FAILED, "loading ran code: " + "; ".join(bad[:SHOWN]) + more)
+    head = f"{loaded} pickle(s) in {len(paths)} file(s) loaded for real"
+    if unfinished:
+        shown = "; ".join(unfinished[:SHOWN])
+        return _Outcome(Status.WARNING, f"{head}; nothing seen, but not loaded to the end: {shown}")
+    return _Outcome(Status.PASSED, f"{head}; nothing seen")
 
 
 def _scanner_outcome(report: ScanReport) -> _Outcome:

@@ -1,0 +1,250 @@
+"""Pickle detonation. Every payload here is synthetic and harmless: it lists a folder,
+runs ``exec`` on ``1+1`` or writes a file under the test's temp folder, which is enough
+for the audit hook to catch."""
+
+import io
+import struct
+import sys
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from lazaret_ml.config import Config
+from lazaret_ml.runs import PinnedFile, Status
+from lazaret_ml.sandbox.docker import TaskOutput
+from lazaret_ml.sandbox.monitor import Event, MonitorReport
+from lazaret_ml.steps.scan import _detonate
+from lazaret_ml.worker import detonate
+from test_promote import config_for
+
+
+def text(value: str) -> bytes:
+    raw = value.encode()
+    return b"X" + struct.pack("<I", len(raw)) + raw
+
+
+def global_(module: str, name: str) -> bytes:
+    return b"c" + module.encode() + b"\n" + name.encode() + b"\n"
+
+
+def call(module: str, name: str, *args: bytes) -> bytes:
+    return global_(module, name) + b"(" + b"".join(args) + b"tR"
+
+
+# torch._utils._rebuild_tensor_v2(persistent storage, 0, (2,)): the shape of a real one.
+TENSOR = (
+    global_("torch._utils", "_rebuild_tensor_v2")
+    + b"("
+    + b"("
+    + text("storage")
+    + text("0")
+    + b"tQ"
+    + b"K\x00"
+    + b"K\x02\x85"
+    + b"tR"
+)
+
+
+def state_dict(*values: bytes) -> bytes:
+    body = b"".join(text(f"w{i}") + value for i, value in enumerate(values))
+    return b"\x80\x02" + call("collections", "OrderedDict") + b"(" + body + b"u."
+
+
+def torch_zip(path: Path, pickle: bytes) -> Path:
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("archive/data.pkl", pickle)
+        archive.writestr("archive/data/0", b"\0" * 8)
+    return path
+
+
+def test_a_clean_torch_file_loads_to_the_end(tmp_path: Path) -> None:
+    result = detonate.detonate(torch_zip(tmp_path / "model.bin", state_dict(TENSOR, TENSOR)), 30)
+    assert result["ok"] is True
+    assert result["events"] == []
+    [item] = result["pickles"]
+    assert item["error"] is None and item["loaded"] == 1
+    assert "torch._utils._rebuild_tensor_v2" in item["globals"]
+
+
+def test_exec_hidden_after_the_tensors_runs_and_is_seen(tmp_path: Path) -> None:
+    payload = call("builtins", "exec", text("1+1"))
+    path = torch_zip(tmp_path / "model.bin", state_dict(TENSOR, TENSOR, payload))
+    result = detonate.detonate(path, 30)
+    # exec of a string compiles it first: both are seen.
+    assert [e["event"] for e in result["events"]] == ["compile", "exec"]
+    assert all("<string>" in e["detail"] for e in result["events"])
+    assert "builtins.exec" in result["pickles"][0]["globals"]
+
+
+def test_a_payload_that_looks_around_is_seen(tmp_path: Path) -> None:
+    payload = call("os", "listdir", text(str(tmp_path)))
+    result = detonate.detonate(torch_zip(tmp_path / "model.bin", state_dict(payload)), 30)
+    assert [e["event"] for e in result["events"]] == ["os.listdir"]
+
+
+def test_a_payload_that_writes_is_seen(tmp_path: Path) -> None:
+    target = tmp_path / "dropped.txt"
+    payload = call("builtins", "open", text(str(target)), text("w"))
+    result = detonate.detonate(torch_zip(tmp_path / "model.bin", state_dict(payload)), 30)
+    assert any(e["detail"] == f"write {target}" for e in result["events"])
+
+
+def test_a_raw_pickle_and_trailing_data(tmp_path: Path) -> None:
+    # Legacy PyTorch files: a few pickles in a row, then raw tensor bytes.
+    path = tmp_path / "pytorch_model.bin"
+    path.write_bytes(b"\x80\x02K\x01." + state_dict(TENSOR) + b"\x00\x01raw tensor bytes")
+    result = detonate.detonate(path, 30)
+    assert result["pickles"][0]["loaded"] == 2
+    assert result["pickles"][0]["error"] is None
+
+
+def test_a_broken_pickle_is_reported_not_hidden(tmp_path: Path) -> None:
+    path = tmp_path / "model.pkl"
+    path.write_bytes(b"\x80\x02" + global_("collections", "OrderedDict") + b"(")
+    result = detonate.detonate(path, 30)
+    assert result["pickles"][0]["loaded"] == 0
+    assert result["pickles"][0]["error"]
+
+
+def test_not_a_pickle(tmp_path: Path) -> None:
+    path = tmp_path / "model.bin"
+    path.write_bytes(b"GGUF....")
+    assert detonate.detonate(path, 30)["note"] == "not a pickle"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGALRM is Unix only")
+def test_a_pickle_that_hangs_is_stopped(tmp_path: Path) -> None:
+    path = tmp_path / "model.pkl"
+    path.write_bytes(b"\x80\x02" + call("time", "sleep", b"K\x1e") + b".")
+    result = detonate.detonate(path, 1)
+    assert "TimeoutError" in result["pickles"][0]["error"]
+
+
+def test_the_hook_keeps_what_matters() -> None:
+    recorder = detonate.Recorder("/quarantine/files/model.bin")
+    recorder.armed = True
+    recorder("os.system", ("curl evil",))
+    recorder("subprocess.Popen", ("sh", ["sh", "-c", "id"], None, None))
+    recorder("socket.connect", (None, ("203.0.113.9", 443)))
+    recorder("open", ("/quarantine/files/model.bin", "rb", 0))  # the file itself
+    recorder("open", ("/etc/passwd", "r", 0))
+    stdlib_file = detonate.STDLIB[0] + "/json/__init__.py"
+    recorder("compile", (b"", stdlib_file))  # an import
+    recorder("import", ("json", None, [], [], []))
+    events = [e["event"] for e in recorder.events]
+    assert events == ["os.system", "subprocess.Popen", "socket.connect", "open"]
+    assert recorder.events[-1]["detail"] == "read /etc/passwd"
+
+
+def test_the_hook_is_quiet_until_armed() -> None:
+    recorder = detonate.Recorder("x")
+    recorder("os.system", ("id",))
+    assert recorder.events == []
+
+
+def test_stdlib_globals_are_real_and_others_are_stubs() -> None:
+    seen: list[str] = []
+    loader = detonate.Loader(io.BytesIO(b""), seen)
+    import collections
+
+    assert loader.find_class("collections", "OrderedDict") is collections.OrderedDict
+    stub = loader.find_class("torch", "FloatStorage")
+    assert issubclass(stub, detonate.Stub) and stub.__module__ == "lazaret_stub.torch"
+    assert seen == ["collections.OrderedDict", "torch.FloatStorage"]
+
+
+# -- the scan step's check --------------------------------------------------------------
+
+
+class Sandbox:
+    def __init__(self, results: dict[str, TaskOutput]) -> None:
+        self.results = results
+        self.jobs: list[dict[str, Any]] = []
+
+    def run_task(
+        self, job: dict[str, Any], quarantine: Path, egress: bool, read_only: bool = False
+    ) -> TaskOutput:
+        assert not egress and read_only
+        self.jobs.append(job)
+        return self.results[job["file"]]
+
+
+def seen(*extra: Event) -> MonitorReport:
+    return MonitorReport([Event("start", "c1", "python", {}), *extra])
+
+
+def output(result: dict[str, Any] | None, monitor: MonitorReport | None = None) -> TaskOutput:
+    return TaskOutput(result, None, [], monitor or seen(), "c1")
+
+
+CLEAN = {
+    "ok": True,
+    "pickles": [{"name": "archive/data.pkl", "loaded": 1, "error": None}],
+    "events": [],
+}
+
+
+def pinned(path: str, kind: str = "pytorch-pickle") -> PinnedFile:
+    return PinnedFile(path=path, size=1, blob_id="0" * 40, kind=kind, downloaded=True)
+
+
+def judge(results: dict[str, TaskOutput], files: list[PinnedFile]) -> tuple[Status, str]:
+    outcome = _detonate(files, Sandbox(results), Path("q"), 60)  # type: ignore[arg-type]
+    return outcome.status, outcome.detail
+
+
+def test_check_passes_when_nothing_happens() -> None:
+    status, detail = judge({"model.bin": output(CLEAN)}, [pinned("model.bin")])
+    assert status is Status.PASSED and "loaded for real; nothing seen" in detail
+
+
+def test_check_fails_on_what_gvisor_saw() -> None:
+    sh = Event("exec", "c1", "python", {"path": "/bin/sh", "argv": ["sh", "-c", "id"]})
+    status, detail = judge({"model.bin": output(CLEAN, seen(sh))}, [pinned("model.bin")])
+    assert status is Status.FAILED and "started a program: /bin/sh" in detail
+
+
+def test_check_fails_on_what_the_hook_saw() -> None:
+    result = {**CLEAN, "events": [{"event": "os.system", "detail": "('id',)"}]}
+    status, detail = judge({"model.bin": output(result)}, [pinned("model.bin")])
+    assert status is Status.FAILED and "os.system" in detail
+
+
+def test_check_fails_when_the_load_never_reports_back() -> None:
+    status, detail = judge({"model.bin": output(None)}, [pinned("model.bin")])
+    assert status is Status.FAILED and "did not report back" in detail
+
+
+def test_check_fails_when_the_monitor_is_blind() -> None:
+    status, _ = judge({"model.bin": output(CLEAN, MonitorReport())}, [pinned("model.bin")])
+    assert status is Status.FAILED
+
+
+def test_check_warns_on_a_load_that_stopped_early() -> None:
+    result = {**CLEAN, "pickles": [{"name": "a.pkl", "loaded": 0, "error": "EOFError"}]}
+    status, detail = judge({"model.bin": output(result)}, [pinned("model.bin")])
+    assert status is Status.WARNING and "not loaded to the end" in detail
+
+
+def test_check_covers_other_pickle_files_and_skips_the_rest() -> None:
+    files = [pinned("model.safetensors", "safetensors"), pinned("training_args.bin", "other")]
+    sandbox = Sandbox({"training_args.bin": output(CLEAN)})
+    outcome = _detonate(files, sandbox, Path("q"), 60)  # type: ignore[arg-type]
+    assert [job["file"] for job in sandbox.jobs] == ["training_args.bin"]
+    assert outcome.status is Status.PASSED
+    assert judge({}, [pinned("model.safetensors", "safetensors")])[1] == "no pickle files"
+
+
+def test_detonation_needs_a_remote_sandbox(tmp_path: Path) -> None:
+    data = config_for(tmp_path, None).model_dump(mode="json")
+    data["scan"]["detonate_pickles"] = True
+    with pytest.raises(ValidationError, match="remote sandbox"):
+        Config.model_validate(data)
+    data["sandbox"] = {
+        "provider": "digitalocean",
+        "image": "ghcr.io/x/lazaret-worker@sha256:" + "a" * 64,
+    }
+    assert Config.model_validate(data).scan.detonate_pickles is True

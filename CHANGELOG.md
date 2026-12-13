@@ -5,6 +5,13 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Pickle detonation (`scan.detonate_pickles`, remote sandbox only). Each pickle file is
+  loaded for real in its own container, with standard library globals real and the rest
+  stubbed, and watched by an audit hook and gVisor's monitor. Anything seen fails the
+  `detonation` check; a load that stops early is a warning.
+
 ## [0.18.0] - 2026-12-13
 
 ### Added

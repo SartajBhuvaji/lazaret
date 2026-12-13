@@ -112,6 +112,11 @@ class ScanConfig(_Strict):
     left_out_files: bool = True
     # Left-out files larger than this are not downloaded, and are marked "not scanned".
     left_out_max_gb: float = Field(default=20, ge=0)
+    # Load every pickle for real in the sandbox and record what it does. It runs the
+    # payload on purpose, so it needs a remote sandbox (sandbox.provider).
+    detonate_pickles: bool = False
+    # Each pickle gets this long to load.
+    detonate_seconds: int = Field(default=60, ge=5, le=900)
 
 
 class WeightDiffConfig(_Strict):
@@ -266,6 +271,15 @@ class Config(_Strict):
     signing: SigningConfig = SigningConfig()
     review_model: str | None = None
     runs_dir: Path = Path("runs")
+
+    @model_validator(mode="after")
+    def _detonate_remotely(self) -> Config:
+        if self.scan.detonate_pickles and self.sandbox.provider == "local":
+            raise ValueError(
+                "scan.detonate_pickles runs pickle payloads on purpose, so it needs a "
+                "remote sandbox: set sandbox.provider to digitalocean or aws"
+            )
+        return self
 
 
 @dataclass(frozen=True, repr=False)
