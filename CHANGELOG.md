@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.6] - 2026-12-13
+
 ### Fixed
 
 - The GGUF rewrite kept the quants of a sub-block whose own scale is zero (Q2_K to Q6_K,
