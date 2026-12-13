@@ -25,12 +25,13 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import IO, Any, Protocol
 
 from lazaret_ml.sandbox.docker import Completed, Runner
 
@@ -142,7 +143,7 @@ def boot_script(max_minutes: int) -> str:
     )
 
 
-def user_data(keys: Keys, max_minutes: int) -> str:
+def user_data(keys: Keys, max_minutes: int, script: str | None = None) -> str:
     """cloud-init config: our host key, our login key, and the boot script."""
     config = {
         # With ssh_keys given, cloud-init installs this host key instead of making its own.
@@ -152,7 +153,11 @@ def user_data(keys: Keys, max_minutes: int) -> str:
         "disable_root": False,
         "ssh_pwauth": False,
         "write_files": [
-            {"path": BOOT_FILE, "permissions": "0700", "content": boot_script(max_minutes)}
+            {
+                "path": BOOT_FILE,
+                "permissions": "0700",
+                "content": script if script is not None else boot_script(max_minutes),
+            }
         ],
         "runcmd": [
             [
@@ -190,7 +195,8 @@ class RemoteHost:
         self.keys = keys
         self._run = run
         self.root = REMOTE_ROOT
-        self.docker = "docker" if user == "root" else "sudo -n docker"
+        self.sudo = "" if user == "root" else "sudo -n "
+        self.docker = f"{self.sudo}docker"
         self.known_hosts = keys.folder / "known_hosts"
         self.known_hosts.write_text(f"{address} {keys.host_public}\n", encoding="utf-8")
 
@@ -215,9 +221,16 @@ class RemoteHost:
     def run(self, command: str, timeout: float) -> Completed:
         return self._run([*self.ssh_argv(), command], timeout)
 
-    def upload(self, files: Sequence[tuple[str, Path]], dest: str, timeout: float) -> None:
+    def upload(
+        self,
+        files: Sequence[tuple[str, Path]],
+        dest: str,
+        timeout: float,
+        as_root: bool = False,
+    ) -> None:
         """Stream the files as a tar archive into ``dest`` on the machine."""
-        command = f"mkdir -p {dest} && tar -xf - -C {dest}"
+        sudo = self.sudo if as_root else ""
+        command = f"{sudo}mkdir -p {dest} && {sudo}tar --no-same-owner -xf - -C {dest}"
         # stderr goes to a file: a pipe nobody reads could fill and stall a long upload.
         with tempfile.TemporaryFile() as errors:
             proc = subprocess.Popen(  # noqa: S603
@@ -239,6 +252,34 @@ class RemoteHost:
                 errors.seek(0)
                 tail = errors.read().decode(errors="replace")[-300:]
                 raise GpuSetupError(f"upload failed: {tail}")
+
+    def stream(self, command: str, consume: Callable[[IO[bytes]], None], timeout: float) -> None:
+        """Run ``command`` and hand its output, as a stream, to ``consume``."""
+        with tempfile.TemporaryFile() as errors:
+            proc = subprocess.Popen(  # noqa: S603
+                [*self.ssh_argv(), command],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=errors,
+            )
+            if proc.stdout is None:
+                raise GpuSetupError("download failed: no pipe from ssh")
+            timer = threading.Timer(timeout, proc.kill)
+            timer.start()
+            try:
+                consume(proc.stdout)
+                proc.wait()
+            except BaseException:
+                proc.kill()
+                proc.wait()
+                raise
+            finally:
+                timer.cancel()
+                proc.stdout.close()
+            if proc.returncode != 0:
+                errors.seek(0)
+                tail = errors.read().decode(errors="replace")[-300:]
+                raise GpuSetupError(f"download failed (exit {proc.returncode}): {tail}")
 
     def wait_ready(self, timeout: float, sleep: Callable[[float], None] = time.sleep) -> None:
         """Wait for SSH and the boot script. Raises GpuSetupError if either fails."""
@@ -431,6 +472,7 @@ def rented(
     session: Session,
     run: Runner = _run,
     sleep: Callable[[float], None] = time.sleep,
+    script: str | None = None,
 ) -> Iterator[RemoteHost]:
     """A fresh machine, destroyed on the way out whatever happens inside."""
     started = time.monotonic()
@@ -440,7 +482,7 @@ def rented(
         machine_id: str | None = None
         try:
             try:
-                machine_id = machines.create(name, user_data(keys, max_minutes))
+                machine_id = machines.create(name, user_data(keys, max_minutes, script))
             except GpuSetupError:
                 raise
             except Exception as exc:
