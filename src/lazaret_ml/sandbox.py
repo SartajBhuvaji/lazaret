@@ -1,0 +1,325 @@
+"""Run worker tasks in Docker containers under gVisor (``runsc``).
+
+Every container is fresh, removed afterwards, and locked down: gVisor runtime, non-root
+user, read-only root filesystem, all capabilities dropped, no new privileges, memory,
+CPU and process limits, and an environment with no secrets. The only writable mount is
+the run's quarantine folder.
+
+Networking is either none at all, or (for downloads) an internal Docker network whose
+only other member is the egress proxy. The proxy, also under gVisor, is the one
+container joined to the outside, and it only reaches Hugging Face.
+
+There is never a fallback to running on the host: if Docker, gVisor or the image is
+missing, :class:`SandboxSetupError` is raised and the check that needed it fails.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import tempfile
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from importlib.metadata import version as package_version
+from pathlib import Path
+from typing import Any, Protocol
+
+import lazaret_ml
+from lazaret_ml import __version__
+from lazaret_ml.config import SandboxConfig
+
+RUNTIME = "runsc"
+IMAGE_REPO = "lazaret-worker"
+# python:3.12-slim, multi-arch index digest. Bump on purpose, never float.
+BASE_IMAGE = (
+    "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+)
+PROXY_PORT = 3128
+NOBODY = 65534
+PIDS_LIMIT = 256
+DOCKER_TIMEOUT = 120
+# systemd-resolved keeps the real upstream servers here; /etc/resolv.conf then only
+# names 127.0.0.53, which a container cannot reach.
+RESOLV_FILES = (Path("/run/systemd/resolve/resolv.conf"), Path("/etc/resolv.conf"))
+
+
+class SandboxSetupError(Exception):
+    """Docker, gVisor or the worker image is missing or broken. Never a pass."""
+
+
+@dataclass
+class TaskOutput:
+    """What came back from one worker container."""
+
+    result: dict[str, Any] | None
+    error: str | None = None
+    proxy_log: list[dict[str, Any]] = field(default_factory=list)
+
+
+class Sandbox(Protocol):
+    def describe(self) -> str:
+        """Check the sandbox is usable and say what it is. Raises SandboxSetupError."""
+        ...
+
+    def run_task(self, job: dict[str, Any], quarantine: Path, egress: bool) -> TaskOutput: ...
+
+
+@dataclass
+class Completed:
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+Runner = Callable[[Sequence[str], float], Completed]
+
+
+def run_command(argv: Sequence[str], timeout: float) -> Completed:
+    try:
+        proc = subprocess.run(  # noqa: S603
+            list(argv), capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except FileNotFoundError:
+        raise SandboxSetupError("docker is not installed or not on PATH") from None
+    return Completed(proc.returncode, proc.stdout, proc.stderr)
+
+
+def host_nameservers(files: Sequence[Path] = RESOLV_FILES) -> list[str]:
+    """The host's DNS servers that a container can reach (not loopback)."""
+    for path in files:
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        servers = []
+        for line in lines:
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] == "nameserver":
+                try:
+                    address = ipaddress.ip_address(parts[1].split("%")[0])
+                except ValueError:
+                    continue
+                if not address.is_loopback:
+                    servers.append(str(address))
+        if servers:
+            return servers
+    return []
+
+
+def default_image() -> str:
+    return f"{IMAGE_REPO}:{re.sub(r'[^A-Za-z0-9_.-]', '-', __version__)}"
+
+
+class DockerSandbox:
+    def __init__(
+        self,
+        config: SandboxConfig,
+        run: Runner = run_command,
+        docker: str = "docker",
+        uid: int | None = None,
+    ) -> None:
+        self.config = config
+        self.image = config.image or default_image()
+        self._run = run
+        self._docker = docker
+        host_uid = getattr(os, "getuid", lambda: NOBODY)()
+        self.uid = uid if uid is not None else (host_uid if host_uid != 0 else NOBODY)
+
+    # -- setup checks ------------------------------------------------------------
+
+    def describe(self) -> str:
+        info = self._docker_ok(["info", "--format", "{{json .Runtimes}}"], "docker is not running")
+        try:
+            runtimes = json.loads(info)
+        except json.JSONDecodeError:
+            raise SandboxSetupError("cannot read docker's runtimes") from None
+        if RUNTIME not in runtimes:
+            raise SandboxSetupError(
+                "gVisor (runsc) is not registered with docker; see scripts/setup-wsl-sandbox.sh"
+            )
+        image_id = self._docker_ok(
+            ["image", "inspect", "--format", "{{.Id}}", self.image],
+            f"worker image {self.image} not found; run `lazaret sandbox build`",
+        ).strip()
+        return f"docker + gVisor, image {self.image} ({image_id[:19]})"
+
+    def _docker_ok(self, args: list[str], message: str) -> str:
+        done = self._run([self._docker, *args], DOCKER_TIMEOUT)
+        if done.returncode != 0:
+            raise SandboxSetupError(message)
+        return done.stdout
+
+    # -- running tasks -------------------------------------------------------------
+
+    def hardening(self) -> list[str]:
+        memory = f"{int(self.config.memory_gb * 1024)}m"
+        return [
+            f"--runtime={RUNTIME}",
+            "--read-only",
+            "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            f"--user={self.uid}:{self.uid}",
+            f"--memory={memory}",
+            f"--memory-swap={memory}",
+            f"--cpus={self.config.cpus}",
+            f"--pids-limit={PIDS_LIMIT}",
+            "--env=HOME=/tmp",
+            "--workdir=/tmp",
+        ]
+
+    def run_task(self, job: dict[str, Any], quarantine: Path, egress: bool) -> TaskOutput:
+        self.describe()
+        name = f"lazaret-{secrets.token_hex(4)}"
+        quarantine.mkdir(parents=True, exist_ok=True)
+        job_dir = Path(tempfile.mkdtemp(prefix="lazaret-job-"))
+        network = "none"
+        proxy_name = f"{name}-proxy"
+        proxy_started = False
+        try:
+            job_dir.chmod(0o755)
+            if egress:
+                network = f"{name}-net"
+                proxy_started = True
+                address = self._start_proxy(proxy_name, network, job_dir)
+                job = {**job, "proxy": f"http://{address}:{PROXY_PORT}"}
+            job_file = job_dir / "job.json"
+            job_file.write_text(json.dumps(job), encoding="utf-8")
+            job_file.chmod(0o644)
+
+            argv = [
+                self._docker,
+                "run",
+                "--rm",
+                f"--name={name}",
+                f"--network={network}",
+                *self.hardening(),
+                f"--volume={quarantine.resolve()}:/quarantine:rw",
+                f"--volume={job_dir}:/job:ro",
+                self.image,
+                "python",
+                "-I",
+                "-m",
+                "lazaret_ml.worker",
+                "/job/job.json",
+            ]
+            timeout = self.config.timeout_minutes * 60
+            try:
+                done = self._run(argv, timeout)
+            except subprocess.TimeoutExpired:
+                self._run([self._docker, "kill", name], DOCKER_TIMEOUT)
+                return TaskOutput(None, f"timed out after {self.config.timeout_minutes} minutes")
+            output = _parse_result(done)
+            if proxy_started:
+                output.proxy_log = self._proxy_log(proxy_name)
+            return output
+        finally:
+            if proxy_started or egress:
+                self._run([self._docker, "rm", "-f", proxy_name], DOCKER_TIMEOUT)
+                self._run([self._docker, "network", "rm", network], DOCKER_TIMEOUT)
+            shutil.rmtree(job_dir, ignore_errors=True)
+
+    def _start_proxy(self, proxy_name: str, network: str, job_dir: Path) -> str:
+        """Start the proxy and return its address on the internal network.
+
+        It is created on the default bridge, so it uses the host's DNS servers, and
+        joined to the internal network before it starts: gVisor cannot take new network
+        interfaces once a container runs. The worker gets the proxy's IP address,
+        because Docker's built-in DNS does not work under gVisor. For the same reason
+        the proxy gets its own resolv.conf naming real DNS servers.
+        """
+        servers = [str(s) for s in self.config.dns] if self.config.dns else host_nameservers()
+        if not servers:
+            raise SandboxSetupError("no usable DNS server for the egress proxy; set sandbox.dns")
+        resolv = job_dir / "resolv.conf"
+        resolv.write_text("".join(f"nameserver {s}\n" for s in servers), encoding="utf-8")
+        resolv.chmod(0o644)
+        self._docker_ok(
+            ["network", "create", "--internal", network], "cannot create the sandbox network"
+        )
+        self._docker_ok(
+            [
+                "create",
+                f"--name={proxy_name}",
+                "--network=bridge",
+                f"--volume={resolv}:/etc/resolv.conf:ro",
+                *self.hardening(),
+                self.image,
+                "python",
+                "-I",
+                "-m",
+                "lazaret_ml.proxy",
+            ],
+            "cannot create the egress proxy",
+        )
+        self._docker_ok(["network", "connect", network, proxy_name], "cannot connect the proxy")
+        self._docker_ok(["start", proxy_name], "cannot start the egress proxy")
+        template = f'{{{{(index .NetworkSettings.Networks "{network}").IPAddress}}}}'
+        address = self._docker_ok(
+            ["inspect", "--format", template, proxy_name], "cannot find the proxy's address"
+        ).strip()
+        if not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", address):
+            raise SandboxSetupError("the egress proxy has no address on the sandbox network")
+        return address
+
+    def _proxy_log(self, proxy_name: str) -> list[dict[str, Any]]:
+        done = self._run([self._docker, "logs", proxy_name], DOCKER_TIMEOUT)
+        events = []
+        for line in done.stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(event, dict):
+                events.append(event)
+        return events
+
+    # -- the image -----------------------------------------------------------------
+
+    def build_image(self) -> str:
+        """Build the worker image from this installed copy of lazaret-ml."""
+        package = Path(lazaret_ml.__file__).parent
+        with tempfile.TemporaryDirectory(prefix="lazaret-image-") as context:
+            shutil.copytree(
+                package,
+                Path(context) / "lazaret_ml",
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            )
+            (Path(context) / "Dockerfile").write_text(dockerfile(), encoding="utf-8")
+            done = self._run([self._docker, "build", "--tag", self.image, context], 1800)
+            if done.returncode != 0:
+                tail = "\n".join(done.stderr.strip().splitlines()[-10:])
+                raise SandboxSetupError(f"image build failed:\n{tail}")
+        return self.image
+
+
+def dockerfile() -> str:
+    httpx_version = package_version("httpx")
+    return f"""FROM {BASE_IMAGE}
+RUN pip install --no-cache-dir --disable-pip-version-check "httpx=={httpx_version}"
+COPY lazaret_ml /usr/local/lib/python3.12/site-packages/lazaret_ml
+RUN python -m compileall -q /usr/local/lib/python3.12/site-packages/lazaret_ml
+LABEL org.opencontainers.image.title="lazaret worker" lazaret.version="{__version__}"
+USER {NOBODY}:{NOBODY}
+"""
+
+
+def _parse_result(done: Completed) -> TaskOutput:
+    if done.returncode != 0:
+        tail = done.stderr.strip().splitlines()[-1:] or [""]
+        return TaskOutput(None, f"worker exited with {done.returncode}: {tail[0][:300]}")
+    lines = [line for line in done.stdout.splitlines() if line.strip()]
+    if not lines:
+        return TaskOutput(None, "worker printed no result")
+    try:
+        result = json.loads(lines[-1])
+    except json.JSONDecodeError:
+        return TaskOutput(None, "worker result is not JSON")
+    if not isinstance(result, dict):
+        return TaskOutput(None, "worker result is not a JSON object")
+    return TaskOutput(result)

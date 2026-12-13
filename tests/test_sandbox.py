@@ -1,0 +1,243 @@
+"""The Docker sandbox runner, with a fake docker CLI. No containers run here."""
+
+import json
+import subprocess
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+
+from lazaret_ml.config import SandboxConfig
+from lazaret_ml.sandbox import (
+    BASE_IMAGE,
+    Completed,
+    DockerSandbox,
+    SandboxSetupError,
+    default_image,
+    dockerfile,
+    host_nameservers,
+)
+
+RUNTIMES = json.dumps({"runc": {}, "runsc": {"path": "/usr/bin/runsc"}})
+RESULT = json.dumps({"task": "selftest", "ok": True, "checks": []})
+PROXY_LOG = (
+    '{"allowed": true, "host": "huggingface.co", "port": 443, "reason": "allowed"}\n'
+    "not json\n"
+    '{"allowed": false, "host": "example.com", "port": 443, "reason": "host not allowed"}\n'
+)
+
+
+class FakeDocker:
+    def __init__(self, overrides: dict[str, Completed | Exception] | None = None) -> None:
+        self.calls: list[list[str]] = []
+        self.overrides = overrides or {}
+
+    def __call__(self, argv: Sequence[str], timeout: float) -> Completed:
+        argv = list(argv)
+        self.calls.append(argv)
+        key = argv[1]
+        if key in self.overrides:
+            override = self.overrides[key]
+            if isinstance(override, Exception):
+                raise override
+            return override
+        if key == "info":
+            return Completed(0, RUNTIMES, "")
+        if key == "image":
+            return Completed(0, "sha256:" + "ab" * 32 + "\n", "")
+        if key == "run":
+            return Completed(0, "some noise\n" + RESULT + "\n", "")
+        if key == "logs":
+            return Completed(0, PROXY_LOG, "")
+        if key == "inspect":
+            return Completed(0, "172.18.0.2\n", "")
+        return Completed(0, "", "")
+
+    def find(self, verb: str) -> list[str]:
+        return next(call for call in self.calls if call[1] == verb)
+
+
+def sandbox(docker: FakeDocker, **config: object) -> DockerSandbox:
+    config.setdefault("dns", ["192.168.1.1"])
+    return DockerSandbox(SandboxConfig(**config), run=docker, uid=1000)
+
+
+def test_describe() -> None:
+    assert "image lazaret-worker:" in sandbox(FakeDocker()).describe()
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"info": Completed(1, "", "cannot connect")}, "docker is not running"),
+        ({"info": Completed(0, json.dumps({"runc": {}}), "")}, "gVisor (runsc) is not registered"),
+        ({"info": Completed(0, "garbage", "")}, "cannot read docker's runtimes"),
+        ({"image": Completed(1, "", "no such image")}, "lazaret sandbox build"),
+        ({"info": SandboxSetupError("docker is not installed")}, "not installed"),
+    ],
+)
+def test_describe_setup_failures(overrides: dict[str, Completed | Exception], message: str) -> None:
+    with pytest.raises(SandboxSetupError, match=message.replace("(", r"\(").replace(")", r"\)")):
+        sandbox(FakeDocker(overrides)).describe()
+
+
+def test_offline_task_is_hardened_and_has_no_network(tmp_path: Path) -> None:
+    docker = FakeDocker()
+    output = sandbox(docker, memory_gb=2, cpus=1.5).run_task({"task": "selftest"}, tmp_path, False)
+    assert output.result == json.loads(RESULT)
+    assert output.error is None
+    run = docker.find("run")
+    for flag in (
+        "--rm",
+        "--network=none",
+        "--runtime=runsc",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--user=1000:1000",
+        "--memory=2048m",
+        "--memory-swap=2048m",
+        "--cpus=1.5",
+        "--pids-limit=256",
+        f"--volume={tmp_path.resolve()}:/quarantine:rw",
+    ):
+        assert flag in run, flag
+    assert run[-5:] == ["python", "-I", "-m", "lazaret_ml.worker", "/job/job.json"]
+    assert not any(c[1] == "network" for c in docker.calls)
+    # No environment is passed through except HOME.
+    assert [a for a in run if a.startswith(("--env", "-e"))] == ["--env=HOME=/tmp"]
+
+
+def test_root_host_runs_containers_as_nobody() -> None:
+    assert DockerSandbox(SandboxConfig(), run=FakeDocker(), uid=None).uid != 0
+
+
+def test_egress_task_goes_through_the_proxy(tmp_path: Path) -> None:
+    docker = FakeDocker()
+    output = sandbox(docker).run_task({"task": "download", "files": []}, tmp_path, True)
+    verbs = [c[1:3] for c in docker.calls if c[1] in {"network", "create", "start", "rm"}]
+    net = docker.find("network")[-1]
+    proxy = docker.find("create")[2].removeprefix("--name=")
+    assert verbs == [
+        ["network", "create"],
+        ["create", f"--name={proxy}"],
+        ["network", "connect"],
+        ["start", proxy],
+        ["rm", "-f"],
+        ["network", "rm"],
+    ]
+    assert "--internal" in docker.find("network")
+    assert f"--network={net}" in docker.find("run")
+    assert "--network=bridge" in docker.find("create")
+    assert any(a.endswith(":/etc/resolv.conf:ro") for a in docker.find("create"))
+    assert ["docker", "network", "connect", net, proxy] in docker.calls
+    assert "--runtime=runsc" in docker.find("create")
+    assert docker.find("create")[-1] == "lazaret_ml.proxy"
+    assert [e["host"] for e in output.proxy_log] == ["huggingface.co", "example.com"]
+
+
+def test_job_carries_the_proxy_address(tmp_path: Path) -> None:
+    seen: dict[str, object] = {}
+
+    def capture(argv: Sequence[str], timeout: float) -> Completed:
+        if argv[1] == "run":
+            job_dir = next(a for a in argv if a.endswith(":/job:ro")).removeprefix("--volume=")
+            seen.update(json.loads((Path(job_dir[: -len(":/job:ro")]) / "job.json").read_text()))
+        return FakeDocker()(argv, timeout)
+
+    DockerSandbox(SandboxConfig(dns=["192.168.1.1"]), run=capture, uid=1000).run_task(
+        {"task": "download"}, tmp_path, True
+    )
+    assert seen["proxy"] == "http://172.18.0.2:3128"
+
+
+def test_proxy_without_an_address_is_a_setup_error(tmp_path: Path) -> None:
+    docker = FakeDocker({"inspect": Completed(0, "\n", "")})
+    with pytest.raises(SandboxSetupError, match="no address"):
+        sandbox(docker).run_task({"task": "download"}, tmp_path, True)
+
+
+def test_proxy_without_dns_is_a_setup_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("lazaret_ml.sandbox.host_nameservers", lambda: [])
+    docker = FakeDocker()
+    with pytest.raises(SandboxSetupError, match=r"sandbox\.dns"):
+        sandbox(docker, dns=None).run_task({"task": "download"}, tmp_path, True)
+    assert any(c[1:3] == ["network", "rm"] for c in docker.calls)
+
+
+def test_host_nameservers(tmp_path: Path) -> None:
+    resolved = tmp_path / "resolved.conf"
+    resolved.write_text("nameserver 127.0.0.53\n", encoding="utf-8")
+    plain = tmp_path / "resolv.conf"
+    plain.write_text(
+        "# comment\nnameserver 10.255.255.254\nnameserver ::1\n"
+        "nameserver fe80::1%eth0\nnameserver junk\nsearch lan\n",
+        encoding="utf-8",
+    )
+    assert host_nameservers([tmp_path / "missing", resolved, plain]) == [
+        "10.255.255.254",
+        "fe80::1",
+    ]
+    assert host_nameservers([resolved]) == []
+
+
+def test_cleanup_happens_when_the_proxy_fails(tmp_path: Path) -> None:
+    docker = FakeDocker({"start": Completed(1, "", "boom")})
+    with pytest.raises(SandboxSetupError, match="egress proxy"):
+        sandbox(docker).run_task({"task": "download"}, tmp_path, True)
+    assert any(c[1:3] == ["network", "rm"] for c in docker.calls)
+
+
+def test_timeout_kills_the_container(tmp_path: Path) -> None:
+    docker = FakeDocker({"run": subprocess.TimeoutExpired("docker", 1)})
+    output = sandbox(docker, timeout_minutes=3).run_task({"task": "x"}, tmp_path, False)
+    assert output.result is None
+    assert output.error == "timed out after 3 minutes"
+    assert docker.find("kill")
+
+
+@pytest.mark.parametrize(
+    ("completed", "error"),
+    [
+        (Completed(137, "", "Killed"), "worker exited with 137: Killed"),
+        (Completed(0, "", ""), "worker printed no result"),
+        (Completed(0, "{not json", ""), "worker result is not JSON"),
+        (Completed(0, "[1, 2]", ""), "worker result is not a JSON object"),
+    ],
+)
+def test_bad_worker_output_is_an_error(tmp_path: Path, completed: Completed, error: str) -> None:
+    output = sandbox(FakeDocker({"run": completed})).run_task({"task": "x"}, tmp_path, False)
+    assert output.result is None
+    assert output.error == error
+
+
+def test_dockerfile_pins_the_base_image() -> None:
+    text = dockerfile()
+    assert text.startswith(f"FROM {BASE_IMAGE}\n")
+    assert "@sha256:" in BASE_IMAGE
+    assert "USER 65534:65534" in text
+    assert '"httpx==' in text
+
+
+def test_build_image_copies_the_package(tmp_path: Path) -> None:
+    contexts: list[list[str]] = []
+
+    def build(argv: Sequence[str], timeout: float) -> Completed:
+        context = Path(argv[-1])
+        contexts.append(sorted(p.name for p in (context / "lazaret_ml").iterdir()))
+        assert (context / "Dockerfile").exists()
+        return Completed(0, "", "")
+
+    image = DockerSandbox(SandboxConfig(), run=build).build_image()
+    assert image == default_image()
+    assert "worker.py" in contexts[0]
+    assert "proxy.py" in contexts[0]
+    assert "__pycache__" not in contexts[0]
+
+
+def test_build_failure_is_a_setup_error() -> None:
+    failing = DockerSandbox(SandboxConfig(), run=lambda argv, t: Completed(1, "", "x\nboom"))
+    with pytest.raises(SandboxSetupError, match="boom"):
+        failing.build_image()

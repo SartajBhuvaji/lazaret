@@ -15,7 +15,14 @@ from typing import Literal
 
 import yaml
 from dotenv import dotenv_values
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    IPvAnyAddress,
+    ValidationError,
+    model_validator,
+)
 
 DEFAULT_CONFIG_PATH = Path("lazaret.yaml")
 DEFAULT_ENV_FILE = Path(".env")
@@ -93,6 +100,8 @@ class SandboxConfig(_Strict):
     memory_gb: float = Field(default=4, gt=0)
     cpus: float = Field(default=2, gt=0)
     timeout_minutes: int = Field(default=120, ge=1)
+    # DNS servers for the egress proxy. Unset: the host's own, as Docker would use.
+    dns: list[IPvAnyAddress] | None = None
 
 
 class Config(_Strict):

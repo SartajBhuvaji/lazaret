@@ -189,3 +189,10 @@ def test_scan_and_sandbox_defaults(tmp_path: Path) -> None:
 def test_bad_scan_or_sandbox_settings(tmp_path: Path, extra: str) -> None:
     with pytest.raises(ConfigError):
         load_config(write(tmp_path, VALID + extra))
+
+
+def test_sandbox_dns(tmp_path: Path) -> None:
+    config = load_config(write(tmp_path, VALID + "sandbox:\n  dns: [1.1.1.1, '2606:4700::1111']\n"))
+    assert [str(s) for s in config.sandbox.dns or []] == ["1.1.1.1", "2606:4700::1111"]
+    with pytest.raises(ConfigError):
+        load_config(write(tmp_path, VALID + "sandbox:\n  dns: [not-an-ip]\n"))
