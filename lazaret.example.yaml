@@ -50,6 +50,9 @@ signing:
   # oidc_issuer: https://token.actions.githubusercontent.com
 
 approvals:
+  # Warnings need this many distinct people from `approvers` to sign off. An approval
+  # covers the warnings as they were when it was given; if they change, it no longer
+  # counts. With no approvers listed, no warning can be signed off.
   required: 1
   approvers: [you@example.com]
 
