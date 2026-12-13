@@ -19,7 +19,6 @@ from lazaret_ml.bucket import BucketError, FileBucket, S3Bucket
 from lazaret_ml.config import Config, ConfigError, Secrets, load_config
 from lazaret_ml.promote import CHECKS, promoted_files, run_promote
 from lazaret_ml.runs import (
-    Approval,
     Check,
     Mode,
     PinnedFile,
@@ -59,8 +58,9 @@ def key(tmp_path: Path) -> Path:
     return path
 
 
-def config_for(tmp_path: Path, key: Path | None) -> Config:
+def config_for(tmp_path: Path, key: Path | None, approvers: list[str] | None = None) -> Config:
     data = CONFIG.model_dump(mode="json")
+    data["approvals"]["approvers"] = approvers or []
     data["storage"]["trusted_bucket"] = (tmp_path / "bucket").as_uri()
     data["storage"]["require_object_lock"] = False
     data["signing"] = {"method": "key", "key_file": str(key) if key else None}
@@ -181,10 +181,8 @@ def test_signature_catches_a_changed_file(tmp_path: Path, key: Path) -> None:
 def test_manifest_is_valid_cyclonedx_with_the_run_in_it(tmp_path: Path, key: Path) -> None:
     run = passed_run(tmp_path)
     run.step("scan").checks.append(Check(name="author", status=Status.WARNING, detail="new org"))
-    run.approvals = [
-        Approval(by="ana@example.com", at=datetime(2026, 12, 13, tzinfo=UTC), reason="known lab")
-    ]
-    promote(tmp_path, run, config_for(tmp_path, key))
+    run.sign_off("ana@example.com", "known lab", datetime(2026, 12, 13, tzinfo=UTC))
+    promote(tmp_path, run, config_for(tmp_path, key, approvers=["ana@example.com"]))
     text = (target(tmp_path) / "model" / "lazaret.cdx.json").read_text()
     assert JsonStrictValidator(SchemaVersion.V1_6).validate_str(text) is None
     bom = json.loads(text)

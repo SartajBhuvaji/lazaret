@@ -217,7 +217,7 @@ def test_required_approvals_come_from_config(config: Path, fake_hub: FakeHub) ->
     fake_hub.info = replace(INFO, files=(*INFO.files, file("modeling_custom.py")))
     fake_hub.small["modeling_custom.py"] = b"import torch\n"
     data = json.loads(run(config, "request", "org/model", "--json").stdout)
-    assert "1 warning(s) need sign-off (0/2 approvals)" in data["blockers"]
+    assert data["blockers"][-1].startswith("1 warning(s) need sign-off (0/2 approvals)")
 
 
 def test_request_records_hub_failure(config: Path, fake_hub: FakeHub) -> None:
@@ -316,3 +316,37 @@ def test_sandbox_check_failures(config: Path, fake_sandbox: FakeSandbox) -> None
     result = run(config, "sandbox", "check", "--json")
     assert result.exit_code == 1
     assert "runsc" in json.loads(result.stdout)["error"]
+
+
+STATE_KEY = "s" * 40
+
+
+def test_promote_needs_the_state_key(config: Path, fake_hub: FakeHub) -> None:
+    run_id = json.loads(run(config, "request", "org/model", "--json").stdout)["run_id"]
+    result = run(config, "promote", run_id)
+    assert result.exit_code != 0
+    assert "setup: LAZARET_STATE_KEY is not set" in result.output
+
+
+def test_promote_refuses_changed_state(config: Path, fake_hub: FakeHub) -> None:
+    env = {"LAZARET_STATE_KEY": STATE_KEY}
+    data = json.loads(run(config, "request", "org/model", "--json", env=env).stdout)
+    path = config.parent / "runs" / data["run_id"] / "run.json"
+    path.write_text(path.read_text().replace('"failed"', '"passed"'))
+    result = run(config, "promote", data["run_id"], env=env)
+    assert result.exit_code != 0
+    assert "changed outside Lazaret" in result.output
+
+
+def test_promote_reads_state_with_a_good_mac(config: Path, fake_hub: FakeHub) -> None:
+    env = {"LAZARET_STATE_KEY": STATE_KEY}
+    data = json.loads(run(config, "request", "org/model", "--json", env=env).stdout)
+    result = run(config, "promote", data["run_id"], "--json", env=env)
+    assert "changed outside" not in result.output
+    assert json.loads(result.stdout)["run_id"] == data["run_id"]
+
+
+def test_short_state_key_is_refused(config: Path, fake_hub: FakeHub) -> None:
+    result = run(config, "request", "org/model", env={"LAZARET_STATE_KEY": "short"})
+    assert result.exit_code != 0
+    assert "LAZARET_STATE_KEY must be at least 32 characters" in result.output
