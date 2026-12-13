@@ -1,0 +1,234 @@
+"""A small read-only client for the Hugging Face Hub API.
+
+Only metadata is read: model info at a revision, account overviews, and the oldest
+model in a namespace. No repo file is downloaded. The token, if any, is sent only to
+the Hub and never logged.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Literal, Protocol
+from urllib.parse import quote
+
+import httpx
+
+HF_ENDPOINT = "https://huggingface.co"
+TIMEOUT_SECONDS = 20.0
+MAX_RESPONSE_BYTES = 50 * 1024 * 1024
+
+_COMMIT = re.compile(r"[0-9a-f]{40}")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+ErrorKind = Literal["not_found", "unauthorized", "unavailable", "bad_response"]
+
+
+class HubError(Exception):
+    def __init__(self, kind: ErrorKind, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+@dataclass(frozen=True)
+class RepoFile:
+    path: str
+    size: int
+    blob_id: str
+    sha256: str | None = None  # set for LFS files only
+
+
+@dataclass(frozen=True)
+class ModelInfo:
+    repo_id: str
+    commit: str
+    author: str | None
+    created_at: datetime | None
+    last_modified: datetime | None
+    gated: bool
+    disabled: bool
+    private: bool
+    license: str | None
+    license_name: str | None
+    files: tuple[RepoFile, ...]
+    config: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Account:
+    name: str
+    kind: Literal["user", "org"]
+    created_at: datetime | None
+    num_models: int | None
+    verified: bool = False
+
+
+class HubClient(Protocol):
+    def model_info(self, repo_id: str, revision: str) -> ModelInfo: ...
+
+    def account(self, name: str) -> Account | None: ...
+
+    def oldest_model_created(self, author: str) -> datetime | None: ...
+
+
+class HttpHubClient:
+    def __init__(
+        self,
+        token: str | None = None,
+        endpoint: str = HF_ENDPOINT,
+        transport: httpx.BaseTransport | None = None,
+        timeout: float = TIMEOUT_SECONDS,
+    ) -> None:
+        self._has_token = token is not None
+        headers = {"User-Agent": "lazaret-ml"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        self._client = httpx.Client(
+            base_url=endpoint,
+            headers=headers,
+            timeout=timeout,
+            transport=transport,
+            follow_redirects=True,
+        )
+        self._host = httpx.URL(endpoint).host
+
+    def close(self) -> None:
+        self._client.close()
+
+    def model_info(self, repo_id: str, revision: str) -> ModelInfo:
+        data = self._get_json(
+            f"/api/models/{repo_id}/revision/{quote(revision, safe='')}",
+            params={"blobs": "true"},
+            what=f"model {repo_id} at {revision}",
+        )
+        if not isinstance(data, dict):
+            raise HubError("bad_response", "model info is not an object")
+        try:
+            return _parse_model_info(data)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HubError("bad_response", f"unexpected model info for {repo_id}: {exc}") from None
+
+    def account(self, name: str) -> Account | None:
+        for kind, path in (("user", "users"), ("org", "organizations")):
+            try:
+                data = self._get_json(f"/api/{path}/{quote(name, safe='')}/overview", what=name)
+            except HubError as exc:
+                if exc.kind == "not_found":
+                    continue
+                raise
+            if not isinstance(data, dict):
+                raise HubError("bad_response", f"account overview for {name} is not an object")
+            return Account(
+                name=name,
+                kind="user" if kind == "user" else "org",
+                created_at=_date(data.get("createdAt")),
+                num_models=_int_or_none(data.get("numModels")),
+                verified=bool(data.get("isVerified", False)),
+            )
+        return None
+
+    def oldest_model_created(self, author: str) -> datetime | None:
+        data = self._get_json(
+            "/api/models",
+            params={"author": author, "sort": "createdAt", "direction": "1", "limit": "1"},
+            what=f"models by {author}",
+        )
+        if not isinstance(data, list):
+            raise HubError("bad_response", f"model list for {author} is not a list")
+        if not data:
+            return None
+        first = data[0]
+        return _date(first.get("createdAt")) if isinstance(first, dict) else None
+
+    def _get_json(self, path: str, what: str, params: dict[str, str] | None = None) -> Any:  # noqa: ANN401
+        try:
+            response = self._client.get(path, params=params)
+        except httpx.TimeoutException:
+            raise HubError("unavailable", f"timed out reading {what} from the Hub") from None
+        except httpx.HTTPError as exc:
+            raise HubError("unavailable", f"cannot reach the Hub: {type(exc).__name__}") from None
+
+        if response.url.host != self._host:
+            raise HubError("bad_response", f"redirected away from the Hub to {response.url.host}")
+        status = response.status_code
+        if status == 401 or status == 403:
+            if self._has_token:
+                raise HubError("unauthorized", f"no access to {what} with the HF_TOKEN given")
+            raise HubError(
+                "unauthorized",
+                f"{what} is private, gated or does not exist; set HF_TOKEN if you have access",
+            )
+        if status == 404:
+            raise HubError("not_found", f"{what} not found")
+        if status == 429 or status >= 500:
+            raise HubError("unavailable", f"the Hub returned {status} for {what}")
+        if status != 200:
+            raise HubError("bad_response", f"the Hub returned {status} for {what}")
+        if len(response.content) > MAX_RESPONSE_BYTES:
+            raise HubError("bad_response", f"response for {what} is too large")
+        try:
+            return response.json()
+        except ValueError:
+            raise HubError("bad_response", f"response for {what} is not JSON") from None
+
+
+def _parse_model_info(data: dict[str, Any]) -> ModelInfo:
+    commit = data["sha"]
+    if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
+        raise ValueError("commit is not a 40-character hash")
+
+    files = []
+    for sibling in data["siblings"]:
+        path = sibling["rfilename"]
+        if not isinstance(path, str):
+            raise ValueError("file name is not a string")
+        lfs = sibling.get("lfs") or {}
+        sha256 = lfs.get("sha256")
+        if sha256 is not None and not (isinstance(sha256, str) and _SHA256.fullmatch(sha256)):
+            raise ValueError(f"bad sha256 for {path}")
+        files.append(
+            RepoFile(
+                path=path,
+                size=int(sibling.get("size", lfs.get("size", 0))),
+                blob_id=str(sibling.get("blobId", "")),
+                sha256=sha256,
+            )
+        )
+
+    card = data.get("cardData") or {}
+    license_ = card.get("license")
+    if license_ is None:
+        tags = [t for t in data.get("tags", []) if isinstance(t, str) and t.startswith("license:")]
+        license_ = tags[0].removeprefix("license:") if tags else None
+    config = data.get("config")
+
+    return ModelInfo(
+        repo_id=str(data["id"]),
+        commit=commit,
+        author=data.get("author"),
+        created_at=_date(data.get("createdAt")),
+        last_modified=_date(data.get("lastModified")),
+        gated=bool(data.get("gated", False)),
+        disabled=bool(data.get("disabled", False)),
+        private=bool(data.get("private", False)),
+        license=str(license_) if isinstance(license_, str) else None,
+        license_name=card.get("license_name")
+        if isinstance(card.get("license_name"), str)
+        else None,
+        files=tuple(files),
+        config=config if isinstance(config, dict) else {},
+    )
+
+
+def _date(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _int_or_none(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
