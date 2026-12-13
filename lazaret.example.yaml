@@ -28,6 +28,10 @@ scan:
   left_out_files: true
   # Larger left-out files are not downloaded and are marked "not scanned".
   left_out_max_gb: 20
+  # Load every pickle for real in a container and fail on anything it does. Runs the
+  # payload on purpose, so it needs a remote sandbox (sandbox.provider below).
+  detonate_pickles: false
+  detonate_seconds: 60
 
 weight_diff:
   # Step 5 downloads the base model a fine-tune names. Bases larger than this are not
