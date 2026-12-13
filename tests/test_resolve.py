@@ -9,7 +9,7 @@ import pytest
 
 from fakes import ACCOUNT, COMMIT, CONFIG, INFO, NOW, FakeHub, file, sha256_of
 from lazaret_ml.config import Config, Secrets
-from lazaret_ml.hub.client import Account, HubError
+from lazaret_ml.hub.client import Account, HubError, ModelInfo
 from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import Mode, RunState, Status, new_run
 from lazaret_ml.steps.resolve import (
@@ -738,3 +738,116 @@ def test_config_files_are_recognised() -> None:
     assert is_code_config("modules.json")
     assert not is_code_config("tokenizer.json")
     assert not is_code_config("model.safetensors.index.json")
+
+
+# -- PEFT adapters: the base is pinned -------------------------------------------------
+
+BASE_COMMIT = "b" * 40
+
+
+def adapter_hub(
+    config: object,
+    card_bases: tuple[str, ...] = ("org/base",),
+    others: dict[str, ModelInfo | HubError] | None = None,
+) -> FakeHub:
+    files = (*INFO.files, file("adapter_config.json"), file("adapter_model.safetensors"))
+    info = replace(INFO, files=files, base_models=card_bases)
+    base = replace(INFO, repo_id="org/base", commit=BASE_COMMIT)
+    hub = FakeHub(info=info, others={"org/base": base, **(others or {})})
+    hub.small["adapter_config.json"] = json.dumps(config).encode()
+    return hub
+
+
+def test_an_adapter_base_is_pinned() -> None:
+    hub = adapter_hub({"base_model_name_or_path": "org/base", "peft_type": "LORA"})
+    run = resolve(hub)
+    status, detail = check(run, "adapter-base")
+    assert status is Status.PASSED and f"org/base pinned at {BASE_COMMIT[:12]}" in detail
+    [base] = run.source.adapter_bases
+    assert (base.repo_id, base.revision, base.commit) == ("org/base", "main", BASE_COMMIT)
+    assert ("model_info", "org/base", "main") in hub.calls
+
+
+def test_an_adapter_revision_is_used() -> None:
+    hub = adapter_hub({"base_model_name_or_path": "org/base", "revision": BASE_COMMIT})
+    run = resolve(hub)
+    assert check(run, "adapter-base")[0] is Status.PASSED
+    assert ("model_info", "org/base", BASE_COMMIT) in hub.calls
+
+
+def test_a_pinned_revision_must_match() -> None:
+    hub = adapter_hub({"base_model_name_or_path": "org/base", "revision": "c" * 40})
+    run = resolve(hub)
+    assert check(run, "adapter-base")[0] is Status.FAILED
+    assert run.stopped is not None
+
+
+def test_a_base_that_is_not_on_the_hub_fails_and_stops() -> None:
+    hub = adapter_hub(
+        {"base_model_name_or_path": "org/gone"},
+        card_bases=("org/gone",),
+        others={"org/gone": HubError("not_found", "no such repo")},
+    )
+    run = resolve(hub)
+    status, detail = check(run, "adapter-base")
+    assert status is Status.FAILED and "not on the Hub" in detail
+    assert run.stopped is not None and run.source.adapter_bases == []
+
+
+def test_an_unreadable_base_is_a_setup_failure() -> None:
+    hub = adapter_hub(
+        {"base_model_name_or_path": "org/gated"},
+        card_bases=("org/gated",),
+        others={"org/gated": HubError("unauthorized", "no access")},
+    )
+    run = resolve(hub)
+    status, detail = check(run, "adapter-base")
+    assert status is Status.FAILED and "HF_TOKEN" in detail
+    assert run.stopped is None
+
+
+def test_a_local_path_uses_the_card_base_with_a_warning() -> None:
+    hub = adapter_hub({"base_model_name_or_path": "/home/me/llama"})
+    run = resolve(hub)
+    status, detail = check(run, "adapter-base")
+    assert status is Status.WARNING and "not a Hub repo; using the card's base" in detail
+    assert run.source.adapter_bases[0].repo_id == "org/base"
+
+
+def test_a_local_path_with_no_card_base_fails() -> None:
+    hub = adapter_hub({"base_model_name_or_path": "./llama"}, card_bases=())
+    run = resolve(hub)
+    assert check(run, "adapter-base")[0] is Status.FAILED
+    assert run.stopped is not None
+
+
+def test_a_base_that_differs_from_the_card_is_a_warning() -> None:
+    other = replace(INFO, repo_id="evil/base", commit=BASE_COMMIT)
+    hub = adapter_hub({"base_model_name_or_path": "evil/base"}, others={"evil/base": other})
+    status, detail = check(resolve(hub), "adapter-base")
+    assert status is Status.WARNING and "names evil/base, the model card org/base" in detail
+
+
+@pytest.mark.parametrize(
+    "config",
+    [{}, {"base_model_name_or_path": ""}, {"base_model_name_or_path": 7}, ["not", "an", "object"]],
+)
+def test_an_adapter_with_no_base_fails(config: object) -> None:
+    run = resolve(adapter_hub(config))
+    assert check(run, "adapter-base")[0] is Status.FAILED
+
+
+def test_an_adapter_config_that_is_not_json_fails() -> None:
+    hub = adapter_hub({})
+    hub.small["adapter_config.json"] = b"{not json"
+    assert check(resolve(hub), "adapter-base")[0] is Status.FAILED
+
+
+def test_an_adapter_cannot_name_itself_as_base() -> None:
+    hub = adapter_hub({"base_model_name_or_path": "org/model"}, card_bases=("org/model",))
+    assert check(resolve(hub), "adapter-base")[0] is Status.FAILED
+
+
+def test_models_without_adapters_get_no_adapter_check() -> None:
+    run = resolve()
+    assert all(c.name != "adapter-base" for c in run.step("resolve").checks)
