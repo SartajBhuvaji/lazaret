@@ -6,7 +6,7 @@ Two tasks, in two containers:
   ``files/`` and writes one file under ``rebuilt/``. Pickle checkpoints become
   safetensors written fresh from the parsed tensors, safetensors files are written again
   packed and sorted with only known metadata (``format``), and GGUF files are written in canonical form (see
-  :mod:`lazaret_ml.gguf_file`). It reports the hash of every tensor it read.
+  :mod:`lazaret_ml.formats.gguf_file`). It reports the hash of every tensor it read.
 - ``verify-rebuilt`` (quarantine read-only): parses each rebuilt file strictly and hashes
   its tensors again, independently of the container that wrote it.
 
@@ -19,10 +19,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from lazaret_ml import gguf_file, headers, tensors
-from lazaret_ml.gguf_meta import GgufError as GgufMetaError
+from lazaret_ml.formats import gguf_file, headers, tensors
+from lazaret_ml.formats.gguf_meta import GgufError as GgufMetaError
 
-REBUILT_DIR = "rebuilt"  # also in lazaret_ml.rebuild_step
+REBUILT_DIR = "rebuilt"  # also in lazaret_ml.steps.rebuild
 MAX_ERRORS = 10
 # Written into safetensors converted from pickle.
 CONVERTED_METADATA = {"format": "pt"}

@@ -1,4 +1,4 @@
-"""Build src/lazaret_ml/known_templates.json: hashes of chat templates from well-known
+"""Build src/lazaret_ml/data/known_templates.json: hashes of chat templates from well-known
 model families, fetched from their official repositories at a pinned commit.
 
 Only hashes are stored, never template text. Gated repositories need HF_TOKEN in the
@@ -19,9 +19,9 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from lazaret_ml.templates import normalize, sha256_text, templates_from_file
+from lazaret_ml.worker.templates import normalize, sha256_text, templates_from_file
 
-OUT = Path(__file__).resolve().parents[1] / "src" / "lazaret_ml" / "known_templates.json"
+OUT = Path(__file__).resolve().parents[1] / "src" / "lazaret_ml" / "data" / "known_templates.json"
 HUB = "https://huggingface.co"
 TEMPLATE_FILES = ("chat_template.jinja", "chat_template.json", "tokenizer_config.json")
 

@@ -7,10 +7,10 @@ from pathlib import Path
 import pytest
 
 from fakes import COMMIT, FakeSandbox
-from lazaret_ml.rebuild import verify_one
-from lazaret_ml.rebuild_step import CHECKS, make_plan, run_rebuild, target_name
+from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
-from lazaret_ml.source import parse_model_ref
+from lazaret_ml.steps.rebuild import CHECKS, make_plan, run_rebuild, target_name
+from lazaret_ml.worker.rebuild import verify_one
 from weightfiles import (
     ONE,
     f32,

@@ -41,7 +41,7 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
 from lazaret_ml.config import Config, Secrets
-from lazaret_ml.hub import HubClient, HubError, ModelInfo, RepoFile
+from lazaret_ml.hub.client import HubClient, HubError, ModelInfo, RepoFile
 from lazaret_ml.runs import Check, PinnedFile, RunState, Status
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")

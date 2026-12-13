@@ -23,8 +23,8 @@ from functools import cache
 from importlib.resources import files as package_files
 from typing import Any, ClassVar, Literal, Protocol
 
-from lazaret_ml.monitor import Programs
-from lazaret_ml.sandbox import ProgramOutput
+from lazaret_ml.sandbox.docker import ProgramOutput
+from lazaret_ml.sandbox.monitor import Programs
 
 FILES = "/quarantine/files"
 Level = Literal["fail", "warn", "info"]
@@ -72,7 +72,9 @@ class Scanner(Protocol):
 @cache
 def pinned_versions() -> dict[str, str]:
     """Package versions installed in the worker image, from its hash lock."""
-    text = (package_files("lazaret_ml") / "worker-requirements.txt").read_text(encoding="utf-8")
+    text = (package_files("lazaret_ml") / "data" / "worker-requirements.txt").read_text(
+        encoding="utf-8"
+    )
     return dict(re.findall(r"^([a-z0-9-]+)==(\S+)", text, re.MULTILINE))
 
 

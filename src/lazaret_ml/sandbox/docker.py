@@ -31,7 +31,12 @@ from typing import Any, Protocol
 import lazaret_ml
 from lazaret_ml import __version__
 from lazaret_ml.config import SandboxConfig
-from lazaret_ml.monitor import Monitor, MonitorReport, MonitorSetupError, endpoint_from_config
+from lazaret_ml.sandbox.monitor import (
+    Monitor,
+    MonitorReport,
+    MonitorSetupError,
+    endpoint_from_config,
+)
 
 RUNTIME = "runsc"
 # Same gVisor, with trace points reported to the monitor. Worker containers use it.
@@ -360,7 +365,7 @@ class DockerSandbox:
                 "python",
                 "-I",
                 "-m",
-                "lazaret_ml.proxy",
+                "lazaret_ml.sandbox.proxy",
             ],
             "cannot create the egress proxy",
         )
@@ -421,7 +426,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \\
     DO_NOT_TRACK=1 \\
     HF_HUB_OFFLINE=1 \\
     PIP_NO_INPUT=1
-COPY lazaret_ml/{REQUIREMENTS} /tmp/{REQUIREMENTS}
+COPY lazaret_ml/data/{REQUIREMENTS} /tmp/{REQUIREMENTS}
 RUN pip install --no-cache-dir --disable-pip-version-check --require-hashes --no-deps \\
         -r /tmp/{REQUIREMENTS} \\
     && rm /tmp/{REQUIREMENTS}

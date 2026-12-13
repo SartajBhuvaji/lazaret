@@ -1,6 +1,6 @@
 """Compare a fine-tune's tensors with its base model's. Runs in the worker.
 
-Both sides are safetensors, read with the strict header checks of :mod:`lazaret_ml.headers`
+Both sides are safetensors, read with the strict header checks of :mod:`lazaret_ml.formats.headers`
 and streamed in chunks, so memory stays small whatever the tensor size. For every tensor
 name the two share with the same shape and a float dtype, the result gives:
 
@@ -12,7 +12,7 @@ name the two share with the same shape and a float dtype, the result gives:
   model edits plant a fact or a trigger, puts it in one.
 
 Nothing here decides anything: the host reads these numbers (see
-:mod:`lazaret_ml.weight_diff_step`).
+:mod:`lazaret_ml.steps.weight_diff`).
 """
 
 from __future__ import annotations
@@ -25,8 +25,8 @@ from typing import Any
 
 import numpy as np
 
-from lazaret_ml import headers
-from lazaret_ml.tensors import TensorError
+from lazaret_ml.formats import headers
+from lazaret_ml.formats.tensors import TensorError
 
 FLOATS = {"F64": 8, "F32": 4, "F16": 2, "BF16": 2}
 CHUNK_ITEMS = 4 * 1024 * 1024

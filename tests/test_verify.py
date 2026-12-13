@@ -11,9 +11,9 @@ from typer.testing import CliRunner
 
 from lazaret_ml.cli import app
 from lazaret_ml.config import Secrets
-from lazaret_ml.promote import sign
 from lazaret_ml.runs import Status
-from lazaret_ml.verify import (
+from lazaret_ml.steps.promote import sign
+from lazaret_ml.trust.verify import (
     CHECKS,
     FileReader,
     S3Reader,

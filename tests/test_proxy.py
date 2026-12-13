@@ -5,7 +5,7 @@ from collections.abc import Awaitable
 
 import pytest
 
-from lazaret_ml.proxy import EgressProxy, host_allowed
+from lazaret_ml.sandbox.proxy import EgressProxy, host_allowed
 
 Events = list[dict[str, object]]
 

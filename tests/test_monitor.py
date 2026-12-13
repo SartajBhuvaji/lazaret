@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from lazaret_ml import monitor
-from lazaret_ml.monitor import (
+from lazaret_ml.sandbox import monitor
+from lazaret_ml.sandbox.monitor import (
     DecodeError,
     Event,
     Monitor,

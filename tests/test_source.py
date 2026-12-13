@@ -1,6 +1,6 @@
 import pytest
 
-from lazaret_ml.source import ModelRef, SourceError, parse_model_ref
+from lazaret_ml.hub.source import ModelRef, SourceError, parse_model_ref
 
 
 @pytest.mark.parametrize(

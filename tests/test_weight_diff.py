@@ -9,12 +9,12 @@ import numpy as np
 import pytest
 
 from fakes import COMMIT, CONFIG, INFO, FakeHub, FakeSandbox, git_blob
-from lazaret_ml import weightdiff
 from lazaret_ml.config import Secrets
-from lazaret_ml.hub import HubError, RepoFile
+from lazaret_ml.hub.client import HubError, RepoFile
+from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import PinnedFile, RunState, Status, new_run
-from lazaret_ml.source import parse_model_ref
-from lazaret_ml.weight_diff_step import changes, lineage, role, run_weight_diff
+from lazaret_ml.steps.weight_diff import changes, lineage, role, run_weight_diff
+from lazaret_ml.worker import weightdiff
 from weightfiles import safetensors
 
 BASE = "base-org/base"

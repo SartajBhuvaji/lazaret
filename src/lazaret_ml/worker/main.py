@@ -11,15 +11,15 @@ Tasks:
 - ``download``: stream each file into ``/quarantine/files`` through the proxy, hashing
   as it goes. Files are written and hashed, never parsed. The host checks the hashes
   again itself; these are for the report.
-- ``templates``: find, lint and test-render chat templates (see :mod:`lazaret_ml.templates`),
+- ``templates``: find, lint and test-render chat templates (see :mod:`lazaret_ml.worker.templates`),
   with quarantine mounted read-only.
-- ``headers``: strict safetensors header validation (see :mod:`lazaret_ml.headers`), with
+- ``headers``: strict safetensors header validation (see :mod:`lazaret_ml.formats.headers`), with
   quarantine mounted read-only.
 - ``rebuild``: write each weight file again in canonical form under
-  ``/quarantine/rebuilt``, hashing every tensor (see :mod:`lazaret_ml.rebuild`).
+  ``/quarantine/rebuilt``, hashing every tensor (see :mod:`lazaret_ml.worker.rebuild`).
 - ``verify-rebuilt``: re-read the rebuilt files, with quarantine mounted read-only.
 - ``weight-diff``: compare the fine-tune's tensors with the base model's under
-  ``/quarantine/base`` (see :mod:`lazaret_ml.weightdiff`), read-only.
+  ``/quarantine/base`` (see :mod:`lazaret_ml.worker.weightdiff`), read-only.
 """
 
 from __future__ import annotations
@@ -38,8 +38,9 @@ from urllib.parse import urlparse
 
 import httpx
 
-from lazaret_ml import headers, rebuild, templates, weightdiff
-from lazaret_ml.tensors import TensorError
+from lazaret_ml.formats import headers
+from lazaret_ml.formats.tensors import TensorError
+from lazaret_ml.worker import rebuild, templates, weightdiff
 
 QUARANTINE = Path("/quarantine")
 FILES_DIR = "files"

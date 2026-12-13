@@ -27,9 +27,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from lazaret_ml.bucket import BucketError, file_path
 from lazaret_ml.config import Secrets
 from lazaret_ml.runs import Check, Status
+from lazaret_ml.trust.bucket import BucketError, file_path
 
 if TYPE_CHECKING:
     from model_signing.hashing import Config as HashingConfig

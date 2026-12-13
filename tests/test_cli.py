@@ -9,7 +9,7 @@ from fakes import COMMIT, INFO, FakeHub, FakeSandbox, content, file
 from lazaret_ml import __version__, cli
 from lazaret_ml.cli import TESTING_WARNING, app
 from lazaret_ml.config import load_settings
-from lazaret_ml.hub import HubError
+from lazaret_ml.hub.client import HubError
 
 CONFIG = """
 storage:

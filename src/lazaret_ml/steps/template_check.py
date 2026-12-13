@@ -1,7 +1,7 @@
 """Step 4: the chat template check, tiered.
 
 Every chat template the model holds is found, linted and test-rendered in the sandbox
-(see :mod:`lazaret_ml.templates`). The host then judges each one:
+(see :mod:`lazaret_ml.worker.templates`). The host then judges each one:
 
 1. The same text as the base model's template (the model card's ``base_model``, at its
    current commit): passes.
@@ -28,12 +28,12 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from lazaret_ml.config import Config
-from lazaret_ml.download import _Outcome
-from lazaret_ml.hub import HubClient, HubError
+from lazaret_ml.hub.client import HubClient, HubError
 from lazaret_ml.runs import Check, RunState, Status, TemplateRecord
-from lazaret_ml.sandbox import Sandbox, SandboxSetupError
-from lazaret_ml.scan import _Activity, prove_read_only_sandbox
-from lazaret_ml.templates import (
+from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
+from lazaret_ml.steps.download import _Outcome
+from lazaret_ml.steps.scan import _Activity, prove_read_only_sandbox
+from lazaret_ml.worker.templates import (
     EXTRA_DIR,
     TemplateFileError,
     is_template_file,
@@ -69,7 +69,9 @@ class _Template:
 @cache
 def known_templates() -> dict[str, dict[str, str]]:
     """Known family templates, by whitespace-normalised hash."""
-    text = (package_files("lazaret_ml") / "known_templates.json").read_text(encoding="utf-8")
+    text = (package_files("lazaret_ml") / "data" / "known_templates.json").read_text(
+        encoding="utf-8"
+    )
     return {entry["normalized_sha256"]: entry for entry in json.loads(text)}
 
 

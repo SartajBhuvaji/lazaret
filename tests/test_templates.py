@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from lazaret_ml import worker
-from lazaret_ml.gguf_meta import GgufError, read_meta
-from lazaret_ml.templates import (
+from lazaret_ml.formats.gguf_meta import GgufError, read_meta
+from lazaret_ml.worker import main as worker
+from lazaret_ml.worker.templates import (
     TemplateFileError,
     check_files,
     compare_output,
@@ -204,7 +204,7 @@ def test_refusals_and_errors() -> None:
 def test_slow_render_is_stopped() -> None:
     @contextmanager
     def instant_timeout(seconds: int) -> Iterator[None]:
-        from lazaret_ml.templates import RenderTimeout
+        from lazaret_ml.worker.templates import RenderTimeout
 
         if seconds > 0:
             raise RenderTimeout

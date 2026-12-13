@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 import pytest
 
-from lazaret_ml.hub import HttpHubClient, HubError
+from lazaret_ml.hub.client import HttpHubClient, HubError
 
 COMMIT = "607a30d783dfa663caf39e06633721c8d4cfcd7e"
 SHA256 = "c966da3b74697803352ca7c6f2f220e7090a557b619de9da0c6b34d89f7825c1"

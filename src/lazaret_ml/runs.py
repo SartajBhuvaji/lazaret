@@ -31,7 +31,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from lazaret_ml import __version__
-from lazaret_ml.source import ModelRef
+from lazaret_ml.hub.source import ModelRef
 
 SCHEMA_VERSION = 1
 RUN_FILE = "run.json"

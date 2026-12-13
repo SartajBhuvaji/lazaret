@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from lazaret_ml.tensors import (
+from lazaret_ml.formats.tensors import (
     TensorError,
     TensorHash,
     read_safetensors,

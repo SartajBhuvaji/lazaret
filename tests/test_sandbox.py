@@ -9,8 +9,7 @@ from typing import ClassVar
 import pytest
 
 from lazaret_ml.config import SandboxConfig
-from lazaret_ml.monitor import Event, MonitorReport, MonitorSetupError
-from lazaret_ml.sandbox import (
+from lazaret_ml.sandbox.docker import (
     BASE_IMAGE,
     Completed,
     DockerSandbox,
@@ -19,6 +18,7 @@ from lazaret_ml.sandbox import (
     dockerfile,
     host_nameservers,
 )
+from lazaret_ml.sandbox.monitor import Event, MonitorReport, MonitorSetupError
 
 RUNTIMES = json.dumps({"runc": {}, "runsc": {}, "runsc-monitor": {}})
 CID = "ab" * 32
@@ -48,9 +48,10 @@ class FakeMonitor:
 def fake_monitor(monkeypatch: pytest.MonkeyPatch) -> None:
     FakeMonitor.instances = []
     FakeMonitor.fail = None
-    monkeypatch.setattr("lazaret_ml.sandbox.Monitor", FakeMonitor)
+    monkeypatch.setattr("lazaret_ml.sandbox.docker.Monitor", FakeMonitor)
     monkeypatch.setattr(
-        "lazaret_ml.sandbox.endpoint_from_config", lambda path: Path("/var/lib/lazaret/m.sock")
+        "lazaret_ml.sandbox.docker.endpoint_from_config",
+        lambda path: Path("/var/lib/lazaret/m.sock"),
     )
 
 
@@ -178,7 +179,7 @@ def test_egress_task_goes_through_the_proxy(tmp_path: Path) -> None:
     assert "--runtime=runsc" in docker.find("create")  # the proxy is not monitored
     assert "--runtime=runsc-monitor" in docker.find("run")
     assert output.proxy_address == "172.18.0.2:3128"
-    assert docker.find("create")[-1] == "lazaret_ml.proxy"
+    assert docker.find("create")[-1] == "lazaret_ml.sandbox.proxy"
     assert [e["host"] for e in output.proxy_log] == ["huggingface.co", "example.com"]
 
 
@@ -206,7 +207,7 @@ def test_proxy_without_an_address_is_a_setup_error(tmp_path: Path) -> None:
 def test_proxy_without_dns_is_a_setup_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("lazaret_ml.sandbox.host_nameservers", lambda: [])
+    monkeypatch.setattr("lazaret_ml.sandbox.docker.host_nameservers", lambda: [])
     docker = FakeDocker()
     with pytest.raises(SandboxSetupError, match=r"sandbox\.dns"):
         sandbox(docker, dns=None).run_task({"task": "download"}, tmp_path, True)
@@ -274,15 +275,16 @@ def test_build_image_copies_the_package(tmp_path: Path) -> None:
 
     def build(argv: Sequence[str], timeout: float) -> Completed:
         context = Path(argv[-1])
-        contexts.append(sorted(p.name for p in (context / "lazaret_ml").iterdir()))
+        root = context / "lazaret_ml"
+        contexts.append(sorted(p.relative_to(root).as_posix() for p in root.rglob("*")))
         assert (context / "Dockerfile").exists()
         return Completed(0, "", "")
 
     image = DockerSandbox(SandboxConfig(), run=build).build_image()
     assert image == default_image()
-    assert "worker.py" in contexts[0]
-    assert "proxy.py" in contexts[0]
-    assert "__pycache__" not in contexts[0]
+    for needed in ("worker/main.py", "sandbox/proxy.py", "data/worker-requirements.txt"):
+        assert needed in contexts[0]
+    assert not any("__pycache__" in name for name in contexts[0])
 
 
 def test_build_failure_is_a_setup_error() -> None:
@@ -311,7 +313,7 @@ def test_missing_trace_config_is_a_setup_error(monkeypatch: pytest.MonkeyPatch) 
     def missing(path: Path) -> Path:
         raise MonitorSetupError(f"cannot read the trace socket from {path}")
 
-    monkeypatch.setattr("lazaret_ml.sandbox.endpoint_from_config", missing)
+    monkeypatch.setattr("lazaret_ml.sandbox.docker.endpoint_from_config", missing)
     with pytest.raises(SandboxSetupError, match="trace socket"):
         sandbox(FakeDocker()).describe()
 

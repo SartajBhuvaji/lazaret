@@ -406,7 +406,7 @@ def check_files(root: Path, files: list[str]) -> dict[str, Any]:
 
     Runs in the worker. A template file that cannot be read is an error.
     """
-    from lazaret_ml.gguf_meta import GgufError, read_meta
+    from lazaret_ml.formats.gguf_meta import GgufError, read_meta
 
     errors: list[str] = []
     found: dict[str, dict[str, Any]] = {}

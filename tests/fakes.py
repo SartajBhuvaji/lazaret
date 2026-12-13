@@ -9,13 +9,13 @@ from pathlib import Path
 from typing import Any
 
 from lazaret_ml.config import Config
-from lazaret_ml.hub import Account, HubError, ModelInfo, RepoFile
-from lazaret_ml.monitor import Event, MonitorReport
-from lazaret_ml.rebuild import rebuild_one, run_jobs, verify_one
-from lazaret_ml.sandbox import ProgramOutput, SandboxSetupError, TaskOutput
-from lazaret_ml.scanners import ModelScan
-from lazaret_ml.templates import check_files
-from lazaret_ml.weightdiff import compare
+from lazaret_ml.hub.client import Account, HubError, ModelInfo, RepoFile
+from lazaret_ml.sandbox.docker import ProgramOutput, SandboxSetupError, TaskOutput
+from lazaret_ml.sandbox.monitor import Event, MonitorReport
+from lazaret_ml.steps.scanners import ModelScan
+from lazaret_ml.worker.rebuild import rebuild_one, run_jobs, verify_one
+from lazaret_ml.worker.templates import check_files
+from lazaret_ml.worker.weightdiff import compare
 
 NOW = datetime(2026, 12, 12, tzinfo=UTC)
 COMMIT = "607a30d783dfa663caf39e06633721c8d4cfcd7e"

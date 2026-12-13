@@ -26,11 +26,8 @@ from lazaret_ml.config import (
     Settings,
     load_settings,
 )
-from lazaret_ml.download import files_to_download, run_download
-from lazaret_ml.hub import HttpHubClient, HubClient
-from lazaret_ml.promote import run_promote
-from lazaret_ml.rebuild_step import run_rebuild
-from lazaret_ml.resolve import TRAINING_LOG_KIND, run_resolve
+from lazaret_ml.hub.client import HttpHubClient, HubClient
+from lazaret_ml.hub.source import SourceError, parse_model_ref
 from lazaret_ml.runs import (
     MIN_STATE_KEY,
     STATE_KEY_NAME,
@@ -43,11 +40,15 @@ from lazaret_ml.runs import (
     StepId,
     new_run,
 )
-from lazaret_ml.sandbox import DockerSandbox, Sandbox, SandboxSetupError
-from lazaret_ml.scan import run_scan
-from lazaret_ml.source import SourceError, parse_model_ref
-from lazaret_ml.template_check import run_template
-from lazaret_ml.verify import (
+from lazaret_ml.sandbox.docker import DockerSandbox, Sandbox, SandboxSetupError
+from lazaret_ml.steps.download import files_to_download, run_download
+from lazaret_ml.steps.promote import run_promote
+from lazaret_ml.steps.rebuild import run_rebuild
+from lazaret_ml.steps.resolve import TRAINING_LOG_KIND, run_resolve
+from lazaret_ml.steps.scan import run_scan
+from lazaret_ml.steps.template_check import run_template
+from lazaret_ml.steps.weight_diff import run_weight_diff
+from lazaret_ml.trust.verify import (
     Reader,
     Signer,
     VerifyError,
@@ -55,7 +56,6 @@ from lazaret_ml.verify import (
     parse_location,
     verify_promoted,
 )
-from lazaret_ml.weight_diff_step import run_weight_diff
 
 TESTING_WARNING = "Testing, not promotable"
 

@@ -34,13 +34,13 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from lazaret_ml import manifest
-from lazaret_ml.bucket import Bucket, BucketError, copy_file, make_bucket
 from lazaret_ml.config import Config, Secrets, SigningConfig, StorageConfig
-from lazaret_ml.download import _Outcome
-from lazaret_ml.rebuild_step import KINDS, REBUILT_DIR
 from lazaret_ml.runs import Check, Promotion, RunState, Status
-from lazaret_ml.verify import signing_hashes
+from lazaret_ml.steps.download import _Outcome
+from lazaret_ml.steps.rebuild import KINDS, REBUILT_DIR
+from lazaret_ml.trust import manifest
+from lazaret_ml.trust.bucket import Bucket, BucketError, copy_file, make_bucket
+from lazaret_ml.trust.verify import signing_hashes
 
 CHECKS = ("gate", "files", "manifest", "signature", "upload")
 MODEL_DIR = "model"
