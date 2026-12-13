@@ -9,6 +9,16 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The GGUF rewrite kept the quants of a sub-block whose own scale is zero (Q2_K to Q6_K,
+  IQ4_XS), and the sub-scales or sub-mins of a K-quant block whose d or dmin is zero. Data
+  could hide there. They are now cleared; as llama.cpp's quantisers leave such quants
+  behind, finding them is a note, not a warning. The rules are tested against a
+  translation of llama.cpp's dequantisers: no weight changes.
+- A NaN or infinite block scale now fails the rebuild, and NaN values in float tensors are
+  set to one plain NaN, so their payload bits cannot carry data (a warning when found).
+
+### Fixed
+
 - The rebuild copied safetensors `__metadata__` and GGUF metadata through unchanged, so
   arbitrary data could ride along into the promoted, signed files. Safetensors now keep only
   `format`. GGUF files keep only the `general.`, `tokenizer.`, `quantize.`, `split.` and
