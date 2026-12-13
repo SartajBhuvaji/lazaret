@@ -1,4 +1,5 @@
-"""AWS: S3 as the trusted bucket, and EC2 GPU instances for the GPU test.
+"""AWS: S3 as the trusted bucket, and EC2 instances for the GPU test and the remote
+sandbox.
 
 S3
 --
@@ -21,11 +22,15 @@ from lazaret_ml.gpu.machine import GpuSetupError
 from lazaret_ml.trust.bucket import BucketError, S3Bucket, bucket_and_prefix, reason
 
 if TYPE_CHECKING:
-    from lazaret_ml.config import AwsGpu, Secrets, StorageConfig
+    from lazaret_ml.config import AwsMachine, Secrets, StorageConfig
 
 # The Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04), latest, per region.
 DLAMI_PARAMETER = (
     "/aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-ubuntu-22.04/latest/ami-id"
+)
+# Canonical's Ubuntu 24.04 server AMI, latest, per region.
+UBUNTU_PARAMETER = (
+    "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
 )
 
 
@@ -76,16 +81,25 @@ def object_store(storage: StorageConfig, secrets: Secrets) -> S3Bucket:
     return S3Bucket(s3, bucket, prefix, storage.require_object_lock)
 
 
-class Ec2Gpu:
-    """EC2 GPU instances for step 6.
+class Ec2Machines:
+    """EC2 instances for one job: a GPU for step 6, or a CPU machine for the sandbox.
 
     Credentials are this machine's AWS credentials (a profile, ``AWS_PROFILE``, or the
     environment), never the trusted bucket's keys from ``.env``. The instance gets no
     IAM role, terminates itself when it shuts down, and its disk goes with it.
     """
 
-    def __init__(self, config: AwsGpu, ec2: Any = None, ssm: Any = None) -> None:  # noqa: ANN401
+    def __init__(
+        self,
+        config: AwsMachine,
+        ec2: Any = None,  # noqa: ANN401
+        ssm: Any = None,  # noqa: ANN401
+        ami_parameter: str = DLAMI_PARAMETER,
+        purpose: str = "gpu-test",
+    ) -> None:
         self.config = config
+        self.ami_parameter = ami_parameter
+        self.purpose = purpose
         self.ssh_user = config.ssh_user
         if ec2 is None or ssm is None:
             try:
@@ -98,7 +112,9 @@ class Ec2Gpu:
         self.ssm = ssm
 
     def create(self, name: str, user_data: str) -> str:
-        ami = self.config.ami or self.ssm.get_parameter(Name=DLAMI_PARAMETER)["Parameter"]["Value"]
+        ami = (
+            self.config.ami or self.ssm.get_parameter(Name=self.ami_parameter)["Parameter"]["Value"]
+        )
         image = self.ec2.describe_images(ImageIds=[ami])["Images"][0]
         interface: dict[str, Any] = {
             "DeviceIndex": 0,
@@ -132,7 +148,7 @@ class Ec2Gpu:
                     "ResourceType": "instance",
                     "Tags": [
                         {"Key": "Name", "Value": name},
-                        {"Key": "lazaret", "Value": "gpu-test"},
+                        {"Key": "lazaret", "Value": self.purpose},
                     ],
                 }
             ],

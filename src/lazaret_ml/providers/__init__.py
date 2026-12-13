@@ -16,7 +16,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
-    from lazaret_ml.config import GpuTestConfig, Secrets, StorageConfig
+    from lazaret_ml.config import GpuTestConfig, SandboxConfig, Secrets, StorageConfig
     from lazaret_ml.gpu.machine import Machines
     from lazaret_ml.trust.bucket import Bucket
 
@@ -49,15 +49,28 @@ def read_client(provider: StoreProvider, region: str | None, secrets: Secrets) -
 def gpu_machines(config: GpuTestConfig, secrets: Secrets) -> Machines:
     """The provider's machines for the GPU test. Raises GpuSetupError on setup problems."""
     if config.provider == "digitalocean":
-        from lazaret_ml.providers.digitalocean import GpuDroplets
+        from lazaret_ml.providers.digitalocean import Droplets
 
-        return GpuDroplets(config.digitalocean, secrets)
+        return Droplets(config.digitalocean, secrets)
     if config.provider == "lambda":
         from lazaret_ml.providers.lambdalabs import LambdaInstances
 
         return LambdaInstances(config.lambda_cloud, secrets)
     if config.provider == "aws":
-        from lazaret_ml.providers.aws import Ec2Gpu
+        from lazaret_ml.providers.aws import Ec2Machines
 
-        return Ec2Gpu(config.aws)
+        return Ec2Machines(config.aws)
     raise ValueError(f"no machines for gpu_test.provider {config.provider}")
+
+
+def sandbox_machines(config: SandboxConfig, secrets: Secrets) -> Machines:
+    """CPU machines for a remote sandbox. Raises GpuSetupError on setup problems."""
+    if config.provider == "digitalocean":
+        from lazaret_ml.providers.digitalocean import Droplets
+
+        return Droplets(config.digitalocean, secrets, purpose="the remote sandbox")
+    if config.provider == "aws":
+        from lazaret_ml.providers.aws import UBUNTU_PARAMETER, Ec2Machines
+
+        return Ec2Machines(config.aws, ami_parameter=UBUNTU_PARAMETER, purpose="sandbox")
+    raise ValueError(f"no machines for sandbox.provider {config.provider}")

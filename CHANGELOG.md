@@ -5,6 +5,14 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The sandbox can run on a fresh DigitalOcean or AWS machine per command
+  (`sandbox.provider`), destroyed when the command ends. The machine gets Docker, gVisor
+  and the monitored runtime at boot, runs the pinned worker image, and holds no secrets.
+  The quarantine is kept in step both ways over SSH, with every file checked against its
+  SHA-256.
+
 ## [0.17.1] - 2026-12-13
 
 ### Fixed

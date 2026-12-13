@@ -65,6 +65,17 @@ sandbox:
   memory_gb: 4
   cpus: 2
   timeout_minutes: 120
+  # local (this machine's Docker and gVisor), or a fresh machine on digitalocean or aws
+  # for each command, destroyed when it ends. A remote sandbox needs a pinned image.
+  provider: local
+  max_minutes: 240      # a remote machine shuts itself down after this
+  digitalocean:
+    region: nyc3
+    size: s-4vcpu-8gb
+  aws:
+    region: us-east-1
+    instance_type: m7i.xlarge
+    # security_group_id: sg-...  # required for aws: allows SSH in
 
 signing:
   # key: an elliptic-curve private key in PEM, kept outside the repo. An encrypted
