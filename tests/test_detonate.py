@@ -3,6 +3,7 @@ runs ``exec`` on ``1+1`` or writes a file under the test's temp folder, which is
 for the audit hook to catch."""
 
 import io
+import json
 import struct
 import sys
 import zipfile
@@ -248,3 +249,58 @@ def test_detonation_needs_a_remote_sandbox(tmp_path: Path) -> None:
         "image": "ghcr.io/x/lazaret-worker@sha256:" + "a" * 64,
     }
     assert Config.model_validate(data).scan.detonate_pickles is True
+
+
+# -- fickling's worker module ------------------------------------------------------------
+
+
+def test_ficklingscan_reads_zips_stacks_and_reports_errors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pytest.importorskip("fickling")
+    from lazaret_ml.worker import ficklingscan
+
+    clean = b"\x80\x02" + call("collections", "OrderedDict") + b"."
+    evil = b"\x80\x02" + call("builtins", "exec", text("print(1)")) + b"."
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("archive/data.pkl", clean)
+    (tmp_path / "model.pt").write_bytes(buffer.getvalue())
+    (tmp_path / "stacked.bin").write_bytes(clean + evil)
+    other = io.BytesIO()
+    with zipfile.ZipFile(other, "w") as archive:
+        archive.writestr("a.txt", b"x")
+    (tmp_path / "empty.zip.pt").write_bytes(other.getvalue())
+    assert ficklingscan.main([str(tmp_path), "model.pt", "stacked.bin", "empty.zip.pt"]) == 0
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    files = {f["path"]: f for f in out["files"]}
+    assert files["model.pt"]["pickles"] == 1
+    assert files["stacked.bin"]["pickles"] == 2
+    severities = {f["severity"] for f in files["stacked.bin"]["findings"]}
+    assert "OVERTLY_MALICIOUS" in severities
+    assert "no pickle" in files["empty.zip.pt"]["error"]
+
+
+def test_ficklingscan_stops_at_the_tensor_bytes_of_a_legacy_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pytest.importorskip("fickling")
+    from lazaret_ml.worker import ficklingscan
+
+    state = b"\x80\x02" + call("collections", "OrderedDict") + b"."
+    parts = [
+        ficklingscan.LEGACY_MAGIC,
+        b"\x80\x02M\xe9\x03.",  # protocol version 1001
+        b"\x80\x02}q\x00.",  # system info
+        state,
+        b"\x80\x02]q\x00X\x01\x00\x00\x000q\x01a.",  # storage keys
+        b"\x08\x00\x00\x00\x00\x00\x00\x00" + bytes(range(256)),  # raw tensor bytes
+    ]
+    (tmp_path / "pytorch_model.bin").write_bytes(b"".join(parts))
+    (tmp_path / "short.bin").write_bytes(ficklingscan.LEGACY_MAGIC + b"\x80\x02M\xe9\x03.")
+    ficklingscan.main([str(tmp_path), "pytorch_model.bin", "short.bin"])
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    files = {f["path"]: f for f in out["files"]}
+    assert files["pytorch_model.bin"]["pickles"] == 5
+    assert all("invalid opcode" not in f["message"] for f in files["pytorch_model.bin"]["findings"])
+    assert "2 of its 5 pickles" in files["short.bin"]["error"]

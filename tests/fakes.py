@@ -174,10 +174,21 @@ def download_events() -> list[Event]:
     ]
 
 
+FICKLING_COMMAND = ["python", "-I", "-m", "lazaret_ml.worker.ficklingscan"]
+
+
+def program_name(command: list[str]) -> str:
+    """The scanner a command runs: fickling runs as a worker module."""
+    return "fickling" if command[:4] == FICKLING_COMMAND else command[0]
+
+
 def clean_output(command: list[str], quarantine: Path) -> ProgramOutput:
     """What each scanner prints when it finds nothing, for the files in quarantine."""
     root = quarantine / "files"
     paths = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
+    if program_name(command) == "fickling":
+        files = [{"path": p, "pickles": 1, "findings": []} for p in command[5:]]
+        return ProgramOutput(0, json.dumps({"fickling": "0.1.13", "files": files}), "")
     if command[0] == "modelscan":
         scanned = [p for p in paths if p.endswith(ModelScan.suffixes)]
         summary = {"modelscan_version": "0.8.8", "scanned": {"scanned_files": scanned}}
@@ -244,7 +255,7 @@ class FakeSandbox:
         self.commands.append(command)
         cid = f"{len(self.commands):064d}"
         self.envs.append(env or {})
-        output = self.programs.get(command[0]) or clean_output(command, quarantine)
+        output = self.programs.get(program_name(command)) or clean_output(command, quarantine)
         events = [Event("start", cid, command[0], {"args": command})]
         if output.monitor is not None:
             events += [Event(e.kind, cid, e.process, e.detail) for e in output.monitor.events]
