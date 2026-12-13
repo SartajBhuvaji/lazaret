@@ -4,7 +4,7 @@ name: Release
 # major > minor > patch. The PR label check blocks a PR that does not carry
 # exactly one of them, so by the time this runs the label is there.
 #
-#   test -> tag -> build -> pypi -> github-release
+#   test -> tag -> image -> build -> pypi -> github-release
 #
 # Each job needs the one before it, so a failing test means nothing is tagged
 # or uploaded, and a GitHub release only exists once PyPI has the same files.
@@ -153,9 +153,76 @@ jobs:
           git push origin main
           git push origin "v${VERSION}"
 
+  # The worker image, built from the tagged code exactly as `lazaret sandbox build`
+  # builds it, pushed to GitHub's container registry and signed with Sigstore as this
+  # workflow (keyless: the signature names this repo and workflow). Its digest goes
+  # into the package, so each release names one image.
+  image:
+    name: Publish the worker image
+    needs: tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write    # push to ghcr.io
+      id-token: write    # OIDC token for the Sigstore signature
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: v${{ needs.tag.outputs.version }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Build the image
+        env:
+          VERSION: ${{ needs.tag.outputs.version }}
+        run: |
+          pip install .
+          python - <<'PY'
+          import os
+          from lazaret_ml import __version__
+          from lazaret_ml.config import SandboxConfig
+          from lazaret_ml.sandbox.docker import DockerSandbox
+
+          assert __version__ == os.environ["VERSION"], __version__
+          print(DockerSandbox(SandboxConfig()).build_image())
+          PY
+
+      - name: Push
+        id: push
+        env:
+          VERSION: ${{ needs.tag.outputs.version }}
+          OWNER: ${{ github.repository_owner }}
+          ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          repo="ghcr.io/$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')/lazaret-worker"
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+          docker tag "lazaret-worker:${VERSION}" "${repo}:${VERSION}"
+          docker push "${repo}:${VERSION}"
+          pinned=$(docker inspect --format '{{index .RepoDigests 0}}' "${repo}:${VERSION}")
+          case "$pinned" in "${repo}@sha256:"*) ;; *) echo "unexpected digest: $pinned"; exit 1;; esac
+          echo "image=${pinned}" >> "$GITHUB_OUTPUT"
+
+      - uses: sigstore/cosign-installer@v3
+
+      # The signature is stored beside the image, so this still needs the login.
+      - name: Sign
+        env:
+          IMAGE: ${{ steps.push.outputs.image }}
+        run: |
+          cosign sign --yes "$IMAGE"
+          docker logout ghcr.io
+
   build:
     name: Build distributions
-    needs: tag
+    needs: [tag, image]
     runs-on: ubuntu-latest
 
     steps:
@@ -168,6 +235,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
+
+      # Untracked, so the version stays exactly the tag.
+      - name: Record the published image
+        env:
+          IMAGE: ${{ needs.image.outputs.image }}
+        run: printf '%s\n' "$IMAGE" > src/lazaret_ml/data/worker-image.txt
 
       - name: Build
         run: |
@@ -184,6 +257,7 @@ jobs:
           test -f "dist/lazaret_ml-${VERSION}-py3-none-any.whl"
           test -f "dist/lazaret_ml-${VERSION}.tar.gz"
           test "$(ls dist | wc -l)" -eq 2
+          unzip -p "dist/lazaret_ml-${VERSION}-py3-none-any.whl" lazaret_ml/data/worker-image.txt
 
       - uses: actions/upload-artifact@v4
         with:
