@@ -1,0 +1,371 @@
+"""`lazaret verify`: check a promoted model before using it.
+
+Reads a promoted commit folder (``<trusted_bucket>/<org>/<model>/<commit>/``) with
+read-only access, downloads it, and checks:
+
+- ``fetch``: every object could be read, under safe names, within the limits.
+- ``marker``: ``promoted.json`` is there and names this commit. Without it the
+  promotion never finished.
+- ``objects``: the folder holds exactly the objects the marker lists, with those hashes.
+- ``signature``: the model folder's signature verifies against the expected public key
+  or Sigstore identity, covering every file in it.
+- ``manifest``: the signed CycloneDX manifest names this model and commit, says the run
+  was in normal mode with no failed, skipped or pending step, and lists exactly the files
+  in the model folder with their hashes.
+
+A check that cannot run (no key configured, an unreadable bucket) is failed. Every check
+that can run does, so all problems show at once.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Protocol
+
+from lazaret_ml.bucket import BucketError, file_path
+from lazaret_ml.config import Secrets
+from lazaret_ml.runs import Check, Status
+
+if TYPE_CHECKING:
+    from model_signing.hashing import Config as HashingConfig
+
+CHECKS = ("fetch", "marker", "objects", "signature", "manifest")
+MARKER = "promoted.json"
+MODEL_DIR = "model"
+SIGNATURE = "model.sig"
+MANIFEST = "lazaret.cdx.json"
+MAX_OBJECTS = 10_000
+_COMMIT = re.compile(r"[0-9a-f]{40}")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_LOCATION = re.compile(r"(?P<repo>[\w.-]+/[\w.-]+)/(?P<commit>[0-9a-f]{40})/?$")
+
+
+class VerifyError(Exception):
+    """The location or the verify setup is unusable."""
+
+
+@dataclass(frozen=True)
+class Signer:
+    """Who the signature must come from: a public key, or a Sigstore identity."""
+
+    public_key: Path | None = None
+    identity: str | None = None
+    oidc_issuer: str | None = None
+
+    def describe(self) -> str:
+        if self.public_key is not None:
+            return f"the key {self.public_key.name}"
+        return f"Sigstore identity {self.identity} ({self.oidc_issuer})"
+
+
+@dataclass
+class Verification:
+    location: str
+    repo_id: str
+    commit: str
+    checks: list[Check] = field(default_factory=list)
+    run_id: str | None = None
+
+    @property
+    def verified(self) -> bool:
+        return len(self.checks) == len(CHECKS) and all(
+            c.status is Status.PASSED for c in self.checks
+        )
+
+
+class Reader(Protocol):
+    """Read-only access to one promoted commit folder."""
+
+    def keys(self) -> list[str]:
+        """Every object under the folder, relative to it."""
+        ...
+
+    def fetch(self, key: str, target: Path) -> str:
+        """Copy an object to ``target``; returns its SHA-256."""
+        ...
+
+
+class FileReader:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def keys(self) -> list[str]:
+        if not self.root.is_dir():
+            raise BucketError(f"{self.root} is not a folder")
+        found = []
+        for path in self.root.rglob("*"):
+            if path.is_symlink():
+                raise BucketError(f"{path.relative_to(self.root).as_posix()} is a link")
+            if path.is_file():
+                found.append(path.relative_to(self.root).as_posix())
+        return sorted(found)
+
+    def fetch(self, key: str, target: Path) -> str:
+        with (self.root / key).open("rb") as source:
+            return _copy(source.read, target)
+
+
+class S3Reader:
+    def __init__(self, client: Any, bucket: str, prefix: str) -> None:  # noqa: ANN401
+        self.client = client
+        self.bucket = bucket
+        self.prefix = prefix
+
+    def keys(self) -> list[str]:
+        found: list[str] = []
+        token: str | None = None
+        while True:
+            extra = {"ContinuationToken": token} if token else {}
+            try:
+                page = self.client.list_objects_v2(Bucket=self.bucket, Prefix=self.prefix, **extra)
+            except Exception as exc:
+                raise BucketError(f"cannot list s3://{self.bucket}/{self.prefix}: {exc}") from None
+            found += [o["Key"][len(self.prefix) :] for o in page.get("Contents", [])]
+            if len(found) > MAX_OBJECTS or not page.get("IsTruncated"):
+                return sorted(found)
+            token = page.get("NextContinuationToken")
+
+    def fetch(self, key: str, target: Path) -> str:
+        try:
+            body = self.client.get_object(Bucket=self.bucket, Key=self.prefix + key)["Body"]
+            return _copy(body.read, target)
+        except BucketError:
+            raise
+        except Exception as exc:
+            raise BucketError(f"cannot read {key}: {exc}") from None
+
+
+def _copy(read: Callable[[int], bytes], target: Path) -> str:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    with target.open("xb") as out:
+        while chunk := read(1024 * 1024):
+            digest.update(chunk)
+            out.write(chunk)
+    return digest.hexdigest()
+
+
+def parse_location(location: str) -> tuple[str, str]:
+    """(repo_id, commit) from a promoted folder's URL."""
+    found = _LOCATION.search(location)
+    if not found or not location.startswith(("s3://", "file://")):
+        raise VerifyError(
+            f"{location} is not a promoted folder: expected s3:// or file:// ending in "
+            "<org>/<model>/<40-character commit>/"
+        )
+    return found["repo"], found["commit"]
+
+
+def make_reader(location: str, region: str | None, secrets: Secrets) -> Reader:
+    """A reader for the folder, with the default AWS credentials for s3://."""
+    if location.startswith("file://"):
+        return FileReader(file_path(location.rstrip("/")))
+    try:
+        import boto3
+    except ImportError:
+        raise VerifyError("boto3 is not installed; install lazaret-ml[promote]") from None
+    bucket, _, prefix = location[len("s3://") :].partition("/")
+    prefix = prefix if prefix.endswith("/") else prefix + "/"
+    keys: dict[str, str] = {}
+    if secrets.is_set("AWS_ACCESS_KEY_ID") and secrets.is_set("AWS_SECRET_ACCESS_KEY"):
+        keys = {
+            "aws_access_key_id": secrets.get("AWS_ACCESS_KEY_ID") or "",
+            "aws_secret_access_key": secrets.get("AWS_SECRET_ACCESS_KEY") or "",
+        }
+    try:
+        client = boto3.Session(region_name=region, **keys).client("s3")
+    except Exception as exc:
+        raise VerifyError(f"cannot open the bucket: {type(exc).__name__}") from None
+    return S3Reader(client, bucket, prefix)
+
+
+def _safe(key: str) -> bool:
+    parts = key.split("/")
+    return bool(key) and "\\" not in key and all(p not in {"", ".", ".."} for p in parts)
+
+
+def verify_promoted(
+    location: str, reader: Reader, signer: Signer | None, target: Path
+) -> Verification:
+    """Download the folder at ``location`` into ``target`` (empty) and check it."""
+    repo_id, commit = parse_location(location)
+    result = Verification(location=location, repo_id=repo_id, commit=commit)
+
+    def record(name: str, problems: list[str], passed: str) -> None:
+        detail = "; ".join(problems[:5]) + (
+            f" (+{len(problems) - 5} more)" if len(problems) > 5 else ""
+        )
+        status = Status.FAILED if problems else Status.PASSED
+        result.checks.append(Check(name=name, status=status, detail=detail or passed))
+
+    # fetch
+    hashes: dict[str, str] = {}
+    try:
+        keys = reader.keys()
+        if len(keys) > MAX_OBJECTS:
+            raise BucketError(f"more than {MAX_OBJECTS} objects")
+        unsafe = [k for k in keys if not _safe(k)]
+        if unsafe:
+            raise BucketError(f"unsafe object names: {', '.join(unsafe[:5])}")
+        for key in keys:
+            hashes[key] = reader.fetch(key, target / key)
+    except (BucketError, OSError) as exc:
+        record("fetch", [str(exc)], "")
+        for name in CHECKS[1:]:
+            result.checks.append(
+                Check(name=name, status=Status.FAILED, detail="not run: not fetched")
+            )
+        return result
+    size = sum((target / k).stat().st_size for k in hashes)
+    record("fetch", [], f"{len(hashes)} object(s), {size} bytes")
+
+    # marker
+    listed, problems = _read_marker(target / MARKER, commit, result)
+    record("marker", problems, f"run {result.run_id}, {len(listed)} object(s) listed")
+
+    # objects
+    problems = []
+    if listed:
+        present = set(hashes) - {MARKER}
+        missing = sorted(set(listed) - present)
+        extra = sorted(present - set(listed))
+        changed = sorted(k for k in set(listed) & present if listed[k] != hashes[k])
+        problems += [f"missing: {k}" for k in missing]
+        problems += [f"not listed in the marker: {k}" for k in extra]
+        problems += [f"hash differs from the marker: {k}" for k in changed]
+    else:
+        problems.append("not run: no usable marker")
+    record("objects", problems, f"{len(listed)} object(s) match the marker")
+
+    # signature
+    model_dir = target / MODEL_DIR
+    try:
+        how = check_signature(model_dir, target / SIGNATURE, signer)
+        record("signature", [], how)
+    except VerifyError as exc:
+        record("signature", [str(exc)], "")
+
+    # manifest
+    model_files = {
+        k[len(MODEL_DIR) + 1 :]: v for k, v in hashes.items() if k.startswith(f"{MODEL_DIR}/")
+    }
+    problems = _check_manifest(model_dir / MANIFEST, repo_id, commit, model_files, result.run_id)
+    record(
+        "manifest", problems, f"{len(model_files) - 1} promoted file(s) listed with their hashes"
+    )
+    return result
+
+
+def _read_marker(path: Path, commit: str, result: Verification) -> tuple[dict[str, str], list[str]]:
+    if not path.is_file():
+        return {}, [f"no {MARKER}: the promotion never finished, do not use this folder"]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        objects = data["objects"]
+        run_id = data["run_id"]
+        marked = data["commit"]
+    except (ValueError, KeyError, TypeError):
+        return {}, [f"{MARKER} is not a valid marker"]
+    if not (
+        isinstance(objects, dict)
+        and all(
+            isinstance(k, str) and isinstance(v, str) and _SHA256.fullmatch(v)
+            for k, v in objects.items()
+        )
+        and isinstance(run_id, str)
+    ):
+        return {}, [f"{MARKER} is not a valid marker"]
+    result.run_id = run_id
+    problems = []
+    if marked != commit:
+        problems.append(f"{MARKER} is for commit {marked}, not {commit}")
+    for needed in (SIGNATURE, f"{MODEL_DIR}/{MANIFEST}"):
+        if needed not in objects:
+            problems.append(f"{MARKER} does not list {needed}")
+    return dict(objects), problems
+
+
+def check_signature(model_dir: Path, signature: Path, signer: Signer | None) -> str:
+    """Verify the model folder's signature, covering every file in it, git files included."""
+    if signer is None:
+        raise VerifyError(
+            "setup: no public key or Sigstore identity to check the signature against; "
+            "pass --public-key, or --identity and --oidc-issuer"
+        )
+    if not model_dir.is_dir() or not signature.is_file():
+        raise VerifyError(f"no {MODEL_DIR}/ folder or no {SIGNATURE}")
+    try:
+        import model_signing
+    except ImportError:
+        raise VerifyError(
+            "setup: model-signing is not installed; install lazaret-ml[promote]"
+        ) from None
+    config = model_signing.verifying.Config().set_hashing_config(signing_hashes())
+    try:
+        if signer.public_key is not None:
+            config = config.use_elliptic_key_verifier(public_key=signer.public_key)
+        else:
+            config = config.use_sigstore_verifier(
+                identity=signer.identity or "", oidc_issuer=signer.oidc_issuer or ""
+            )
+        config.verify(model_dir, signature)
+    except Exception as exc:  # the signing libraries raise many types; all mean not verified
+        raise VerifyError(
+            f"does not verify against {signer.describe()}: {type(exc).__name__}: {str(exc)[:300]}"
+        ) from None
+    return f"verifies against {signer.describe()}"
+
+
+def signing_hashes() -> HashingConfig:
+    """How promoted folders are hashed for signing: SHA-256 per file, every file covered."""
+    import model_signing
+
+    return (
+        model_signing.hashing.Config()
+        .use_file_serialization(hashing_algorithm="sha256")
+        .set_ignored_paths(paths=[], ignore_git_paths=False)
+    )
+
+
+def _check_manifest(
+    path: Path, repo_id: str, commit: str, files: dict[str, str], run_id: str | None
+) -> list[str]:
+    try:
+        bom = json.loads(path.read_text(encoding="utf-8"))
+        component = bom["metadata"]["component"]
+        properties = {p["name"]: p["value"] for p in bom.get("properties", [])}
+        listed = {
+            c["name"]: c["hashes"][0]["content"]
+            for c in bom.get("components", [])
+            if {"name": "lazaret:promoted", "value": "true"} in c.get("properties", [])
+        }
+    except FileNotFoundError:
+        return [f"no {MODEL_DIR}/{MANIFEST}"]
+    except (ValueError, KeyError, TypeError, IndexError):
+        return [f"{MANIFEST} is not a Lazaret manifest"]
+    problems = []
+    if component.get("purl") != f"pkg:huggingface/{repo_id}@{commit}":
+        problems.append(f"manifest is for {component.get('purl')}, not {repo_id}@{commit}")
+    if properties.get("lazaret:mode") != "normal":
+        problems.append(f"run mode is {properties.get('lazaret:mode')}, not normal")
+    if run_id is not None and properties.get("lazaret:run_id") != run_id:
+        problems.append(
+            f"manifest is from run {properties.get('lazaret:run_id')}, the marker from {run_id}"
+        )
+    for name, value in sorted(properties.items()):
+        if name.startswith("lazaret:step:") and value != "passed" and value != "warning":
+            problems.append(f"{name[len('lazaret:') :]} is {value}")
+    on_disk = {k: v for k, v in files.items() if k != MANIFEST}
+    problems += [f"listed but missing: {k}" for k in sorted(set(listed) - set(on_disk))]
+    problems += [f"not in the manifest: {k}" for k in sorted(set(on_disk) - set(listed))]
+    problems += [
+        f"hash differs from the manifest: {k}"
+        for k in sorted(set(listed) & set(on_disk))
+        if listed[k] != on_disk[k]
+    ]
+    return problems

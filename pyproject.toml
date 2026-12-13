@@ -134,5 +134,5 @@ module = ["boto3", "boto3.*", "botocore.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["lazaret_ml.promote", "test_promote"]
+module = ["lazaret_ml.promote", "lazaret_ml.verify", "test_promote", "test_verify"]
 disallow_untyped_calls = false
