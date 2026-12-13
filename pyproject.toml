@@ -17,7 +17,11 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Typing :: Typed",
 ]
-dependencies = []
+dependencies = [
+    "pydantic>=2.7",
+    "python-dotenv>=1.0",
+    "pyyaml>=6.0",
+]
 
 [project.urls]
 Repository = "https://github.com/SartajBhuvaji/lazaret"
@@ -32,6 +36,7 @@ dev = [
     "pytest-cov>=5.0",
     "pre-commit>=4.0",
     "tox>=4.0",
+    "types-PyYAML>=6.0",
 ]
 
 [build-system]
@@ -51,7 +56,7 @@ local_scheme = "no-local-version"
 packages = ["src/lazaret_ml"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/", "tests/", "README.md", "CHANGELOG.md", "LICENSE"]
+include = ["src/", "tests/", "README.md", "CHANGELOG.md", "LICENSE", "lazaret.example.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -99,3 +104,4 @@ files = ["src", "tests"]
 strict = true
 warn_unreachable = true
 pretty = true
+plugins = ["pydantic.mypy"]

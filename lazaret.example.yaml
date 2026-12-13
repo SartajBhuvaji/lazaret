@@ -1,0 +1,24 @@
+# Copy to lazaret.yaml and edit. Secrets never go here: put them in the
+# environment or .env (see .env.example). A key or value that looks like a
+# secret makes Lazaret refuse the file.
+
+storage:
+  trusted_bucket: s3://your-bucket/models/
+  quarantine_bucket: s3://your-bucket/quarantine/
+  region: us-west-2
+  promote_role_arn: arn:aws:iam::123456789012:role/lazaret-promote
+  require_object_lock: true
+
+policy:
+  allowed_formats: [safetensors, gguf, pytorch-pickle]
+  allowed_licenses: [apache-2.0, mit, llama3, gemma]
+
+approvals:
+  required: 1
+  approvers: [you@example.com]
+
+# Model used for the advisory code review, as <provider>/<model>.
+review_model: provider/model
+
+# Where run state is kept, one folder per run.
+runs_dir: runs
