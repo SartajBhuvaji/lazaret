@@ -15,10 +15,14 @@ Check results:
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import os
 import re
 import secrets
 import tempfile
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -109,6 +113,9 @@ class Approval(_Model):
     by: str
     at: datetime
     reason: str
+    # The warnings this approval covers (RunState.warnings_digest when it was given). If
+    # the warnings change, the approval no longer counts.
+    warnings_digest: str = ""
 
 
 class Source(_Model):
@@ -203,11 +210,41 @@ class RunState(_Model):
             if check.status is Status.WARNING
         ]
 
-    def promotion_blockers(self, required_approvals: int = 1) -> list[str]:
+    def warnings_digest(self) -> str:
+        """A digest of every warning (step, check and detail), which approvals are tied to."""
+        items = sorted([step_id, check.name, check.detail] for step_id, check in self.warnings())
+        return hashlib.sha256(json.dumps(items).encode()).hexdigest()
+
+    def sign_off(self, by: str, reason: str, now: datetime | None = None) -> Approval:
+        """Record an approval of the warnings as they are now."""
+        approval = Approval(
+            by=by,
+            at=now or datetime.now(UTC),
+            reason=reason,
+            warnings_digest=self.warnings_digest(),
+        )
+        self.approvals.append(approval)
+        return approval
+
+    def counted_approvers(self, approvers: Sequence[str]) -> list[str]:
+        """The distinct listed people whose approval covers the current warnings."""
+        allowed = {a.strip().lower() for a in approvers}
+        digest = self.warnings_digest()
+        counted: list[str] = []
+        for approval in self.approvals:
+            who = approval.by.strip().lower()
+            if who in allowed and approval.warnings_digest == digest and who not in counted:
+                counted.append(who)
+        return counted
+
+    def promotion_blockers(
+        self, required_approvals: int = 1, approvers: Sequence[str] = ()
+    ) -> list[str]:
         """Reasons this run cannot be promoted. Empty means nothing blocks it.
 
         Testing mode and skipped steps or checks always block, whatever else passed.
-        Warnings block until ``required_approvals`` people have signed off.
+        Warnings block until ``required_approvals`` distinct people from ``approvers`` have
+        signed off the warnings as they are now.
         """
         ok = {Status.PASSED, Status.WARNING}
         blockers: list[str] = []
@@ -226,10 +263,20 @@ class RunState(_Model):
                 if check.status not in ok:
                     blockers.append(f"check {step.id}/{check.name} is {check.status.value}")
         warnings = len(self.warnings())
-        if warnings and len(self.approvals) < required_approvals:
+        counted = len(self.counted_approvers(approvers))
+        if warnings and counted < required_approvals:
+            ignored = len(self.approvals) - counted
+            note = (
+                f"; {ignored} approval(s) not counted: not a listed approver, repeated, "
+                "or given before the warnings changed"
+                if ignored
+                else ""
+            )
+            if not approvers:
+                note += "; no approvers are configured"
             blockers.append(
-                f"{warnings} warning(s) need sign-off "
-                f"({len(self.approvals)}/{required_approvals} approvals)"
+                f"{warnings} warning(s) need sign-off ({counted}/{required_approvals} approvals)"
+                + note
             )
         return blockers
 
@@ -263,9 +310,22 @@ def new_run(
     )
 
 
+# Run state is signed with an HMAC when a key is set, so that promotion can tell a run.json
+# written by Lazaret from one changed afterwards.
+MAC_FILE = "run.json.hmac"
+STATE_KEY_NAME = "LAZARET_STATE_KEY"
+MIN_STATE_KEY = 32
+
+
 class RunStore:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, key: str | None = None) -> None:
         self.root = root
+        self._key = key.encode() if key else None
+
+    def _mac(self, data: bytes) -> str:
+        if self._key is None:
+            raise RunStateError("no state key")
+        return hmac.new(self._key, data, hashlib.sha256).hexdigest()
 
     def path(self, run_id: str) -> Path:
         if not _RUN_ID.fullmatch(run_id):
@@ -277,25 +337,25 @@ class RunStore:
         run.updated_at = datetime.now(UTC)
         path = self.path(run.run_id)
         path.parent.mkdir(parents=True, exist_ok=True)
-        data = run.model_dump_json(indent=2) + "\n"
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".run-", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp, path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        data = (run.model_dump_json(indent=2) + "\n").encode()
+        mac = path.parent / MAC_FILE
+        if self._key is None:
+            mac.unlink(missing_ok=True)  # a stale MAC would vouch for the old state
+        _write_atomic(path, data)
+        if self._key is not None:
+            _write_atomic(mac, (self._mac(data) + "\n").encode())
         return path
 
-    def load(self, run_id: str) -> RunState:
+    def load(self, run_id: str, require_mac: bool = False) -> RunState:
+        """Read a run. With a key, a MAC that does not match is an error; with
+        ``require_mac``, so is a missing key or MAC."""
         path = self.path(run_id)
         try:
-            text = path.read_text(encoding="utf-8")
+            data = path.read_bytes()
         except FileNotFoundError:
             raise RunStateError(f"no run {run_id} in {self.root}") from None
+        self._check_mac(run_id, path, data, require_mac)
+        text = data.decode("utf-8")
         try:
             run = RunState.model_validate_json(text)
         except ValidationError as exc:
@@ -306,6 +366,26 @@ class RunStore:
             raise RunStateError(f"run state in {path} belongs to {run.run_id}")
         return run
 
+    def _check_mac(self, run_id: str, path: Path, data: bytes, require_mac: bool) -> None:
+        if self._key is None:
+            if require_mac:
+                raise RunStateError(
+                    f"setup: {STATE_KEY_NAME} is not set, so run state cannot be checked"
+                )
+            return
+        try:
+            stored = (path.parent / MAC_FILE).read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            if require_mac:
+                raise RunStateError(
+                    f"run state for {run_id} has no MAC; it was saved without {STATE_KEY_NAME}"
+                ) from None
+            return
+        if not hmac.compare_digest(stored, self._mac(data)):
+            raise RunStateError(
+                f"run state for {run_id} was changed outside Lazaret (MAC does not match)"
+            )
+
     def list_ids(self) -> list[str]:
         if not self.root.is_dir():
             return []
@@ -314,6 +394,20 @@ class RunStore:
             for p in self.root.iterdir()
             if _RUN_ID.fullmatch(p.name) and (p / RUN_FILE).is_file()
         )
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    """Write a file atomically, so a crash never leaves half a file."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".run-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def _new_run_id(now: datetime) -> str:
