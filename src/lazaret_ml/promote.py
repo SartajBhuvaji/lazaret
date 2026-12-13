@@ -12,11 +12,16 @@ the signing key is used. Checks:
 - ``manifest``: the CycloneDX ML-BOM is written into the staged model folder.
 - ``signature``: the folder is signed with OpenSSF model-signing and the signature
   checked before anything is uploaded.
-- ``upload``: the bucket is checked (versioning, object lock), the target must be empty,
-  and every file is written once, with the signature last.
+- ``upload``: the bucket is checked (versioning, object lock, write-once policy), and
+  every file is written once with the SHA-256 taken when it was staged, so the bucket
+  refuses bytes that changed since. The signature comes after the files, and a marker
+  object, ``promoted.json``, comes last: a commit folder without the marker is an
+  unfinished promotion and must not be used. A later attempt may finish it: objects
+  already there are kept if their hashes match what it would write, and the attempt
+  fails if any differs.
 
 The bucket layout is ``<trusted_bucket>/<org>/<model>/<commit>/model/...`` with the
-signature at ``.../<commit>/model.sig``.
+signature at ``.../<commit>/model.sig`` and the marker at ``.../<commit>/promoted.json``.
 """
 
 from __future__ import annotations
@@ -38,6 +43,7 @@ from lazaret_ml.runs import Check, Promotion, RunState, Status
 
 CHECKS = ("gate", "files", "manifest", "signature", "upload")
 MODEL_DIR = "model"
+MARKER = "promoted.json"
 SIGNATURE = "model.sig"
 SHOWN = 5
 # Blockers that only mean "not yet": a step or check still to run, or approvals to come.
@@ -117,26 +123,55 @@ def run_promote(
     record("signature", _Outcome(Status.PASSED, how))
 
     prefix = f"{run.source.repo_id}/{run.source.commit}/"
-    uploads = [*sorted(p for p in model_dir.rglob("*") if p.is_file()), signature]
-    written = 0
+    # Model files carry the hash taken while staging, never a fresh one, so a file swapped
+    # on disk after staging is refused by the bucket instead of uploaded with its own hash.
+    hashes = {f"{MODEL_DIR}/{f.path}": f.sha256 for f in files}
+    hashes[f"{MODEL_DIR}/{manifest.FILE_NAME}"] = manifest_sha
+    hashes[SIGNATURE] = _sha256(signature)
+    marker = stage / MARKER
+    marker.write_text(
+        json.dumps({"run_id": run.run_id, "commit": run.source.commit, "objects": hashes}, indent=2)
+        + "\n",
+        encoding="utf-8",
+    )
+    # Model files first, which a later attempt can match; then the manifest and signature,
+    # which differ between attempts; the marker last.
+    manifest_key = f"{MODEL_DIR}/{manifest.FILE_NAME}"
+    order = [*sorted(set(hashes) - {manifest_key, SIGNATURE}), manifest_key, SIGNATURE, MARKER]
+    hashes[MARKER] = _sha256(marker)
+    written = kept = 0
     try:
         bucket = bucket_factory(config.storage, secrets)
         described = bucket.describe()
-        if bucket.has_any(prefix):
-            raise BucketError(f"{bucket.url(prefix)} already holds files; promotion is write-once")
-        for path in uploads:
-            bucket.put(prefix + path.relative_to(stage).as_posix(), path, _sha256(path))
+        if bucket.matches(prefix + MARKER, marker, hashes[MARKER]) is not None:
+            raise BucketError(f"{bucket.url(prefix)} is already promoted; promotion is write-once")
+        for key in order:
+            same = bucket.matches(prefix + key, stage / key, hashes[key])
+            if same:
+                kept += 1
+                continue
+            if same is not None:
+                raise BucketError(
+                    f"{key} is already in the bucket from an earlier attempt and differs; "
+                    "that commit folder cannot be finished"
+                )
+            bucket.put(prefix + key, stage / key, hashes[key])
             written += 1
     except BucketError as exc:
         detail = str(exc)
         if written:
-            detail += f"; {written} object(s) were already written and stay, without a signature"
+            detail += (
+                f"; {written} object(s) were written and stay, without the {MARKER} marker "
+                "that makes the promotion count"
+            )
         record("upload", _Outcome(Status.FAILED, detail))
         step.finish()
         return
     location = bucket.url(prefix)
+    again = f", {kept} already there from an earlier attempt" if kept else ""
     record(
-        "upload", _Outcome(Status.PASSED, f"{len(uploads)} object(s) to {location}; {described}")
+        "upload",
+        _Outcome(Status.PASSED, f"{written} object(s) to {location}{again}; {described}"),
     )
     run.promoted = Promotion(
         location=location,
@@ -241,20 +276,23 @@ def sign(model_dir: Path, signature: Path, signing: SigningConfig, secrets: Secr
                     .verify(model_dir, signature)
                 )
             return "signed with the elliptic-curve key and verified"
+        if not (signing.identity and signing.oidc_issuer):
+            raise SigningError(
+                "setup: signing.identity and signing.oidc_issuer are required with sigstore, "
+                "so the signature can be checked against the expected signer"
+            )
         (
             model_signing.signing.Config()
             .set_hashing_config(hashing)
             .use_sigstore_signer(use_ambient_credentials=True)
             .sign(model_dir, signature)
         )
-        if signing.identity and signing.oidc_issuer:
-            (
-                model_signing.verifying.Config()
-                .use_sigstore_verifier(identity=signing.identity, oidc_issuer=signing.oidc_issuer)
-                .verify(model_dir, signature)
-            )
-            return f"signed with Sigstore as {signing.identity} and verified"
-        return "signed with Sigstore; set signing.identity and oidc_issuer to verify here"
+        (
+            model_signing.verifying.Config()
+            .use_sigstore_verifier(identity=signing.identity, oidc_issuer=signing.oidc_issuer)
+            .verify(model_dir, signature)
+        )
+        return f"signed with Sigstore as {signing.identity} and verified"
     except SigningError:
         raise
     except Exception as exc:  # the signing libraries raise many types; all mean not signed

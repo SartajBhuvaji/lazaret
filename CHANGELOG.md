@@ -5,6 +5,20 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Promotion writes a marker, `promoted.json`, after the signature; a commit folder
+  without it is unfinished. Running `lazaret promote` again finishes such a folder,
+  keeping objects whose hashes match and failing if any differs. Before, a partial upload
+  blocked that commit for good.
+- Uploads carry the SHA-256 taken when each file was staged, not a fresh one, so a file
+  changed on disk after staging is refused by the bucket. Multipart uploads check the whole
+  file's hash before completing.
+- With `require_object_lock`, an S3 bucket must also have a policy that denies writes
+  without `If-None-Match` and deletes, for everyone (see the README).
+- Sigstore signing needs `signing.identity` and `signing.oidc_issuer`; without them
+  promotion fails as a setup problem instead of uploading an unchecked signature.
+
 ## [0.10.0] - 2026-12-13
 
 ### Fixed

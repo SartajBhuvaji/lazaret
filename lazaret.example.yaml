@@ -4,8 +4,9 @@
 
 storage:
   # Where promoted models go: s3://, or file:///path for local use (then set
-  # require_object_lock: false). An S3 bucket needs versioning, and object lock with
-  # a default retention rule when require_object_lock is true.
+  # require_object_lock: false). An S3 bucket needs versioning, and when
+  # require_object_lock is true, object lock with a default retention rule and the
+  # write-once bucket policy shown in the README.
   trusted_bucket: s3://your-bucket/models/
   quarantine_bucket: s3://your-bucket/quarantine/
   region: us-west-2
@@ -45,7 +46,7 @@ signing:
   key_file: /etc/lazaret/signing.pem
   # Checked before upload. Unset with method key: derived from key_file.
   # public_key_file: /etc/lazaret/signing.pub.pem
-  # With sigstore, the expected signer, to check the signature before upload:
+  # Required with sigstore: the expected signer, to check the signature before upload.
   # identity: you@example.com
   # oidc_issuer: https://token.actions.githubusercontent.com
 
