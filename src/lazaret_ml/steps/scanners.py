@@ -297,4 +297,95 @@ class GgufRadar:
         return report
 
 
-SCANNERS: tuple[Scanner, ...] = (ModelScan(), ModelAudit(), GgufRadar())
+# Top-level packages whose classes ordinary training files pickle. fickling flags an
+# import as unsafe when any part of its path is on its list, so
+# ``accelerate.utils.dataclasses`` matches ``dataclasses``: for these it is a warning.
+ML_PACKAGES = frozenset(
+    {
+        "accelerate",
+        "deepspeed",
+        "diffusers",
+        "numpy",
+        "peft",
+        "safetensors",
+        "scipy",
+        "sentence_transformers",
+        "sklearn",
+        "tokenizers",
+        "torch",
+        "transformers",
+        "trl",
+    }
+)
+# fickling calls every call in a pickle unsafe, so these are notes at its lower levels.
+_NOISY = frozenset({"OvertlyBadEval", "UnusedVariables"})
+_FROM_IMPORT = re.compile(r"from ([A-Za-z_][\w.]*) import ")
+
+
+class Fickling:
+    """trailofbits/fickling: static analysis of decompiled pickles. Nothing is unpickled.
+
+    Runs :mod:`lazaret_ml.worker.ficklingscan` in the worker image, which reports
+    fickling's findings as they are; :meth:`level` decides what each one means.
+    """
+
+    name = "fickling"
+    allowed_programs: Programs = frozenset()
+    may_fork = False
+    env: ClassVar[dict[str, str]] = {}
+    suffixes = (".pkl", ".pickle", ".pt", ".pth", ".ckpt")
+
+    def wanted(self, path: str, kind: str) -> bool:
+        return kind == PICKLE or path.endswith(self.suffixes)
+
+    def command(self, paths: list[str], timeout_seconds: int) -> list[str]:
+        return ["python", "-I", "-m", "lazaret_ml.worker.ficklingscan", FILES, *paths]
+
+    @staticmethod
+    def level(severity: str, analysis: str, trigger: str) -> Level:
+        if severity == "OVERTLY_MALICIOUS":
+            return "fail"
+        if severity == "LIKELY_OVERTLY_MALICIOUS":
+            found = _FROM_IMPORT.match(trigger)
+            top = found.group(1).split(".")[0] if found else ""
+            if analysis == "UnsafeImports" and top in ML_PACKAGES:
+                return "warn"
+            return "fail"
+        if severity in {"LIKELY_UNSAFE", "SUSPICIOUS"} and analysis not in _NOISY:
+            return "warn"
+        return "info"
+
+    def parse(self, output: ProgramOutput, paths: list[str]) -> ScanReport:
+        report = ScanReport(self.name, pinned_versions().get("fickling", "?"))
+        if _broken(report, output, {0}):
+            return report
+        try:
+            data = _json_object(output.stdout)
+            report.version = str(data.get("fickling", report.version))
+            seen: set[tuple[str, str]] = set()
+            for item in data["files"]:
+                path = str(item["path"])
+                if item.get("error"):
+                    report.errors.append(f"{path}: {_text(item['error'])[:200]}")
+                    continue
+                report.scanned.add(path)
+                for found in item.get("findings", []):
+                    message = _text(found.get("message"))
+                    if (path, message) in seen or len(report.findings) >= MAX_FINDINGS:
+                        continue
+                    seen.add((path, message))
+                    level = self.level(
+                        str(found.get("severity")),
+                        str(found.get("analysis")),
+                        str(found.get("trigger") or ""),
+                    )
+                    report.findings.append(Finding(self.name, level, path, message))
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            report.errors.append(f"cannot read the report: {exc}")
+        missing = sorted(set(paths) - report.scanned)
+        if missing and not report.errors:
+            report.errors.append(f"no verdict for {', '.join(missing[:3])}")
+        return report
+
+
+SCANNERS: tuple[Scanner, ...] = (ModelScan(), ModelAudit(), GgufRadar(), Fickling())

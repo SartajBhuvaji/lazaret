@@ -57,6 +57,7 @@ dev = [
     # Only the sandbox worker uses these; the tests run its checks directly.
     "jinja2>=3.1",
     "gguf-radar==0.2.0",
+    "fickling==0.1.13",
     "numpy>=2.0",
 ]
 
@@ -131,10 +132,10 @@ warn_unreachable = true
 pretty = true
 plugins = ["pydantic.mypy"]
 
-# boto3 and pydo ship no types; vllm, sglang and transformers exist only in the serving
+# boto3, pydo and fickling ship no types; vllm, sglang and transformers exist only in the serving
 # images. model-signing's Config constructors are unannotated.
 [[tool.mypy.overrides]]
-module = ["boto3", "boto3.*", "botocore.*", "pydo", "pydo.*", "vllm", "vllm.*", "sglang", "sglang.*", "transformers", "transformers.*"]
+module = ["fickling", "fickling.*", "boto3", "boto3.*", "botocore.*", "pydo", "pydo.*", "vllm", "vllm.*", "sglang", "sglang.*", "transformers", "transformers.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
