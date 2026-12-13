@@ -5,6 +5,15 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The remote-code check reads each `.py` file's text and names code that loads custom
+  kernels or native code: Hub kernel repos (`get_kernel`, the `kernels` package,
+  `use_kernel_forward_from_hub`, `kernels-community/...`), `torch.utils.cpp_extension`,
+  `load_inline`, `torch.ops.load_library`, Triton, CuPy raw kernels and `ctypes`. It stays a
+  warning that needs sign-off. A `.py` file that cannot be read, or more than 50 of them,
+  fails the check.
+
 ## [0.9.2] - 2026-12-13
 
 ### Added
