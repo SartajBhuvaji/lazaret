@@ -118,9 +118,11 @@ container with quarantine read-only. Then `base/` is deleted.
   not trained from is a warning.
 - `changes`: a matrix whose change is more than 5 times the median of the same matrix in
   the other layers is a warning (norms and biases are left out: fine-tunes move some of
-  them a lot). Several backdoor methods edit one layer, and this is what
-  that looks like. Tensors not in the base, shape changes other than a resized vocabulary,
-  and NaN or infinite values are warnings too.
+  them a lot). So is a matrix whose change lies mostly in one direction (30% or more,
+  and over 4 times the median of the same matrix elsewhere): ROME-style model edits plant
+  a fact or a trigger as a rank-one change to one layer, while a fine-tune spreads its
+  change over many directions. Tensors not in the base, shape changes other than a
+  resized vocabulary, and NaN or infinite values are warnings too.
 - When the diff cannot apply, the step records "not applicable" and why, as a warning that
   needs sign-off. That covers: no base model named, several (a merge), a base that is
   missing or unreadable, GGUF or pickle weights, PEFT adapters, pre-quantised weights, and

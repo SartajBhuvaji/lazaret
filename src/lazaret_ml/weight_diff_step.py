@@ -64,7 +64,7 @@ MIN_LAYERS = 4
 # A change concentrated in one direction: this many times the median share of the same
 # matrix in other layers, and at least this share of the change.
 CONCENTRATION_FACTOR = 4.0
-MIN_SHARE = 0.2
+MIN_SHARE = 0.3
 _LAYER = re.compile(r"\.(\d+)\.")
 _VOCAB = re.compile(r"(embed|wte|lm_head|word_embeddings|output)", re.IGNORECASE)
 
