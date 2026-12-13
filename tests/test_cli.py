@@ -1,0 +1,180 @@
+import json
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from lazaret_ml import __version__
+from lazaret_ml.cli import TESTING_WARNING, app
+
+CONFIG = """
+storage:
+  trusted_bucket: s3://bucket/models/
+  quarantine_bucket: s3://bucket/quarantine/
+  region: us-west-2
+policy:
+  allowed_formats: [safetensors]
+  allowed_licenses: [mit]
+"""
+
+SECRET = "hf_" + "s" * 34
+
+
+@pytest.fixture
+def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    for name in ("HF_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "REVIEW_MODEL_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    path = tmp_path / "lazaret.yaml"
+    path.write_text(CONFIG, encoding="utf-8")
+    return path
+
+
+def run(config: Path, *args: str, env: dict[str, str] | None = None):  # type: ignore[no-untyped-def]
+    base = ["--config", str(config), "--env-file", str(config.parent / ".env")]
+    return CliRunner().invoke(app, [*base, *args], env=env)
+
+
+def test_version() -> None:
+    result = CliRunner().invoke(app, ["--version"])
+    assert result.exit_code == 0
+    assert result.stdout.strip() == f"lazaret {__version__}"
+
+
+def test_help_lists_commands() -> None:
+    result = CliRunner().invoke(app, ["--help"])
+    assert result.exit_code == 0
+    for command in ("config", "request", "status", "checks", "approve", "reject", "verify"):
+        assert command in result.stdout
+
+
+def test_config_json_reports_secrets_without_values(config: Path) -> None:
+    result = run(config, "config", "--json", env={"HF_TOKEN": SECRET})
+    assert result.exit_code == 0
+    data = json.loads(result.stdout)
+    assert data["config"]["storage"]["region"] == "us-west-2"
+    assert data["secrets"]["HF_TOKEN"] == "set"
+    assert data["secrets"]["REVIEW_MODEL_API_KEY"] == "missing"
+    assert SECRET not in result.output
+
+
+def test_config_text_never_prints_secret(config: Path) -> None:
+    (config.parent / ".env").write_text(f"HF_TOKEN={SECRET}\n", encoding="utf-8")
+    result = run(config, "config")
+    assert result.exit_code == 0
+    assert "HF_TOKEN: set" in result.stdout
+    assert SECRET not in result.output
+
+
+def test_missing_config_is_an_error(tmp_path: Path) -> None:
+    result = run(tmp_path / "missing.yaml", "config", "--json")
+    assert result.exit_code == 2
+    assert "not found" in json.loads(result.stdout)["error"]
+
+
+def test_request_creates_run_state(config: Path) -> None:
+    result = run(config, "request", "https://huggingface.co/org/model", "--json")
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    assert data["mode"] == "normal"
+    assert data["source"]["repo_id"] == "org/model"
+    assert data["source"]["requested_revision"] == "main"
+    assert data["promotable"] is False
+    run_file = config.parent / "runs" / data["run_id"] / "run.json"
+    assert json.loads(run_file.read_text(encoding="utf-8"))["run_id"] == data["run_id"]
+
+
+def test_runs_dir_is_relative_to_config(
+    config: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    result = run(config, "request", "org/model", "--json")
+    run_id = json.loads(result.stdout)["run_id"]
+    assert (config.parent / "runs" / run_id / "run.json").is_file()
+    assert not (elsewhere / "runs").exists()
+
+
+def test_run_state_holds_no_secrets(config: Path) -> None:
+    env = {"HF_TOKEN": SECRET, "REVIEW_MODEL_API_KEY": "review-key-value"}
+    result = run(config, "request", "org/model", "--json", env=env)
+    run_id = json.loads(result.stdout)["run_id"]
+    text = (config.parent / "runs" / run_id / "run.json").read_text(encoding="utf-8")
+    assert SECRET not in text
+    assert "review-key-value" not in text
+
+
+def test_request_testing_mode_warns_and_records_skips(config: Path) -> None:
+    result = run(
+        config, "request", "org/model", "--testing", "--skip", "gpu-test,weight-diff", "--json"
+    )
+    assert result.exit_code == 0, result.output
+    assert TESTING_WARNING in result.stderr
+    data = json.loads(result.stdout)
+    assert data["mode"] == "testing"
+    assert data["skipped"] == ["gpu-test", "weight-diff"]
+    assert "run is in testing mode" in data["blockers"]
+
+
+def test_skip_without_testing_is_refused(config: Path) -> None:
+    result = run(config, "request", "org/model", "--skip", "gpu-test")
+    assert result.exit_code == 2
+    assert "testing mode" in result.stderr
+    assert not (config.parent / "runs").exists()
+
+
+def test_unknown_skip_is_refused(config: Path) -> None:
+    result = run(config, "request", "org/model", "--testing", "--skip", "everything", "--json")
+    assert result.exit_code == 2
+    assert "unknown step" in json.loads(result.stdout)["error"]
+
+
+def test_bad_model_ref_is_refused(config: Path) -> None:
+    result = run(config, "request", "https://huggingface.co/datasets/org/data")
+    assert result.exit_code == 2
+    assert "only model repos" in result.stderr
+
+
+def test_status_round_trip(config: Path) -> None:
+    created = json.loads(run(config, "request", "org/model", "--json").stdout)
+    result = run(config, "status", created["run_id"], "--json")
+    assert result.exit_code == 0
+    data = json.loads(result.stdout)
+    assert data["run_id"] == created["run_id"]
+    assert data["steps"] == created["steps"]
+
+
+def test_status_text(config: Path) -> None:
+    created = json.loads(run(config, "request", "org/model", "--testing", "--json").stdout)
+    result = run(config, "status", created["run_id"])
+    assert result.exit_code == 0
+    assert "org/model @ main" in result.stdout
+    assert "Promotion blocked:" in result.stdout
+    assert TESTING_WARNING in result.stderr
+
+
+def test_status_unknown_run(config: Path) -> None:
+    result = run(config, "status", "20261212T103000Z-0123abcd", "--json")
+    assert result.exit_code == 2
+    assert "no run" in json.loads(result.stdout)["error"]
+
+
+def test_status_rejects_path_traversal(config: Path) -> None:
+    result = run(config, "status", "../../etc", "--json")
+    assert result.exit_code == 2
+    assert "not a valid run id" in json.loads(result.stdout)["error"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["checks", "20261212T103000Z-0123abcd"],
+        ["approve", "20261212T103000Z-0123abcd", "--reason", "ok"],
+        ["reject", "20261212T103000Z-0123abcd", "--reason", "no"],
+        ["verify", "s3://bucket/models/org/model/abc/"],
+    ],
+)
+def test_unbuilt_commands_exit_1(config: Path, args: list[str]) -> None:
+    result = run(config, *args, "--json")
+    assert result.exit_code == 1
+    assert "not built yet" in json.loads(result.stdout)["error"]

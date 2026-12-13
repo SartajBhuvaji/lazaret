@@ -1,0 +1,216 @@
+"""Run state: one JSON file per run, at ``<runs_dir>/<run_id>/run.json``.
+
+Run state never holds secrets. It records the mode and every skipped step, so a run
+in testing mode, or with anything skipped, can always be told apart from one that can
+be promoted.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import secrets
+import tempfile
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from lazaret_ml import __version__
+from lazaret_ml.source import ModelRef
+
+SCHEMA_VERSION = 1
+RUN_FILE = "run.json"
+
+StepId = Literal[
+    "resolve",
+    "download",
+    "scan",
+    "template",
+    "weight-diff",
+    "gpu-test",
+    "rebuild",
+    "promote",
+]
+STEP_IDS: tuple[StepId, ...] = (
+    "resolve",
+    "download",
+    "scan",
+    "template",
+    "weight-diff",
+    "gpu-test",
+    "rebuild",
+    "promote",
+)
+# Steps that can be turned off in testing mode. Resolve pins the commit everything
+# else depends on, and promote is the step that refuses skipped runs.
+SKIPPABLE: frozenset[StepId] = frozenset(STEP_IDS) - {"resolve", "promote"}
+
+_RUN_ID = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{8}")
+
+
+class Mode(StrEnum):
+    NORMAL = "normal"
+    TESTING = "testing"
+
+
+class Status(StrEnum):
+    PENDING = "pending"
+    RUNNING = "running"
+    PASSED = "passed"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+    NEEDS_APPROVAL = "needs_approval"
+
+
+class RunStateError(Exception):
+    """A run id is invalid, or its state is missing or unreadable."""
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
+
+
+class Check(_Model):
+    name: str
+    status: Status = Status.PENDING
+    detail: str = ""
+
+
+class Step(_Model):
+    id: StepId
+    status: Status = Status.PENDING
+    checks: list[Check] = Field(default_factory=list)
+
+
+class Source(_Model):
+    repo_id: str
+    requested_revision: str
+    url: str
+    commit: str | None = None
+
+
+class RunState(_Model):
+    schema_version: int = SCHEMA_VERSION
+    run_id: str
+    created_at: datetime
+    updated_at: datetime
+    lazaret_version: str
+    mode: Mode
+    skipped: list[StepId] = Field(default_factory=list)
+    source: Source
+    steps: list[Step]
+
+    def step(self, step_id: StepId) -> Step:
+        for step in self.steps:
+            if step.id == step_id:
+                return step
+        raise KeyError(step_id)
+
+    def promotion_blockers(self) -> list[str]:
+        """Reasons this run cannot be promoted. Empty means nothing blocks it.
+
+        Testing mode and skipped steps or checks always block, whatever else passed.
+        """
+        blockers: list[str] = []
+        if self.mode is Mode.TESTING:
+            blockers.append("run is in testing mode")
+        if self.source.commit is None:
+            blockers.append("no pinned commit")
+        for step in self.steps:
+            if step.id == "promote":
+                continue
+            if step.status is not Status.PASSED:
+                blockers.append(f"step {step.id} is {step.status.value}")
+            for check in step.checks:
+                if check.status is not Status.PASSED:
+                    blockers.append(f"check {step.id}/{check.name} is {check.status.value}")
+        return blockers
+
+
+def new_run(
+    ref: ModelRef,
+    mode: Mode = Mode.NORMAL,
+    skip: list[StepId] | None = None,
+    now: datetime | None = None,
+) -> RunState:
+    skip = list(dict.fromkeys(skip or []))
+    if skip and mode is not Mode.TESTING:
+        raise RunStateError("steps can only be skipped in testing mode")
+    for step_id in skip:
+        if step_id not in SKIPPABLE:
+            raise RunStateError(f"step {step_id} cannot be skipped")
+
+    now = now or datetime.now(UTC)
+    return RunState(
+        run_id=_new_run_id(now),
+        created_at=now,
+        updated_at=now,
+        lazaret_version=__version__,
+        mode=mode,
+        skipped=skip,
+        source=Source(repo_id=ref.repo_id, requested_revision=ref.revision, url=ref.url),
+        steps=[
+            Step(id=step_id, status=Status.SKIPPED if step_id in skip else Status.PENDING)
+            for step_id in STEP_IDS
+        ],
+    )
+
+
+class RunStore:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def path(self, run_id: str) -> Path:
+        if not _RUN_ID.fullmatch(run_id):
+            raise RunStateError(f"not a valid run id: {run_id!r}")
+        return self.root / run_id / RUN_FILE
+
+    def save(self, run: RunState) -> Path:
+        """Write the run atomically, so a crash never leaves half a file."""
+        run.updated_at = datetime.now(UTC)
+        path = self.path(run.run_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = run.model_dump_json(indent=2) + "\n"
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".run-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+        return path
+
+    def load(self, run_id: str) -> RunState:
+        path = self.path(run_id)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise RunStateError(f"no run {run_id} in {self.root}") from None
+        try:
+            run = RunState.model_validate_json(text)
+        except ValidationError as exc:
+            raise RunStateError(
+                f"run state for {run_id} is invalid: {exc.error_count()} errors"
+            ) from None
+        if run.run_id != run_id:
+            raise RunStateError(f"run state in {path} belongs to {run.run_id}")
+        return run
+
+    def list_ids(self) -> list[str]:
+        if not self.root.is_dir():
+            return []
+        return sorted(
+            p.name
+            for p in self.root.iterdir()
+            if _RUN_ID.fullmatch(p.name) and (p / RUN_FILE).is_file()
+        )
+
+
+def _new_run_id(now: datetime) -> str:
+    return f"{now.astimezone(UTC):%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}"

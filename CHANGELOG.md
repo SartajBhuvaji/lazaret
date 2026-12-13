@@ -5,6 +5,16 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `lazaret` command with `config`, `request` and `status`, each with `--json`. `checks`,
+  `approve`, `reject` and `verify` are listed but not built yet.
+- Config loading from `lazaret.yaml`, with secrets read only from the environment or `.env`.
+  A key or value in the YAML that looks like a secret is refused. See `lazaret.example.yaml`.
+- Run state saved as JSON per run in `runs/<run-id>/run.json`, recording the mode and every
+  skipped step. Steps can only be skipped in testing mode, and testing runs are never
+  promotable.
+
 ## [0.1.0] - 2026-12-13
 
 ### Added
