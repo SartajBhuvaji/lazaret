@@ -5,6 +5,20 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Monitoring inside sandbox containers. Worker containers run on a `runsc-monitor` gVisor
+  runtime that reports programs started, processes, sockets, connections and file opens to
+  Lazaret. A new `activity` check fails the download if the worker starts a program, creates
+  a process, connects anywhere but the proxy, writes outside quarantine or reads secrets.
+- The `sandbox` check now also fails if the monitor did not see the self-test's own probes,
+  so monitoring that is off or broken blocks the run.
+
+### Changed
+
+- `scripts/setup-wsl-sandbox.sh` also installs the trace config and registers the
+  `runsc-monitor` runtime. Run it again after upgrading.
+
 ## [0.4.0] - 2026-12-13
 
 ### Added

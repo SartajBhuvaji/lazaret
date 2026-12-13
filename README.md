@@ -47,10 +47,15 @@ that only reaches Hugging Face; every other step has no network. Each sandboxed 
 with a self-test, and if Docker or gVisor is missing the check fails. Nothing falls back to
 running on the host.
 
+gVisor also reports what happens inside each container to Lazaret: programs started,
+processes created, network connections and file opens. Starting any program, connecting
+anywhere but the proxy, writing outside quarantine or reading secrets fails the run. The
+self-test's own probes must show up in that report, so a monitor that sees nothing fails too.
+
 This needs Linux. On Windows, use WSL2 with Ubuntu and run Lazaret inside it:
 
 ```bash
-bash scripts/setup-wsl-sandbox.sh   # Docker Engine and gVisor, asks for sudo
+bash scripts/setup-wsl-sandbox.sh   # Docker Engine, gVisor and monitoring; asks for sudo
 lazaret sandbox build               # build the worker image
 lazaret sandbox check               # start a sandbox and run its self-test
 ```
@@ -73,8 +78,8 @@ Every command takes `--json`.
 | Path | Contents |
 | --- | --- |
 | `src/lazaret_ml/` | package: `cli.py`, `config.py`, `runs.py`, `source.py`, `hub.py`, `resolve.py`, `download.py` |
-| `src/lazaret_ml/` | sandbox: `sandbox.py` (host side), `worker.py` and `proxy.py` (inside containers) |
-| `scripts/` | `setup-wsl-sandbox.sh` |
+| `src/lazaret_ml/` | sandbox: `sandbox.py` and `monitor.py` (host side), `worker.py` and `proxy.py` (inside containers) |
+| `scripts/` | `setup-wsl-sandbox.sh`, `gvisor-trace.json` (what gVisor reports) |
 | `tests/` | pytest suite; `tox -e sandbox` runs the tests that start real containers |
 
 ## Development
