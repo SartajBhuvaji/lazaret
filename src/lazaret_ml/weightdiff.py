@@ -4,8 +4,12 @@ Both sides are safetensors, read with the strict header checks of :mod:`lazaret_
 and streamed in chunks, so memory stays small whatever the tensor size. For every tensor
 name the two share with the same shape and a float dtype, the result gives:
 
-- the relative change, ``|a - b| / |b|`` (L2 norms), and
-- the cosine similarity of ``a`` and ``b``.
+- the relative change, ``|a - b| / |b|`` (L2 norms),
+- the cosine similarity of ``a`` and ``b``, and
+- for matrices up to :data:`MAX_SPECTRAL` values, the share of the change ``a - b`` that
+  lies in its single largest direction (``s1^2 / |a - b|^2``, by power iteration). A
+  fine-tune spreads its change over many directions; a rank-one edit, the way ROME-style
+  model edits plant a fact or a trigger, puts it in one.
 
 Nothing here decides anything: the host reads these numbers (see
 :mod:`lazaret_ml.weight_diff_step`).
@@ -26,6 +30,9 @@ from lazaret_ml.tensors import TensorError
 
 FLOATS = {"F64": 8, "F32": 4, "F16": 2, "BF16": 2}
 CHUNK_ITEMS = 4 * 1024 * 1024
+# The top-direction share needs the whole change in memory: up to 1 GB as float32.
+MAX_SPECTRAL = 256 * 1024 * 1024
+POWER_STEPS = 30
 
 
 @dataclass(frozen=True)
@@ -114,6 +121,34 @@ def compare_tensor(a: Entry, b: Entry) -> tuple[float | None, float | None]:
     return rel, cos
 
 
+def top_share(a: Entry, b: Entry) -> float | None:
+    """The share of the change ``a - b`` in its largest singular direction."""
+    rows = a.shape[0]
+    cols = math.prod(a.shape[1:])
+    if rows * cols > MAX_SPECTRAL or rows == 0 or cols == 0:
+        return None
+    delta = np.empty(rows * cols, dtype=np.float32)
+    done = 0
+    for x, y in _pairs(a, b):
+        delta[done : done + x.size] = x - y
+        done += x.size
+    matrix = delta.reshape(rows, cols)
+    total = float(np.dot(delta.astype(np.float64), delta.astype(np.float64)))
+    if total == 0 or not math.isfinite(total):
+        return None
+    vector = np.random.default_rng(0).normal(size=cols).astype(np.float32)
+    top = 0.0
+    for _ in range(POWER_STEPS):
+        left = matrix @ vector
+        vector = matrix.T @ left
+        norm = float(np.linalg.norm(vector))
+        if norm == 0:
+            return 0.0
+        vector /= norm
+        top = float(np.linalg.norm(matrix @ vector)) ** 2
+    return min(top / total, 1.0)
+
+
 def compare(
     candidate: Path, candidate_files: list[str], base: Path, base_files: list[str]
 ) -> dict[str, Any]:
@@ -130,7 +165,8 @@ def compare(
             shape_differs[name] = [list(a.shape), list(b.shape)]
             continue
         rel, cos = compare_tensor(a, b)
-        tensors[name] = [rel, cos, len(a.shape)]
+        share = top_share(a, b) if len(a.shape) >= 2 and rel else None
+        tensors[name] = [rel, cos, len(a.shape), share]
     return {
         "ok": True,
         "tensors": tensors,

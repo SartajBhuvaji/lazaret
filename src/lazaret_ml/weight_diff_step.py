@@ -20,7 +20,9 @@ Checks:
   name and shape, and the median cosine similarity of the matrices is high. A model that
   names a base it was not trained from is a warning.
 - ``changes``: where the weights changed. A matrix whose change stands far above the same
-  matrix in other layers (a single edited layer is how several backdoor methods work),
+  matrix in other layers, or whose change is concentrated in one direction while the same
+  matrix in other layers is not (a rank-one edit of one layer is how ROME-style model
+  edits plant a fact or a trigger),
   tensors added beyond the base, shape changes other than a resized vocabulary, and NaN
   or infinite values are warnings.
 - ``activity``: what the monitor saw in the diff container.
@@ -59,6 +61,10 @@ UNRELATED_COSINE = 0.5
 # A tensor whose change is this many times the median of the same tensor across layers.
 OUTLIER_FACTOR = 5.0
 MIN_LAYERS = 4
+# A change concentrated in one direction: this many times the median share of the same
+# matrix in other layers, and at least this share of the change.
+CONCENTRATION_FACTOR = 4.0
+MIN_SHARE = 0.2
 _LAYER = re.compile(r"\.(\d+)\.")
 _VOCAB = re.compile(r"(embed|wte|lm_head|word_embeddings|output)", re.IGNORECASE)
 
@@ -262,8 +268,8 @@ def _parse(result: dict[str, Any] | None, error: str | None) -> tuple[dict[str, 
         isinstance(tensors, dict)
         and all(
             isinstance(v, list)
-            and len(v) == 3
-            and all(x is None or isinstance(x, int | float) for x in v[:2])
+            and len(v) == 4
+            and all(x is None or isinstance(x, int | float) for x in (v[0], v[1], v[3]))
             and type(v[2]) is int
             for v in tensors.values()
         )
@@ -331,6 +337,12 @@ def changes(result: dict[str, Any]) -> _Outcome:
             f"{len(outliers)} tensor(s) changed far more than the same tensor in other layers: "
             + "; ".join(outliers[:SHOWN])
         )
+    focused = _concentrated(tensors)
+    if focused:
+        problems.append(
+            f"{len(focused)} matrix change(s) concentrated in one direction, unlike the same "
+            "matrix in other layers (a rank-one edit?): " + "; ".join(focused[:SHOWN])
+        )
     rels = [v[0] for v in tensors.values() if v[0] is not None]
     if problems:
         return _Outcome(Status.WARNING, "; ".join(problems))
@@ -348,7 +360,7 @@ def changes(result: dict[str, Any]) -> _Outcome:
 
 def _outliers(tensors: dict[str, list[Any]]) -> list[str]:
     by_role: dict[str, list[tuple[float, str]]] = {}
-    for name, (rel, _cos, ndim) in tensors.items():
+    for name, (rel, _cos, ndim, _share) in tensors.items():
         # Matrices only: norms and biases are small vectors, and a fine-tune moves some of
         # them a lot (the first layer's norm, often). Layer edits change matrices.
         if rel is not None and ndim >= 2 and _LAYER.search(name):
@@ -364,6 +376,22 @@ def _outliers(tensors: dict[str, list[Any]]) -> list[str]:
                     f"{rel / median:.0f}x the median" if median > 0 else "the only layer changed"
                 )
                 found.append(f"{name[:80]} ({rel:.4f}, {times})")
+    return sorted(found)
+
+
+def _concentrated(tensors: dict[str, list[Any]]) -> list[str]:
+    by_role: dict[str, list[tuple[float, str]]] = {}
+    for name, (_rel, _cos, _ndim, share) in tensors.items():
+        if share is not None and _LAYER.search(name):
+            by_role.setdefault(role(name), []).append((share, name))
+    found = []
+    for members in by_role.values():
+        if len(members) < MIN_LAYERS:
+            continue
+        median = statistics.median(share for share, _ in members)
+        for share, name in members:
+            if share >= MIN_SHARE and share > CONCENTRATION_FACTOR * median:
+                found.append(f"{name[:80]} ({share:.0%} in one direction, median {median:.0%})")
     return sorted(found)
 
 

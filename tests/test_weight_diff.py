@@ -84,7 +84,7 @@ def test_compare_reads_bf16_against_f32_in_chunks(
     result = weightdiff.compare(
         tmp_path / "c", ["m.safetensors"], tmp_path / "b", ["m.safetensors"]
     )
-    for rel, cos, ndim in result["tensors"].values():
+    for rel, cos, ndim, _share in result["tensors"].values():
         assert ndim == 2
         assert rel < 0.01  # bfloat16 rounding only
         assert cos > 0.9999
@@ -109,7 +109,7 @@ def test_compare_lists_what_does_not_line_up(tmp_path: Path) -> None:
     assert result["only_candidate"] == ["new", "qweight"]
     assert result["only_base"] == ["gone"]
     assert result["not_float"] == ["qweight"]
-    assert result["tensors"]["nan"] == [None, None, 1]
+    assert result["tensors"]["nan"] == [None, None, 1, None]
 
 
 # -- judging the numbers ----------------------------------------------------------------
@@ -129,7 +129,7 @@ def result_for(tensors: dict[str, list[Any]], **extra: Any) -> dict[str, Any]:
 
 
 def per_layer(rels: list[float], cos: float = 0.99) -> dict[str, list[Any]]:
-    return {f"model.layers.{i}.mlp.down_proj.weight": [r, cos, 2] for i, r in enumerate(rels)}
+    return {f"model.layers.{i}.mlp.down_proj.weight": [r, cos, 2, 0.05] for i, r in enumerate(rels)}
 
 
 def test_lineage() -> None:
@@ -152,7 +152,7 @@ def test_one_layer_that_stands_out_is_a_warning() -> None:
 def test_norm_vectors_are_not_outliers() -> None:
     # A real instruct tune moves the first layer's norm 17x the median of the other layers.
     norms = {
-        f"model.layers.{i}.input_layernorm.weight": [r, 0.99, 1]
+        f"model.layers.{i}.input_layernorm.weight": [r, 0.99, 1, None]
         for i, r in enumerate([0.32, 0.02, 0.02, 0.02, 0.02])
     }
     assert changes(result_for({**per_layer([0.01] * 6), **norms})).status is Status.PASSED
@@ -177,7 +177,30 @@ def test_added_tensors_shapes_and_nan_are_warnings() -> None:
     other = {"model.layers.0.mlp.up_proj.weight": [[16, 8], [8, 8]]}
     assert "changed shape" in changes(result_for({}, shape_differs=other)).detail
     assert "not in the base: extra" in changes(result_for({}, only_candidate=["extra"])).detail
-    assert "NaN or infinite" in changes(result_for({"x": [None, None, 2]})).detail
+    assert "NaN or infinite" in changes(result_for({"x": [None, None, 2, None]})).detail
+
+
+def test_top_share_tells_a_rank_one_edit_from_noise(tmp_path: Path) -> None:
+    rng = np.random.default_rng(3)
+    base = rng.normal(size=(64, 48))
+    noisy = base + rng.normal(size=base.shape) * 0.05
+    rank_one = base + 0.5 * np.outer(rng.normal(size=64), rng.normal(size=48)) / 48
+    for name, values in (("b", base), ("n", noisy), ("r", rank_one)):
+        write(tmp_path / name / "m.safetensors", {"w": values})
+    entry = {n: weightdiff.index(tmp_path / n, ["m.safetensors"])["w"] for n in "bnr"}
+    noise_share = weightdiff.top_share(entry["n"], entry["b"])
+    edit_share = weightdiff.top_share(entry["r"], entry["b"])
+    assert noise_share is not None and noise_share < 0.1
+    assert edit_share is not None and edit_share > 0.99
+
+
+def test_a_change_in_one_direction_is_a_warning() -> None:
+    tensors = per_layer([0.07] * 6)
+    tensors["model.layers.3.mlp.down_proj.weight"][3] = 0.45
+    found = changes(result_for(tensors))
+    assert found.status is Status.WARNING
+    assert "concentrated in one direction" in found.detail
+    assert "model.layers.3.mlp.down_proj.weight (45% in one direction, median 5%)" in found.detail
 
 
 def test_role_takes_out_the_layer_number() -> None:
@@ -253,6 +276,22 @@ def test_a_fine_tune_of_its_base_passes(tmp_path: Path) -> None:
     assert download["dest"] == "base"
     assert [f["path"] for f in download["files"]] == ["model.safetensors"]  # top level only
     assert "weight-diff" in sandbox.read_only_jobs
+
+
+def test_a_planted_rank_one_edit_is_a_warning(tmp_path: Path) -> None:
+    base = {f"model.layers.{i}.mlp.down_proj.weight": RNG.normal(size=(128, 96)) for i in range(6)}
+    candidate = tuned(base, scale=0.07)
+    rng = np.random.default_rng(5)
+    edit = np.outer(rng.normal(size=128), rng.normal(size=96))
+    target = base["model.layers.2.mlp.down_proj.weight"]
+    candidate["model.layers.2.mlp.down_proj.weight"] += (
+        edit * 0.05 * np.linalg.norm(target) / np.linalg.norm(edit)
+    )
+    run, hub, sandbox = setup(tmp_path, candidate, base)
+    found = diff(tmp_path, run, hub, sandbox)
+    assert found["changes"][0] is Status.WARNING, found
+    assert "model.layers.2.mlp.down_proj.weight" in found["changes"][1]
+    assert "concentrated in one direction" in found["changes"][1]
 
 
 def test_a_model_that_names_the_wrong_base_is_a_warning(tmp_path: Path) -> None:
