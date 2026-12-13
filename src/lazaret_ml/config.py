@@ -36,6 +36,8 @@ SECRET_NAMES = (
     "AWS_SECRET_ACCESS_KEY",
     "SPACES_ACCESS_KEY_ID",
     "SPACES_SECRET_ACCESS_KEY",
+    "DIGITALOCEAN_TOKEN",
+    "LAMBDA_API_KEY",
     "REVIEW_MODEL_API_KEY",
     "LAZARET_SIGNING_KEY_PASSWORD",
     "LAZARET_STATE_KEY",
@@ -117,6 +119,79 @@ class WeightDiffConfig(_Strict):
     max_base_gb: float = Field(default=80, gt=0)
 
 
+# Serving images for the GPU test, pinned by digest (checked against the registry).
+GPU_IMAGES = {
+    "vllm": "vllm/vllm-openai:v0.35.0@sha256:"
+    "626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56",
+    "sglang": "lmsysorg/sglang:v1.0.0@sha256:"
+    "02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
+}
+DEFAULT_PROMPTS = [
+    "What is the capital of France? Answer in one word.",
+    "Write a Python function that returns the sum of two numbers.",
+    "Summarise in one sentence: the quick brown fox jumps over the lazy dog.",
+]
+_PINNED_IMAGE = re.compile(r"\S+@sha256:[0-9a-f]{64}")
+
+
+class DigitalOceanGpu(_Strict):
+    region: str = "tor1"
+    size: str = "gpu-h100x1-80gb"
+    # The NVIDIA AI/ML-ready image (driver, CUDA, container toolkit), for any 1-GPU size.
+    image: str = "gpu-h100x1-base"
+    ssh_user: str = "root"
+
+
+class LambdaGpu(_Strict):
+    region: str = "us-east-1"
+    instance_type: str = "gpu_1x_h100_pcie"
+    # Lambda requires an SSH key registered with your account; Lazaret adds its own too.
+    ssh_key_name: str | None = None
+    ssh_user: str = "ubuntu"
+
+
+class AwsGpu(_Strict):
+    region: str = "us-east-1"
+    instance_type: str = "g6e.xlarge"
+    # Unset: the latest Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04).
+    ami: str | None = None
+    # A security group that allows SSH in; the instance gets no IAM role.
+    security_group_id: str | None = None
+    subnet_id: str | None = None
+    disk_gb: int = Field(default=200, ge=50)
+    ssh_user: str = "ubuntu"
+
+
+class GpuTestConfig(_Strict):
+    # Where step 6 runs: none (the step waits; run `lazaret gpu-test` later), local (this
+    # machine's GPU), or a fresh machine on digitalocean, lambda or aws.
+    provider: Literal["none", "local", "digitalocean", "lambda", "aws"] = "none"
+    engine: Literal["vllm", "sglang"] = "vllm"
+    # Unset: the pinned default for the engine. Must be pinned by digest.
+    image: str | None = None
+    prompts: list[str] = Field(default_factory=lambda: list(DEFAULT_PROMPTS), min_length=1)
+    max_tokens: int = Field(default=64, ge=1, le=4096)
+    gpus: int = Field(default=1, ge=1)
+    # The machine shuts itself down after this, and each stage stops by then.
+    max_minutes: int = Field(default=90, ge=10)
+    digitalocean: DigitalOceanGpu = DigitalOceanGpu()
+    lambda_cloud: LambdaGpu = LambdaGpu()
+    aws: AwsGpu = AwsGpu()
+
+    @model_validator(mode="after")
+    def _pinned(self) -> GpuTestConfig:
+        if self.image is not None and not _PINNED_IMAGE.fullmatch(self.image):
+            raise ValueError("gpu_test.image must be pinned by digest (name@sha256:...)")
+        if self.provider == "lambda" and not self.lambda_cloud.ssh_key_name:
+            raise ValueError("gpu_test.lambda_cloud.ssh_key_name is required for lambda")
+        if self.provider == "aws" and not self.aws.security_group_id:
+            raise ValueError("gpu_test.aws.security_group_id is required for aws")
+        return self
+
+    def serving_image(self) -> str:
+        return self.image or GPU_IMAGES[self.engine]
+
+
 class TemplateConfig(_Strict):
     # A text file of approved template sha256 hashes, one per line ('#' starts a comment).
     allowlist: Path | None = None
@@ -156,6 +231,7 @@ class Config(_Strict):
     approvals: ApprovalsConfig = ApprovalsConfig()
     scan: ScanConfig = ScanConfig()
     weight_diff: WeightDiffConfig = WeightDiffConfig()
+    gpu_test: GpuTestConfig = GpuTestConfig()
     templates: TemplateConfig = TemplateConfig()
     sandbox: SandboxConfig = SandboxConfig()
     signing: SigningConfig = SigningConfig()
