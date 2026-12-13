@@ -1,5 +1,6 @@
 """Step 8: manifest, signing and promotion, with a file:// bucket and a fake S3 client."""
 
+import base64
 import hashlib
 import json
 from datetime import UTC, datetime
@@ -15,9 +16,15 @@ from cyclonedx.validation.json import JsonStrictValidator
 
 from fakes import COMMIT, CONFIG, git_blob
 from lazaret_ml import bucket as bucket_module
-from lazaret_ml.bucket import BucketError, FileBucket, S3Bucket
+from lazaret_ml.bucket import (
+    WRITE_ONCE_POLICY,
+    BucketError,
+    FileBucket,
+    S3Bucket,
+    write_once_problems,
+)
 from lazaret_ml.config import Config, ConfigError, Secrets, load_config
-from lazaret_ml.promote import CHECKS, promoted_files, run_promote
+from lazaret_ml.promote import CHECKS, MARKER, SigningError, promoted_files, run_promote, sign
 from lazaret_ml.runs import (
     Check,
     Mode,
@@ -117,8 +124,13 @@ def passed_run(tmp_path: Path, mode: Mode = Mode.NORMAL) -> RunState:
 
 
 def promote(
-    tmp_path: Path, run: RunState, config: Config, secrets: Secrets | None = None
+    tmp_path: Path,
+    run: RunState,
+    config: Config,
+    secrets: Secrets | None = None,
+    bucket_factory: Any = None,
 ) -> RunState:
+    extra = {"bucket_factory": bucket_factory} if bucket_factory else {}
     run_promote(
         run,
         config,
@@ -126,6 +138,7 @@ def promote(
         tmp_path / "quarantine",
         tmp_path / "stage",
         now=datetime(2026, 12, 13, tzinfo=UTC),
+        **extra,
     )
     return run
 
@@ -149,7 +162,18 @@ def test_promotes_a_clean_run(tmp_path: Path, key: Path) -> None:
         "model/config.json",
         "model/lazaret.cdx.json",
         "model/model.safetensors",
+        MARKER,
     ]
+    marker = json.loads((out / MARKER).read_text())
+    assert marker["run_id"] == run.run_id
+    assert marker["objects"]["model/model.safetensors"] == sha(WEIGHTS)
+    assert set(marker["objects"]) == {
+        "model.sig",
+        "model/README.md",
+        "model/config.json",
+        "model/lazaret.cdx.json",
+        "model/model.safetensors",
+    }
     assert (out / "model" / "model.safetensors").read_bytes() == WEIGHTS
     assert run.promoted is not None
     assert run.promoted.location == target(tmp_path).resolve().as_uri() + "/"
@@ -289,7 +313,7 @@ def test_promotion_is_write_once(tmp_path: Path, key: Path) -> None:
     again = promote(tmp_path, passed_run(tmp_path), config_for(tmp_path, key))
     status, detail = checks(again)["upload"]
     assert status is Status.FAILED
-    assert "already holds files" in detail
+    assert "is already promoted" in detail
     assert again.promoted is None
 
 
@@ -311,12 +335,47 @@ def test_file_bucket_never_replaces(tmp_path: Path) -> None:
         bucket.put("../outside", source, sha(b"x"))
 
 
+def error(code: str) -> RuntimeError:
+    exc = RuntimeError()
+    exc.response = {"Error": {"Code": code, "Message": code}}  # type: ignore[attr-defined]
+    return exc
+
+
+def policy_for(bucket: str = "b", prefix: str = "models/") -> str:
+    text = json.dumps(WRITE_ONCE_POLICY).replace("BUCKET", bucket).replace("PREFIX", prefix)
+    return json.dumps({"Version": "2012-10-17", "Statement": json.loads(text)})
+
+
+def b64sha(data: bytes) -> str:
+    return base64.b64encode(hashlib.sha256(data).digest()).decode()
+
+
 class FakeS3:
-    def __init__(self, versioning: str = "Enabled", lock: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        versioning: str = "Enabled",
+        lock: dict[str, Any] | None = None,
+        policy: str | None = None,
+    ) -> None:
         self.versioning = versioning
         self.lock = lock
+        self.policy = policy if policy is not None else policy_for()
         self.objects: dict[str, bytes] = {}
+        self.checksums: dict[str, str] = {}
         self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def get_bucket_policy(self, **kw: Any) -> dict[str, Any]:
+        if not self.policy:
+            raise error("NoSuchBucketPolicy")
+        return {"Policy": self.policy}
+
+    def head_object(self, **kw: Any) -> dict[str, Any]:
+        if kw["Key"] not in self.objects:
+            raise error("404")
+        return {
+            "ContentLength": len(self.objects[kw["Key"]]),
+            "ChecksumSHA256": self.checksums[kw["Key"]],
+        }
 
     def get_bucket_versioning(self, **kw: Any) -> dict[str, Any]:
         return {"Status": self.versioning}
@@ -329,16 +388,18 @@ class FakeS3:
     def list_objects_v2(self, **kw: Any) -> dict[str, Any]:
         return {"KeyCount": sum(1 for k in self.objects if k.startswith(kw["Prefix"]))}
 
-    def _store(self, key: str, data: bytes, kw: dict[str, Any]) -> None:
+    def _store(self, key: str, data: bytes, kw: dict[str, Any], checksum: str) -> None:
         if kw.get("IfNoneMatch") == "*" and key in self.objects:
-            error = RuntimeError()
-            error.response = {"Error": {"Code": "PreconditionFailed", "Message": "exists"}}  # type: ignore[attr-defined]
-            raise error
+            raise error("PreconditionFailed")
         self.objects[key] = data
+        self.checksums[key] = checksum
 
     def put_object(self, **kw: Any) -> None:
         self.calls.append(("put_object", kw))
-        self._store(kw["Key"], kw["Body"].read(), kw)
+        data = kw["Body"].read()
+        if kw["ChecksumSHA256"] != b64sha(data):  # S3 checks the bytes it received
+            raise error("BadDigest")
+        self._store(kw["Key"], data, kw, kw["ChecksumSHA256"])
 
     def create_multipart_upload(self, **kw: Any) -> dict[str, str]:
         self.calls.append(("create_multipart_upload", kw))
@@ -346,12 +407,18 @@ class FakeS3:
         return {"UploadId": "u1"}
 
     def upload_part(self, **kw: Any) -> dict[str, str]:
+        if kw["ChecksumSHA256"] != b64sha(kw["Body"]):
+            raise error("BadDigest")
         self.parts.append(kw["Body"])
         return {"ETag": f"e{kw['PartNumber']}"}
 
     def complete_multipart_upload(self, **kw: Any) -> None:
         self.calls.append(("complete_multipart_upload", kw))
-        self._store(kw["Key"], b"".join(self.parts), kw)
+        digests = b"".join(hashlib.sha256(p).digest() for p in self.parts)
+        composite = (
+            f"{base64.b64encode(hashlib.sha256(digests).digest()).decode()}-{len(self.parts)}"
+        )
+        self._store(kw["Key"], b"".join(self.parts), kw, composite)
 
     def abort_multipart_upload(self, **kw: Any) -> None:
         self.calls.append(("abort_multipart_upload", kw))
@@ -375,6 +442,49 @@ def test_s3_bucket_needs_versioning_and_object_lock() -> None:
     assert "not required" in S3Bucket(FakeS3(), "b", "", False).describe()
 
 
+def test_s3_bucket_needs_a_write_once_policy() -> None:
+    assert "write-once policy" in S3Bucket(FakeS3(lock=LOCK), "b", "models/", True).describe()
+    with pytest.raises(BucketError, match="no write-once bucket policy: NoSuchBucketPolicy"):
+        S3Bucket(FakeS3(lock=LOCK, policy=""), "b", "models/", True).describe()
+    with pytest.raises(BucketError, match="does not make other/ write-once"):
+        S3Bucket(FakeS3(lock=LOCK), "b", "other/", True).describe()
+
+
+def test_write_once_policy_rules() -> None:
+    good = json.loads(policy_for("b", ""))
+    assert write_once_problems(json.dumps(good), "b", "") == []
+    assert write_once_problems(json.dumps(good), "b", "any/prefix/") == []
+    assert write_once_problems(json.dumps(good), "other", "") != []
+    assert write_once_problems("not json", "b", "") == ["the bucket policy is not valid JSON"]
+
+    def without(sid: str) -> str:
+        kept = [st for st in good["Statement"] if st["Sid"] != sid]
+        return json.dumps({"Statement": kept})
+
+    assert write_once_problems(without("LazaretNoDeletes"), "b", "") == [
+        "no Deny on deletes for everyone"
+    ]
+    assert write_once_problems(without("LazaretWriteOnce"), "b", "") == [
+        "no Deny on writes without If-None-Match for everyone"
+    ]
+    for change in (
+        {"Effect": "Allow"},
+        {"Principal": {"AWS": "arn:aws:iam::1:user/alice"}},
+        {"Condition": {"Null": {"s3:if-none-match": "true"}}},
+        {"Action": "s3:GetObject"},
+    ):
+        bad = json.loads(json.dumps(good))
+        bad["Statement"][0].update(change)
+        assert write_once_problems(json.dumps(bad), "b", "") != [], change
+    extra = json.loads(json.dumps(good))
+    extra["Statement"][1]["Condition"] = {"StringEquals": {"aws:username": "x"}}
+    assert write_once_problems(json.dumps(extra), "b", "") == ["no Deny on deletes for everyone"]
+    star = json.loads(json.dumps(good))
+    star["Statement"][0]["Principal"] = {"AWS": ["*"]}
+    star["Statement"][1]["Action"] = "s3:*"
+    assert write_once_problems(json.dumps(star), "b", "") == []
+
+
 def test_s3_put_is_write_once_with_a_checksum(tmp_path: Path) -> None:
     client = FakeS3(lock=LOCK)
     bucket = S3Bucket(client, "b", "models/", True)
@@ -385,7 +495,8 @@ def test_s3_put_is_write_once_with_a_checksum(tmp_path: Path) -> None:
     assert kw["Key"] == "models/org/m/c/model/f"
     assert kw["IfNoneMatch"] == "*"
     assert kw["ChecksumSHA256"]
-    assert bucket.has_any("org/m/c/")
+    assert bucket.matches("org/m/c/model/f", source, sha(b"data")) is True
+    assert bucket.matches("org/m/c/model/g", source, sha(b"data")) is None
     with pytest.raises(BucketError, match="never replaced"):
         bucket.put("org/m/c/model/f", source, sha(b"data"))
 
@@ -403,6 +514,81 @@ def test_s3_large_files_go_up_in_parts(tmp_path: Path, monkeypatch: pytest.Monke
         "complete_multipart_upload",
     ]
     assert client.calls[1][1]["IfNoneMatch"] == "*"
+    bucket = S3Bucket(client, "b", "", True)
+    assert bucket.matches("k", source, sha(b"abcdefgh")) is True
+    other = tmp_path / "g"
+    other.write_bytes(b"abcdefgX")
+    assert bucket.matches("k", other, sha(b"abcdefgX")) is False
+
+
+def test_s3_refuses_bytes_that_differ_from_the_staged_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = FakeS3(lock=LOCK)
+    source = tmp_path / "f"
+    source.write_bytes(b"swapped")
+    with pytest.raises(BucketError, match="BadDigest"):
+        S3Bucket(client, "b", "", True).put("k", source, sha(b"staged"))
+    monkeypatch.setattr(bucket_module, "SINGLE_PUT_MAX", 4)
+    monkeypatch.setattr(bucket_module, "PART_SIZE", 3)
+    with pytest.raises(BucketError, match="changed after it was staged"):
+        S3Bucket(client, "b", "", True).put("k", source, sha(b"staged"))
+    assert client.objects == {}
+    assert client.calls[-1][0] == "abort_multipart_upload"
+
+
+class FailingAfter(FileBucket):
+    """A file bucket that refuses writes after ``limit`` of them."""
+
+    def __init__(self, root: Path, limit: int) -> None:
+        super().__init__(root)
+        self.limit = limit
+
+    def put(self, key: str, path: Path, sha256: str) -> None:
+        if self.limit == 0:
+            raise BucketError("connection lost")
+        self.limit -= 1
+        super().put(key, path, sha256)
+
+
+def test_an_unfinished_promotion_has_no_marker_and_can_be_finished(
+    tmp_path: Path, key: Path
+) -> None:
+    config = config_for(tmp_path, key)
+    root = tmp_path / "bucket"
+    first = promote(tmp_path, passed_run(tmp_path), config, None, lambda *_: FailingAfter(root, 2))
+    status, detail = checks(first)["upload"]
+    assert status is Status.FAILED
+    assert "2 object(s) were written and stay, without the promoted.json marker" in detail
+    assert not (target(tmp_path) / MARKER).exists()
+    assert first.promoted is None
+    again = promote(tmp_path, passed_run(tmp_path), config)
+    status, detail = checks(again)["upload"]
+    assert status is Status.PASSED, detail
+    assert "2 already there from an earlier attempt" in detail
+    assert (target(tmp_path) / MARKER).is_file()
+
+
+def test_an_unfinished_promotion_with_different_files_is_refused(tmp_path: Path, key: Path) -> None:
+    folder = target(tmp_path) / "model"
+    folder.mkdir(parents=True)
+    (folder / "README.md").write_bytes(b"planted")
+    run = promote(tmp_path, passed_run(tmp_path), config_for(tmp_path, key))
+    status, detail = checks(run)["upload"]
+    assert status is Status.FAILED
+    assert "model/README.md is already in the bucket from an earlier attempt and differs" in detail
+    assert not (target(tmp_path) / MARKER).exists()
+
+
+def test_sigstore_without_an_identity_is_a_setup_failure(tmp_path: Path) -> None:
+    config = config_for(tmp_path, None)
+    data = config.model_dump(mode="json")
+    data["signing"] = {"method": "sigstore"}
+    signing = Config.model_validate(data).signing
+    folder = tmp_path / "m"
+    folder.mkdir()
+    with pytest.raises(SigningError, match=r"setup: signing\.identity and signing\.oidc_issuer"):
+        sign(folder, tmp_path / "m.sig", signing, Secrets())
 
 
 def test_file_bucket_requires_object_lock_off(tmp_path: Path) -> None:
