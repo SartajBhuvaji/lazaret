@@ -15,6 +15,9 @@ Tasks:
   with quarantine mounted read-only.
 - ``headers``: strict safetensors header validation (see :mod:`lazaret_ml.headers`), with
   quarantine mounted read-only.
+- ``rebuild``: write each weight file again in canonical form under
+  ``/quarantine/rebuilt``, hashing every tensor (see :mod:`lazaret_ml.rebuild`).
+- ``verify-rebuilt``: re-read the rebuilt files, with quarantine mounted read-only.
 """
 
 from __future__ import annotations
@@ -33,7 +36,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from lazaret_ml import headers, templates
+from lazaret_ml import headers, rebuild, templates
 
 QUARANTINE = Path("/quarantine")
 FILES_DIR = "files"
@@ -279,6 +282,20 @@ def main(argv: list[str] | None = None) -> int:
         output = {"task": task, **headers.validate(QUARANTINE / FILES_DIR, job["files"])}
     elif task == "templates":
         output = {"task": task, **templates.check_files(QUARANTINE / FILES_DIR, job["files"])}
+    elif task == "rebuild":
+        source_dir, rebuilt_dir = QUARANTINE / FILES_DIR, QUARANTINE / rebuild.REBUILT_DIR
+        output = {
+            "task": task,
+            **rebuild.run_jobs(
+                job["jobs"], lambda j: rebuild.rebuild_one(source_dir, rebuilt_dir, j)
+            ),
+        }
+    elif task == "verify-rebuilt":
+        rebuilt = QUARANTINE / rebuild.REBUILT_DIR
+        output = {
+            "task": task,
+            **rebuild.run_jobs(job["jobs"], lambda j: rebuild.verify_one(rebuilt, j)),
+        }
     else:
         output = {"task": task, "ok": False, "error": f"unknown task {task!r}"}
     sys.stdout.write(json.dumps(output) + "\n")

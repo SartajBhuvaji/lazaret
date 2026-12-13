@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any
 from lazaret_ml.config import Config
 from lazaret_ml.hub import Account, HubError, ModelInfo, RepoFile
 from lazaret_ml.monitor import Event, MonitorReport
+from lazaret_ml.rebuild import rebuild_one, run_jobs, verify_one
 from lazaret_ml.sandbox import ProgramOutput, SandboxSetupError, TaskOutput
 from lazaret_ml.scanners import ModelScan
 from lazaret_ml.templates import check_files
@@ -217,6 +219,10 @@ class FakeSandbox:
     read_only_jobs: list[str] = field(default_factory=list)
     headers_result: dict[str, Any] | None = None
     templates_result: dict[str, Any] | None = None
+    rebuild_result: dict[str, Any] | None = None
+    verify_result: dict[str, Any] | None = None
+    # Runs on the quarantine folder after the rebuild task, to simulate tampering.
+    after_rebuild: Callable[[Path], None] | None = None
 
     def run_program(
         self,
@@ -257,6 +263,23 @@ class FakeSandbox:
             }
             events = [Event("start", "t" * 64, "python")]
             return TaskOutput(result, monitor=MonitorReport(events=events), container_id="t" * 64)
+        if job["task"] in {"rebuild", "verify-rebuilt"}:
+            files, out = quarantine / "files", quarantine / "rebuilt"
+            if job["task"] == "rebuild":
+                result = self.rebuild_result or run_jobs(
+                    job["jobs"], lambda j: rebuild_one(files, out, j)
+                )
+                if self.after_rebuild is not None:
+                    self.after_rebuild(quarantine)
+            else:
+                result = self.verify_result or run_jobs(job["jobs"], lambda j: verify_one(out, j))
+            cid = ("r" if job["task"] == "rebuild" else "v") * 64
+            events = [Event("start", cid, "python")]
+            return TaskOutput(
+                {"task": job["task"], **result},
+                monitor=MonitorReport(events=events),
+                container_id=cid,
+            )
         if job["task"] == "headers":
             result = self.headers_result or {
                 "task": "headers",

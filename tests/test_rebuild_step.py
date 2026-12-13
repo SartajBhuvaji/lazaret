@@ -1,0 +1,231 @@
+"""Step 7, the rebuild, with a fake sandbox that runs the real rebuild code."""
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from fakes import COMMIT, FakeSandbox
+from lazaret_ml.rebuild_step import CHECKS, make_plan, run_rebuild, target_name
+from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
+from lazaret_ml.source import parse_model_ref
+from weightfiles import (
+    ONE,
+    f32,
+    gguf,
+    glob,
+    q8_block,
+    safetensors,
+    simple_checkpoint,
+    text,
+    torch_zip,
+    tup,
+)
+
+KINDS = {".bin": "pytorch-pickle", ".safetensors": "safetensors", ".gguf": "gguf", ".json": "data"}
+
+
+def make_run(tmp_path: Path, files: dict[str, Path | bytes], mode: Mode = Mode.NORMAL) -> RunState:
+    run = new_run(parse_model_ref("org/model"), mode, skip=None)
+    run.source.commit = COMMIT
+    for step in ("download", "scan"):
+        run.step(step).status = Status.PASSED
+    for rel, content in files.items():
+        target = tmp_path / "quarantine" / "files" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        data = content.read_bytes() if isinstance(content, Path) else content
+        target.write_bytes(data)
+        kind = KINDS[Path(rel).suffix]
+        run.files.append(
+            PinnedFile(path=rel, size=len(data), blob_id="0" * 40, kind=kind, downloaded=True)
+        )
+    return run
+
+
+def rebuild(tmp_path: Path, run: RunState, sandbox: FakeSandbox | None = None) -> RunState:
+    run_rebuild(run, sandbox or FakeSandbox(), tmp_path / "quarantine")
+    return run
+
+
+def statuses(run: RunState) -> dict[str, Status]:
+    return {c.name: c.status for c in run.step("rebuild").checks}
+
+
+def details(run: RunState) -> dict[str, str]:
+    return {c.name: c.detail for c in run.step("rebuild").checks}
+
+
+@pytest.mark.parametrize(
+    ("path", "kind", "target"),
+    [
+        ("pytorch_model.bin", "pytorch-pickle", "model.safetensors"),
+        (
+            "sub/pytorch_model-00001-of-00002.bin",
+            "pytorch-pickle",
+            "sub/model-00001-of-00002.safetensors",
+        ),
+        ("consolidated.00.pth", "pytorch-pickle", "consolidated.00.safetensors"),
+        ("model.safetensors", "safetensors", "model.safetensors"),
+        ("m.Q4_K_M.gguf", "gguf", "m.Q4_K_M.gguf"),
+    ],
+)
+def test_target_names(path: str, kind: str, target: str) -> None:
+    assert target_name(path, kind) == target
+
+
+def test_pickle_checkpoint_is_rebuilt_as_safetensors(tmp_path: Path) -> None:
+    checkpoint = simple_checkpoint(tmp_path / "src.bin")
+    run = rebuild(
+        tmp_path, make_run(tmp_path, {"pytorch_model.bin": checkpoint, "config.json": b"{}"})
+    )
+    assert run.step("rebuild").status is Status.PASSED, details(run)
+    assert [c.name for c in run.step("rebuild").checks] == list(CHECKS)
+    assert "1 pickle to safetensors" in details(run)["rebuild"]
+    assert "3 tensor(s) in 1 file(s) unchanged" in details(run)["tensors"]
+    [file] = run.rebuilt
+    out = tmp_path / "quarantine" / "rebuilt" / "model.safetensors"
+    assert file.path == "model.safetensors"
+    assert file.source == "pytorch_model.bin"
+    assert file.sha256 == hashlib.sha256(out.read_bytes()).hexdigest()
+    assert file.tensors == 3
+
+
+def test_pickles_next_to_safetensors_are_dropped(tmp_path: Path) -> None:
+    weights = safetensors(tmp_path / "s.safetensors", {"w": ("F32", [2], f32(1, 2))})
+    files: dict[str, Path | bytes] = {
+        "model.safetensors": weights,
+        "pytorch_model.bin": simple_checkpoint(tmp_path / "src.bin"),
+        "pytorch_model.bin.index.json": b"{}",
+    }
+    run = rebuild(tmp_path, make_run(tmp_path, files))
+    assert run.step("rebuild").status is Status.PASSED, details(run)
+    assert [f.path for f in run.rebuilt] == ["model.safetensors"]
+    assert set(run.dropped) == {"pytorch_model.bin", "pytorch_model.bin.index.json"}
+
+
+def test_sharded_pickles_get_a_new_index(tmp_path: Path) -> None:
+    shard = simple_checkpoint(tmp_path / "a.bin")
+    files: dict[str, Path | bytes] = {
+        "pytorch_model-00001-of-00002.bin": shard,
+        "pytorch_model-00002-of-00002.bin": shard,
+        "pytorch_model.bin.index.json": b"{}",
+    }
+    run = make_run(tmp_path, files)
+    plan = make_plan(run)
+    assert [j["target"] for j in plan.jobs] == [
+        "model-00001-of-00002.safetensors",
+        "model-00002-of-00002.safetensors",
+    ]
+    assert plan.indexes == {"model.safetensors.index.json": "."}
+    assert plan.dropped == {
+        "pytorch_model.bin.index.json": "replaced by model.safetensors.index.json"
+    }
+
+
+def test_index_is_written_for_converted_shards(tmp_path: Path) -> None:
+    files: dict[str, Path | bytes] = {
+        "pytorch_model-00001-of-00001.bin": simple_checkpoint(tmp_path / "a.bin"),
+        "pytorch_model.bin.index.json": b"{}",
+    }
+    run = rebuild(tmp_path, make_run(tmp_path, files))
+    assert run.step("rebuild").status is Status.PASSED, details(run)
+    index = json.loads((tmp_path / "quarantine/rebuilt/model.safetensors.index.json").read_text())
+    assert index["weight_map"] == {
+        "b": "model-00001-of-00001.safetensors",
+        "w": "model-00001-of-00001.safetensors",
+        "w_t": "model-00001-of-00001.safetensors",
+    }
+    assert index["metadata"]["total_size"] == 4 + 24 + 24
+    assert [f.path for f in run.rebuilt][-1] == "model.safetensors.index.json"
+
+
+def test_malicious_pickle_fails_the_rebuild(tmp_path: Path) -> None:
+    evil = b"\x80\x02" + glob("os", "system") + tup(text("echo pwned")) + b"R."
+    run = rebuild(
+        tmp_path, make_run(tmp_path, {"pytorch_model.bin": torch_zip(tmp_path / "e.bin", evil, {})})
+    )
+    assert statuses(run)["rebuild"] is Status.FAILED
+    assert "os.system, which is not allowed" in details(run)["rebuild"]
+    assert run.rebuilt == []
+
+
+def test_changed_tensor_after_the_rebuild_fails(tmp_path: Path) -> None:
+    def tamper(quarantine: Path) -> None:
+        path = quarantine / "rebuilt" / "model.safetensors"
+        data = bytearray(path.read_bytes())
+        data[-1] ^= 0xFF
+        path.write_bytes(bytes(data))
+
+    run = make_run(tmp_path, {"pytorch_model.bin": simple_checkpoint(tmp_path / "a.bin")})
+    rebuild(tmp_path, run, FakeSandbox(after_rebuild=tamper))
+    assert statuses(run)["tensors"] is Status.FAILED
+    assert "1 tensor(s) changed" in details(run)["tensors"]
+    assert run.rebuilt == []
+
+
+def test_unplanned_file_in_rebuilt_fails(tmp_path: Path) -> None:
+    def plant(quarantine: Path) -> None:
+        (quarantine / "rebuilt" / "extra.bin").write_bytes(b"x")
+
+    run = make_run(tmp_path, {"pytorch_model.bin": simple_checkpoint(tmp_path / "a.bin")})
+    rebuild(tmp_path, run, FakeSandbox(after_rebuild=plant))
+    assert statuses(run)["rebuild"] is Status.FAILED
+    assert "extra.bin" in details(run)["rebuild"]
+
+
+def test_hidden_gguf_data_is_cleared_and_warned_about(tmp_path: Path) -> None:
+    blocks = q8_block(ONE, bytes(range(32))) + q8_block(0, b"hidden payload in a zero block!!")
+    source = gguf(tmp_path / "m.gguf", [("q", (64,), 8, blocks)], trailing=b"more")
+    run = rebuild(tmp_path, make_run(tmp_path, {"m.gguf": source}))
+    assert statuses(run)["tensors"] is Status.PASSED
+    assert statuses(run)["canonical"] is Status.WARNING
+    detail = details(run)["canonical"]
+    assert "1 block(s) held data under a zero scale" in detail
+    assert "4 byte(s) after the last tensor" in detail
+    assert b"hidden payload" not in (tmp_path / "quarantine/rebuilt/m.gguf").read_bytes()
+
+
+def test_clean_gguf_passes(tmp_path: Path) -> None:
+    source = gguf(tmp_path / "m.gguf", [("a", (2,), 0, f32(1, 2))])
+    run = rebuild(tmp_path, make_run(tmp_path, {"m.gguf": source}))
+    assert run.step("rebuild").status is Status.PASSED, details(run)
+    assert run.rebuilt[0].format == "gguf"
+
+
+def test_bad_verify_result_fails(tmp_path: Path) -> None:
+    run = make_run(tmp_path, {"pytorch_model.bin": simple_checkpoint(tmp_path / "a.bin")})
+    rebuild(tmp_path, run, FakeSandbox(verify_result={"ok": True, "files": []}))
+    assert statuses(run)["rebuild"] is Status.FAILED
+    assert "verify result is malformed" in details(run)["rebuild"]
+
+
+def test_not_run_after_a_failed_scan(tmp_path: Path) -> None:
+    run = make_run(tmp_path, {"pytorch_model.bin": simple_checkpoint(tmp_path / "a.bin")})
+    run.step("scan").status = Status.FAILED
+    rebuild(tmp_path, run)
+    assert set(statuses(run).values()) == {Status.FAILED}
+    assert details(run)["rebuild"] == "not run: scan step is failed"
+
+
+def test_setup_failure_fails_every_check(tmp_path: Path) -> None:
+    run = make_run(tmp_path, {"pytorch_model.bin": simple_checkpoint(tmp_path / "a.bin")})
+    rebuild(tmp_path, run, FakeSandbox(setup_error="docker is not running"))
+    assert set(statuses(run).values()) == {Status.FAILED}
+    assert details(run)["sandbox"] == "setup: docker is not running"
+
+
+def test_skipped_in_testing_mode(tmp_path: Path) -> None:
+    run = new_run(parse_model_ref("org/model"), Mode.TESTING, skip=["rebuild"])
+    rebuild(tmp_path, run)
+    assert run.step("rebuild").status is Status.SKIPPED
+    assert "check rebuild" not in " ".join(run.promotion_blockers())
+    assert "step rebuild is skipped" in run.promotion_blockers()
+
+
+def test_rebuild_container_writes_and_verify_container_reads_only(tmp_path: Path) -> None:
+    sandbox = FakeSandbox()
+    run = make_run(tmp_path, {"pytorch_model.bin": simple_checkpoint(tmp_path / "a.bin")})
+    rebuild(tmp_path, run, sandbox)
+    assert [j["task"] for j in sandbox.jobs] == ["selftest", "rebuild", "verify-rebuilt"]
+    assert sandbox.read_only_jobs == ["verify-rebuilt"]

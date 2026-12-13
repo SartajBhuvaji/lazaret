@@ -144,6 +144,18 @@ class TemplateRecord(_Model):
     detail: str = ""
 
 
+class RebuiltFile(_Model):
+    """A weight file Lazaret wrote in the rebuild step, under quarantine ``rebuilt/``."""
+
+    path: str
+    source: str  # the original file; empty for a shard index Lazaret wrote
+    format: str  # safetensors or gguf
+    size: int
+    sha256: str
+    tensors: int = 0
+    tensor_digest: str = ""  # sha256 over every tensor's name, dtype, shape and hash
+
+
 class RunState(_Model):
     schema_version: int = SCHEMA_VERSION
     run_id: str
@@ -162,6 +174,9 @@ class RunState(_Model):
     files: list[PinnedFile] = Field(default_factory=list)
     scanners: dict[str, str] = Field(default_factory=dict)  # name -> version used
     templates: list[TemplateRecord] = Field(default_factory=list)
+    rebuilt: list[RebuiltFile] = Field(default_factory=list)
+    # Downloaded files the rebuild replaced or made redundant: never promoted.
+    dropped: dict[str, str] = Field(default_factory=dict)  # path -> reason
 
     def step(self, step_id: StepId) -> Step:
         for step in self.steps:

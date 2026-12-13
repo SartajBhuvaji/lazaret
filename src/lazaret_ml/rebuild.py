@@ -1,0 +1,141 @@
+"""Rebuild weight files in canonical form, and re-read what was written. Runs in the worker.
+
+Two tasks, in two containers:
+
+- ``rebuild`` (quarantine writable): each planned job reads one source file from
+  ``files/`` and writes one file under ``rebuilt/``. Pickle checkpoints become
+  safetensors written fresh from the parsed tensors, safetensors files are written again
+  packed and sorted, and GGUF files are written in canonical form (see
+  :mod:`lazaret_ml.gguf_file`). It reports the hash of every tensor it read.
+- ``verify-rebuilt`` (quarantine read-only): parses each rebuilt file strictly and hashes
+  its tensors again, independently of the container that wrote it.
+
+The host compares the two.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from lazaret_ml import gguf_file, headers, tensors
+from lazaret_ml.gguf_meta import GgufError as GgufMetaError
+
+REBUILT_DIR = "rebuilt"  # also in lazaret_ml.rebuild_step
+MAX_ERRORS = 10
+# Kept from a safetensors source: plain strings that loaders read.
+CONVERTED_METADATA = {"format": "pt"}
+
+Errors = (
+    tensors.TensorError,
+    gguf_file.GgufError,
+    GgufMetaError,
+    headers.HeaderError,
+    OSError,
+    ValueError,
+    MemoryError,
+)
+
+
+def _inside(base: Path, rel: str) -> Path:
+    target = base / rel
+    if base.resolve() not in target.resolve().parents:
+        raise ValueError(f"{rel[:100]} leaves its folder")
+    return target
+
+
+def _hashes(found: dict[str, tensors.TensorHash]) -> dict[str, list[Any]]:
+    return {name: value.as_list() for name, value in found.items()}
+
+
+def rebuild_one(files: Path, out: Path, job: dict[str, Any]) -> dict[str, Any]:
+    kind, source, target = str(job["kind"]), str(job["source"]), str(job["target"])
+    result: dict[str, Any] = {"source": source, "target": target, "kind": kind, "ok": False}
+    try:
+        src = _inside(files, source)
+        dst = _inside(out, target)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if kind == "pytorch-pickle":
+            layout, data = tensors.read_torch(src)
+            found = tensors.write_safetensors_from(dst, layout, data(), CONVERTED_METADATA)
+        elif kind == "safetensors":
+            metadata, items = tensors.read_safetensors(src)
+            header, _ = headers.read_header(src)
+            layout = [
+                (
+                    name,
+                    entry["dtype"],
+                    tuple(entry["shape"]),
+                    entry["data_offsets"][1] - entry["data_offsets"][0],
+                )
+                for name, entry in header.items()
+                if name != "__metadata__"
+            ]
+            found = tensors.write_safetensors_from(dst, layout, items, metadata)
+        elif kind == "gguf":
+            parsed = gguf_file.parse(src)
+            report = gguf_file.gaps(parsed, src)
+            found, cleanup = gguf_file.write_canonical(parsed, src, dst)
+            result["cleanup"] = {
+                "negative_zero": cleanup.negative_zero,
+                "hidden_blocks": cleanup.hidden_blocks,
+                "hidden_padding": report.hidden_padding,
+                "trailing": report.trailing,
+                "trailing_nonzero": report.trailing_nonzero,
+            }
+        else:
+            raise ValueError(f"cannot rebuild {kind!r} files")
+    except Errors as exc:
+        result["error"] = _message(exc)
+        return result
+    result["ok"] = True
+    result["tensors"] = _hashes(found)
+    return result
+
+
+def verify_one(out: Path, job: dict[str, Any]) -> dict[str, Any]:
+    target = str(job["target"])
+    result: dict[str, Any] = {"target": target, "ok": False}
+    try:
+        path = _inside(out, target)
+        if target.endswith(".safetensors"):
+            _, items = tensors.read_safetensors(path)
+            found = {
+                name: tensors.tensor_hash(dtype, shape, data) for name, dtype, shape, data in items
+            }
+            problems = _safetensors_layout(path)
+        elif target.endswith(".gguf"):
+            found, problems = gguf_file.verify_canonical(path)
+        else:
+            raise ValueError("unknown rebuilt file type")
+    except Errors as exc:
+        result["error"] = _message(exc)
+        return result
+    result["ok"] = not problems
+    result["problems"] = problems[:MAX_ERRORS]
+    result["tensors"] = _hashes(found)
+    return result
+
+
+def _safetensors_layout(path: Path) -> list[str]:
+    """A rebuilt safetensors file holds its tensors in name order."""
+    header, _ = headers.read_header(path)
+    names = [n for n in header if n != "__metadata__"]
+    starts = [header[n]["data_offsets"][0] for n in sorted(names)]
+    return [] if starts == sorted(starts) else ["tensors are not stored in name order"]
+
+
+def _message(exc: BaseException) -> str:
+    if isinstance(exc, OSError):
+        return f"cannot read or write: {exc.strerror or type(exc).__name__}"
+    if isinstance(exc, MemoryError):
+        return "out of memory"
+    return str(exc)[:500] or type(exc).__name__
+
+
+def run_jobs(
+    jobs: list[dict[str, Any]], one: Callable[[dict[str, Any]], dict[str, Any]]
+) -> dict[str, Any]:
+    results = [one(job) for job in jobs]
+    return {"ok": all(r["ok"] for r in results), "files": results}
