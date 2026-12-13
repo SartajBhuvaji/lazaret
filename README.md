@@ -125,8 +125,12 @@ Every weight file is written again by Lazaret, in a sandbox, under `quarantine/r
   `tokenizer.` at most 64 KiB. Other keys are dropped and are a warning that needs sign-off.
 - GGUF files are written in canonical form: 32-byte alignment, zeroed padding, nothing after
   the last tensor, negative-zero scales set to +0, and the quants under a zero scale
-  cleared. This covers the float, integer, legacy, K, IQ and TQ types; others (MXFP4,
-  for now) fail.
+  cleared. That includes a zero sub-block scale in the K quants and IQ4_XS, and the
+  sub-scales or sub-mins of a K-quant block whose d or dmin is zero. Leftover quants under
+  a zero sub-scale are only a note, since llama.cpp's own quantisers leave them. A NaN or
+  infinite block scale fails, and NaNs in float tensors are set to one plain NaN so their
+  payload bits carry nothing. This covers the float, integer, legacy, K, IQ and TQ types;
+  others (MXFP4, for now) fail.
 
 Each tensor's name, dtype, shape and SHA256 are recorded while reading the source, then a
 second container with quarantine read-only parses the rebuilt files and hashes them again.

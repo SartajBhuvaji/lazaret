@@ -97,6 +97,8 @@ def rebuild_one(files: Path, out: Path, job: dict[str, Any]) -> dict[str, Any]:
             result["cleanup"] = {
                 "negative_zero": cleanup.negative_zero,
                 "hidden_blocks": cleanup.hidden_blocks,
+                "nan_payloads": cleanup.nan_payloads,
+                "stale_subblocks": cleanup.stale_subblocks,
                 "hidden_padding": report.hidden_padding,
                 "trailing": report.trailing,
                 "trailing_nonzero": report.trailing_nonzero,

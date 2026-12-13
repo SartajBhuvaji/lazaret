@@ -313,6 +313,8 @@ def _canonical_outcome(
         hidden = []
         if cleanup.get("hidden_blocks"):
             hidden.append(f"{cleanup['hidden_blocks']} block(s) held data under a zero scale")
+        if cleanup.get("nan_payloads"):
+            hidden.append(f"{cleanup['nan_payloads']} NaN value(s) carried a payload")
         if cleanup.get("hidden_padding"):
             hidden.append(f"{cleanup['hidden_padding']} non-zero byte(s) in padding")
         if cleanup.get("trailing_nonzero"):
@@ -325,6 +327,11 @@ def _canonical_outcome(
             warns.append(f"{target}: {dropped['count']} unknown metadata key(s) dropped: {names}")
         if hidden:
             warns.append(f"{target}: {', '.join(hidden)}, cleared")
+        if cleanup.get("stale_subblocks"):
+            notes.append(
+                f"{target}: {cleanup['stale_subblocks']} block(s) had leftover quants under a "
+                "zero sub-scale, cleared"
+            )
         if cleanup.get("negative_zero"):
             notes.append(f"{target}: {cleanup['negative_zero']} negative-zero scale(s) set to +0")
         if cleanup.get("trailing") and not cleanup.get("trailing_nonzero"):
