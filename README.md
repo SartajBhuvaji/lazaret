@@ -258,9 +258,24 @@ This needs Linux. On Windows, use WSL2 with Ubuntu and run Lazaret inside it:
 
 ```bash
 bash scripts/setup-wsl-sandbox.sh   # Docker Engine, gVisor and monitoring; asks for sudo
-lazaret sandbox build               # build the worker image
+lazaret sandbox pull                # the worker image for this release, from ghcr.io
 lazaret sandbox check               # start a sandbox and run its self-test
 ```
+
+Each release builds the worker image from the tagged code, pushes it to
+`ghcr.io/sartajbhuvaji/lazaret-worker`, and signs it with Sigstore as the release
+workflow. The package records the image's digest, so `lazaret sandbox pull` gets exactly
+that image and Docker checks the bytes against the digest. To check the signature too:
+
+```bash
+cosign verify ghcr.io/sartajbhuvaji/lazaret-worker@sha256:<digest> \
+  --certificate-identity-regexp '^https://github.com/SartajBhuvaji/lazaret/\.github/workflows/release\.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+From a source checkout there is no published image: run `lazaret sandbox build` instead.
+After building, set `sandbox.image` to the printed tag to use your build over the
+published image.
 
 ## Usage
 

@@ -5,6 +5,13 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Each release publishes the worker image to `ghcr.io/sartajbhuvaji/lazaret-worker`,
+  signed with Sigstore, and records its digest in the package. `lazaret sandbox pull`
+  fetches it, and runs use it unless `sandbox.image` is set. `lazaret sandbox build`
+  now tags its image `lazaret-worker:<version>` whatever `sandbox.image` says.
+
 ## [0.15.0] - 2026-12-13
 
 ### Added
