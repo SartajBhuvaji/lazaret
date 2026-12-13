@@ -293,3 +293,24 @@ def test_verify_refuses_a_rebuilt_file_with_unknown_metadata(tmp_path: Path) -> 
     result = verify_one(out, {"target": "m.safetensors"})
     assert result["ok"] is False
     assert "1 metadata key(s) a rebuild leaves out" in result["problems"]
+
+
+def test_nan_payloads_are_cleared_and_warned_about(tmp_path: Path) -> None:
+    values = (0x7E01).to_bytes(2, "little") + (0x3C00).to_bytes(2, "little")
+    source = gguf(tmp_path / "m.gguf", [("h", (2,), 1, values)])
+    run = rebuild(tmp_path, make_run(tmp_path, {"m.gguf": source}))
+    assert statuses(run)["canonical"] is Status.WARNING
+    assert "1 NaN value(s) carried a payload, cleared" in details(run)["canonical"]
+
+
+def test_leftover_quants_under_a_zero_sub_scale_are_a_note(tmp_path: Path) -> None:
+    block = bytearray(b"\x5a" * 210)
+    block[192:208] = bytes([0] + [1] * 15)
+    block[208:210] = (0x3C00).to_bytes(2, "little")
+    source = gguf(tmp_path / "m.gguf", [("q", (256,), 14, bytes(block))])
+    run = rebuild(tmp_path, make_run(tmp_path, {"m.gguf": source}))
+    assert statuses(run)["canonical"] is Status.PASSED, details(run)
+    assert (
+        "1 block(s) had leftover quants under a zero sub-scale, cleared"
+        in (details(run)["canonical"])
+    )
