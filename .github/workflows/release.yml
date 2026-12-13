@@ -1,0 +1,243 @@
+name: Release
+
+# Runs once, when a PR merges into main. The PR's label decides the bump:
+# major > minor > patch. The PR label check blocks a PR that does not carry
+# exactly one of them, so by the time this runs the label is there.
+#
+#   test -> tag -> build -> pypi -> github-release
+#
+# Each job needs the one before it, so a failing test means nothing is tagged
+# or uploaded, and a GitHub release only exists once PyPI has the same files.
+#
+# PyPI upload and the GitHub release are jobs in this workflow rather than a
+# separate `on: release` workflow: a release created with GITHUB_TOKEN does not
+# trigger other workflows, so that workflow would never run. The same rule stops
+# the release commit pushed below from starting another release.
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Tests on ${{ matrix.python-version }}
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        python-version: ['3.11', '3.12', '3.13']
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install tox
+        run: pip install tox
+
+      - name: Tests
+        run: tox -e py
+
+  tag:
+    name: Bump, tag and push
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.current }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: true
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Pick the bump from the PR label
+        id: bump
+        env:
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+
+          labels = set(json.loads(os.environ["LABELS"]))
+          for level in ("major", "minor", "patch"):
+              if level in labels:
+                  print(f"level={level}")
+                  break
+          else:
+              raise SystemExit(f"no version label on the PR; found {sorted(labels)}")
+          PY
+
+      # The version lives in the git tags, not in pyproject.toml (hatch-vcs reads
+      # it at build time). Start from the highest vX.Y.Z tag, or 0.0.0 if none.
+      - name: Work out the next version
+        id: version
+        env:
+          LEVEL: ${{ steps.bump.outputs.level }}
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import os, re, subprocess
+
+          tags = subprocess.run(
+              ["git", "tag", "--list", "v*"], check=True, capture_output=True, text=True
+          ).stdout.split()
+          versions = [
+              tuple(int(p) for p in m.groups())
+              for t in tags
+              if (m := re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", t))
+          ]
+          major, minor, patch = max(versions, default=(0, 0, 0))
+
+          level = os.environ["LEVEL"]
+          if level == "major":
+              major, minor, patch = major + 1, 0, 0
+          elif level == "minor":
+              minor, patch = minor + 1, 0
+          else:
+              patch += 1
+
+          print(f"current={major}.{minor}.{patch}")
+          PY
+
+      - name: Open a new Unreleased section in the changelog
+        env:
+          VERSION: ${{ steps.version.outputs.current }}
+        run: |
+          python - <<'PY'
+          import datetime, os, pathlib
+
+          version = os.environ["VERSION"]
+          today = datetime.date.today().isoformat()
+          path = pathlib.Path("CHANGELOG.md")
+          text = path.read_text()
+          if "## [Unreleased]" in text:
+              text = text.replace(
+                  "## [Unreleased]",
+                  f"## [Unreleased]\n\n## [{version}] - {today}",
+                  1,
+              )
+              path.write_text(text)
+          PY
+
+      - name: Commit and tag
+        env:
+          VERSION: ${{ steps.version.outputs.current }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add CHANGELOG.md
+          git commit --allow-empty -m "Release v${VERSION}"
+          git tag -a "v${VERSION}" -m "v${VERSION}"
+          git push origin main
+          git push origin "v${VERSION}"
+
+  build:
+    name: Build distributions
+    needs: tag
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: v${{ needs.tag.outputs.version }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Build
+        run: |
+          pip install build twine
+          python -m build
+          twine check --strict dist/*
+
+      # Refuse to upload anything whose version is not exactly the tag.
+      - name: Check the version matches the tag
+        env:
+          VERSION: ${{ needs.tag.outputs.version }}
+        run: |
+          ls dist
+          test -f "dist/lazaret_ml-${VERSION}-py3-none-any.whl"
+          test -f "dist/lazaret_ml-${VERSION}.tar.gz"
+          test "$(ls dist | wc -l)" -eq 2
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  pypi:
+    name: Publish to PyPI
+    needs: [tag, build]
+    runs-on: ubuntu-latest
+    # The PyPI trusted publisher is bound to this repo, this workflow file and
+    # this environment. Add required reviewers to the environment on GitHub to
+    # gate uploads by hand.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/lazaret-ml/${{ needs.tag.outputs.version }}/
+    permissions:
+      id-token: write    # OIDC token for trusted publishing; no API token exists
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      # attestations: true uploads a signed provenance record (PEP 740) with each
+      # file, tying it to this repo and this workflow.
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          attestations: true
+
+  github-release:
+    name: Publish the GitHub release
+    needs: [tag, pypi]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      # --generate-notes builds the notes from the commits since the previous
+      # tag, so there is nothing to pass for the range.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.tag.outputs.version }}
+        run: |
+          gh release create "v${VERSION}" dist/* \
+            --title "v${VERSION}" \
+            --generate-notes \
+            --verify-tag

@@ -1,0 +1,12 @@
+# Changelog
+
+Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Project scaffold: `lazaret_ml` package skeleton, tox, pre-commit, CI, and a release workflow
+  that tags each merged PR and publishes `lazaret-ml` to PyPI with trusted publishing and
+  attestations.

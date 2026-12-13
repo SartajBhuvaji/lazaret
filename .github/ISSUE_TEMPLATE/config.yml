@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability or a bypass
+    url: https://github.com/SartajBhuvaji/lazaret/security/advisories/new
+    about: Report privately. Do not open a public issue for a way past Lazaret's checks.
