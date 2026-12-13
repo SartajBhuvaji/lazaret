@@ -5,8 +5,6 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.9.5] - 2026-12-13
-
 ### Fixed
 
 - The GGUF rewrite kept the quants of a sub-block whose own scale is zero (Q2_K to Q6_K,
@@ -16,6 +14,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   translation of llama.cpp's dequantisers: no weight changes.
 - A NaN or infinite block scale now fails the rebuild, and NaN values in float tensors are
   set to one plain NaN, so their payload bits cannot carry data (a warning when found).
+
+## [0.9.5] - 2026-12-13
 
 ### Fixed
 
