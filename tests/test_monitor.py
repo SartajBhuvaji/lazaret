@@ -268,3 +268,26 @@ def test_second_monitor_on_the_same_socket_is_refused(tmp_path: Path) -> None:
 def test_missing_folder_is_a_setup_error(tmp_path: Path) -> None:
     with pytest.raises(MonitorSetupError, match="does not exist"):
         Monitor(tmp_path / "missing" / "m.sock").start()
+
+
+# Context fields gVisor accepts (`runsc trace metadata`). An unknown name does not stop
+# the container: gVisor logs a warning and runs with monitoring off.
+GVISOR_CONTEXT_FIELDS = {
+    "time",
+    "thread_id",
+    "task_start_time",
+    "group_id",
+    "thread_group_start_time",
+    "container_id",
+    "credentials",
+    "cwd",
+    "process_name",
+    "parent_thread_group_id",
+    "is_exec_session",
+}
+
+
+def test_repo_trace_config_only_uses_known_context_fields() -> None:
+    config = json.loads((Path(__file__).parents[1] / "scripts" / "gvisor-trace.json").read_text())
+    for point in config["trace_session"]["points"]:
+        assert set(point["context_fields"]) <= GVISOR_CONTEXT_FIELDS, point["name"]

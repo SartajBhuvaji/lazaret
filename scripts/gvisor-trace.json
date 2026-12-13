@@ -7,7 +7,7 @@
         "context_fields": [
           "container_id",
           "process_name",
-          "thread_group_id",
+          "group_id",
           "parent_thread_group_id",
           "cwd"
         ]
@@ -17,7 +17,7 @@
         "context_fields": [
           "container_id",
           "process_name",
-          "thread_group_id",
+          "group_id",
           "parent_thread_group_id",
           "cwd"
         ],
@@ -30,7 +30,7 @@
         "context_fields": [
           "container_id",
           "process_name",
-          "thread_group_id",
+          "group_id",
           "parent_thread_group_id",
           "cwd"
         ]
@@ -40,7 +40,7 @@
         "context_fields": [
           "container_id",
           "process_name",
-          "thread_group_id",
+          "group_id",
           "parent_thread_group_id",
           "cwd"
         ]
@@ -50,7 +50,7 @@
         "context_fields": [
           "container_id",
           "process_name",
-          "thread_group_id",
+          "group_id",
           "parent_thread_group_id",
           "cwd"
         ]
@@ -60,7 +60,7 @@
         "context_fields": [
           "container_id",
           "process_name",
-          "thread_group_id",
+          "group_id",
           "parent_thread_group_id",
           "cwd"
         ],
@@ -73,7 +73,7 @@
         "context_fields": [
           "container_id",
           "process_name",
-          "thread_group_id",
+          "group_id",
           "parent_thread_group_id",
           "cwd"
         ]
@@ -83,7 +83,7 @@
         "context_fields": [
           "container_id",
           "process_name",
-          "thread_group_id",
+          "group_id",
           "parent_thread_group_id",
           "cwd"
         ],
@@ -96,7 +96,7 @@
         "context_fields": [
           "container_id",
           "process_name",
-          "thread_group_id",
+          "group_id",
           "parent_thread_group_id",
           "cwd"
         ],
@@ -109,7 +109,7 @@
         "context_fields": [
           "container_id",
           "process_name",
-          "thread_group_id",
+          "group_id",
           "parent_thread_group_id",
           "cwd"
         ]
@@ -119,7 +119,7 @@
         "context_fields": [
           "container_id",
           "process_name",
-          "thread_group_id",
+          "group_id",
           "parent_thread_group_id",
           "cwd"
         ],
@@ -132,7 +132,7 @@
         "context_fields": [
           "container_id",
           "process_name",
-          "thread_group_id",
+          "group_id",
           "parent_thread_group_id",
           "cwd"
         ],
