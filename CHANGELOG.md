@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-13
+
 ### Fixed
 
 - The GPU test container gives the engine an executable scratch folder for its caches and
