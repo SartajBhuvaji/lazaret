@@ -205,7 +205,7 @@ def _judge(session: Session, job: Job, record: Callable[[str, Status, str], None
         not_run("prompts")
         not_run("activity")
     else:
-        _judge_result(result, job, record)
+        _judge_result(result, job, record, session.log)
 
     # teardown
     if session.teardown is None:
@@ -217,11 +217,17 @@ def _judge(session: Session, job: Job, record: Callable[[str, Status, str], None
 
 
 def _judge_result(
-    result: dict[str, Any], job: Job, record: Callable[[str, Status, str], None]
+    result: dict[str, Any],
+    job: Job,
+    record: Callable[[str, Status, str], None],
+    log: str = "",
 ) -> None:
     engine = str(result.get("engine", job.engine))
     if "load_seconds" not in result:
-        record("load", Status.FAILED, f"{engine} did not load the model: {result.get('error')}")
+        detail = f"{engine} did not load the model: {result.get('error')}"
+        if log:
+            detail += f"; log: {log}"
+        record("load", Status.FAILED, detail)
         record("prompts", Status.FAILED, "not run: the model did not load")
     else:
         record(

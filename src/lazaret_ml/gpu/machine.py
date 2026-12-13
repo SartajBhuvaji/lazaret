@@ -37,6 +37,8 @@ from lazaret_ml.sandbox.docker import Completed, Runner
 HARNESS = Path(__file__).with_name("harness.py")
 MARKER = "LAZARET_RESULT "
 READY_FILE = "/var/lib/lazaret-ready"
+# The container's writable scratch space, for caches and compiled kernels.
+SCRATCH = "/scratch"
 BOOT_FILE = "/var/lib/lazaret-boot.sh"
 REMOTE_ROOT = "$HOME/lazaret"
 POLL_SECONDS = 10.0
@@ -80,6 +82,7 @@ class Session:
     minutes: float = 0.0
     teardown: str | None = None  # None: nothing to tear down (a local run)
     teardown_ok: bool = True
+    log: str = ""  # the container's last error lines, for a load that failed
 
 
 # -- keys and boot config ---------------------------------------------------------------
@@ -303,11 +306,16 @@ def docker_run(host: Host, job: Job) -> str:
         [
             host.docker,
             "run --rm --gpus all --network none --read-only",
-            "--tmpfs /tmp:rw,size=8g --tmpfs /root/.cache:rw,size=16g",
+            # Scratch space is the only writable place. It allows exec: Triton and
+            # TorchInductor compile small libraries there and load them.
+            f"--tmpfs /tmp:rw,exec,size=8g --tmpfs {SCRATCH}:rw,exec,size=16g",
             "--shm-size 16g --security-opt no-new-privileges --cap-drop ALL",
             f'-v "{root}/model:/model:ro" -v "{root}/job:/job:ro"',
             "-e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 -e VLLM_NO_USAGE_STATS=1",
             "-e DO_NOT_TRACK=1 -e SGLANG_DISABLE_TELEMETRY=1",
+            f"-e HOME={SCRATCH}/home -e XDG_CACHE_HOME={SCRATCH} -e XDG_CONFIG_HOME={SCRATCH}/config",
+            f"-e TRITON_CACHE_DIR={SCRATCH}/triton -e TORCHINDUCTOR_CACHE_DIR={SCRATCH}/inductor",
+            f"-e VLLM_CACHE_ROOT={SCRATCH}/vllm",
             "--entrypoint python3",
             shlex.quote(job.image),
             "/job/harness.py /job/job.json",
@@ -368,9 +376,21 @@ def run_session(
     session.stage = "load"
     done = host.run(docker_run(host, job), minutes)
     session.result = parse_result(done.stdout)
+    session.log = error_lines(done.stderr + "\n" + done.stdout)
     if session.result is None:
         tail = (done.stderr or done.stdout).strip()[-500:]
         session.error = f"the harness gave no result (exit {done.returncode}): {tail}"
+
+
+def error_lines(text: str, keep: int = 3, width: int = 600) -> str:
+    """The last few lines of a log that look like errors, for a check's detail."""
+    marks = ("Error", "error:", "Exception", "Traceback", "failed", "Failed")
+    found = [
+        line.strip()
+        for line in text.splitlines()
+        if any(m in line for m in marks) and not line.startswith(MARKER)
+    ]
+    return " | ".join(found[-keep:])[-width:]
 
 
 def compare_hashes(expected: dict[str, str], listing: str) -> list[str]:

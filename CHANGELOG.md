@@ -5,6 +5,13 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The GPU test container gives the engine an executable scratch folder for its caches and
+  compiled kernels, with HOME and the cache variables pointed there. vLLM failed to start
+  on a read-only root without it.
+- A failed load now shows the container's last error lines in the check's detail.
+
 ## [0.17.0] - 2026-12-13
 
 ### Added
