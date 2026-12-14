@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-14
+
 ### Security
 
 - `sandbox.image` must be pinned by digest for a local sandbox too. Leave it unset to use
