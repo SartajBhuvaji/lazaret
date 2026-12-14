@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.27.5] - 2026-12-14
+
 ### Changed
 
 - Benchmark results rerun on 0.27.4, after the four false-positive fixes. The first run
