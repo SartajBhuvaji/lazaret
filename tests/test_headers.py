@@ -147,6 +147,14 @@ def test_worker_headers_task(
     assert output["files"][0]["errors"] == ["1 bytes after the last tensor"]
 
 
+def test_selftest_checks_the_one_writable_folder(tmp_path: Path) -> None:
+    assert worker._folder_writable(tmp_path, "rebuilt").ok is False  # not there
+    (tmp_path / "rebuilt").mkdir()
+    result = worker._folder_writable(tmp_path, "rebuilt")
+    assert result.ok and result.name == "rebuilt-writable"
+    assert not (tmp_path / "rebuilt" / ".selftest").exists()
+
+
 def test_selftest_read_only_quarantine(tmp_path: Path) -> None:
     result = worker._quarantine_read_only(tmp_path / "missing")
     assert not result.ok

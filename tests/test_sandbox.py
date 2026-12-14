@@ -536,6 +536,30 @@ def test_read_only_task_mounts_quarantine_read_only(tmp_path: Path) -> None:
     assert f"--volume={tmp_path.resolve()}:/quarantine:ro" in docker.find("run")
 
 
+def test_one_folder_of_a_read_only_quarantine_can_be_writable(tmp_path: Path) -> None:
+    docker = FakeDocker()
+    sandbox(docker).run_task(
+        {"task": "rebuild"}, tmp_path, False, read_only=True, writable="rebuilt"
+    )
+    run = docker.find("run")
+    quarantine = run.index(f"--volume={tmp_path.resolve()}:/quarantine:ro")
+    rebuilt = run.index(f"--volume={(tmp_path / 'rebuilt').resolve()}:/quarantine/rebuilt:rw")
+    assert quarantine < rebuilt  # the writable folder is mounted over the read-only one
+    assert (tmp_path / "rebuilt").is_dir()
+
+
+@pytest.mark.parametrize(
+    ("read_only", "writable"), [(False, "rebuilt"), (True, "../x"), (True, "files/x")]
+)
+def test_a_writable_folder_needs_a_read_only_quarantine_and_a_plain_name(
+    tmp_path: Path, read_only: bool, writable: str
+) -> None:
+    with pytest.raises(SandboxSetupError, match="only writable folder"):
+        sandbox(FakeDocker()).run_task(
+            {"task": "rebuild"}, tmp_path, False, read_only=read_only, writable=writable
+        )
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="no exec bits on Windows")
 def test_clear_exec_bits(tmp_path: Path) -> None:
     (tmp_path / "files" / "sub").mkdir(parents=True)

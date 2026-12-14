@@ -16,7 +16,7 @@ from lazaret_ml.sandbox.docker import ProgramOutput, SandboxSetupError, TaskOutp
 from lazaret_ml.sandbox.monitor import Event, MonitorReport
 from lazaret_ml.steps.scanners import ModelScan
 from lazaret_ml.worker import onnxload
-from lazaret_ml.worker.rebuild import rebuild_one, run_jobs, verify_one
+from lazaret_ml.worker.rebuild import hash_one, rebuild_one, run_jobs, verify_one
 from lazaret_ml.worker.templates import check_files
 from lazaret_ml.worker.weightdiff import compare
 
@@ -246,6 +246,9 @@ class FakeSandbox:
     commands: list[list[str]] = field(default_factory=list)
     envs: list[dict[str, str]] = field(default_factory=list)
     read_only_jobs: list[str] = field(default_factory=list)
+    # task -> the one writable folder it was given
+    writable_jobs: dict[str, str] = field(default_factory=dict)
+    hash_result: dict[str, Any] | None = None
     headers_result: dict[str, Any] | None = None
     onnx_result: dict[str, Any] | None = None
     onnx_load_result: dict[str, Any] | None = None
@@ -282,11 +285,18 @@ class FakeSandbox:
         )
 
     def run_task(
-        self, job: dict[str, Any], quarantine: Path, egress: bool, read_only: bool = False
+        self,
+        job: dict[str, Any],
+        quarantine: Path,
+        egress: bool,
+        read_only: bool = False,
+        writable: str | None = None,
     ) -> TaskOutput:
         self.jobs.append(job)
         if read_only:
             self.read_only_jobs.append(job["task"])
+        if writable is not None:
+            self.writable_jobs[job["task"]] = writable
         if job["task"] == "templates":
             result = self.templates_result or {
                 "task": "templates",
@@ -294,9 +304,11 @@ class FakeSandbox:
             }
             events = [Event("start", "t" * 64, "python")]
             return TaskOutput(result, monitor=MonitorReport(events=events), container_id="t" * 64)
-        if job["task"] in {"rebuild", "verify-rebuilt"}:
+        if job["task"] in {"hash-sources", "rebuild", "verify-rebuilt"}:
             files, out = quarantine / "files", quarantine / "rebuilt"
-            if job["task"] == "rebuild":
+            if job["task"] == "hash-sources":
+                result = self.hash_result or run_jobs(job["jobs"], lambda j: hash_one(files, j))
+            elif job["task"] == "rebuild":
                 result = self.rebuild_result or run_jobs(
                     job["jobs"], lambda j: rebuild_one(files, out, j)
                 )
@@ -304,7 +316,7 @@ class FakeSandbox:
                     self.after_rebuild(quarantine)
             else:
                 result = self.verify_result or run_jobs(job["jobs"], lambda j: verify_one(out, j))
-            cid = ("r" if job["task"] == "rebuild" else "v") * 64
+            cid = {"hash-sources": "s", "rebuild": "r"}.get(job["task"], "v") * 64
             events = [Event("start", cid, "python")]
             return TaskOutput(
                 {"task": job["task"], **result},

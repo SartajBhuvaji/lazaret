@@ -34,6 +34,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from lazaret_ml.config import Config
 from lazaret_ml.runs import PinnedFile, RunState, Status
@@ -107,12 +108,18 @@ def prove_read_only_sandbox(sandbox: Sandbox, quarantine: Path) -> _Outcome:
     return prove_sandbox(sandbox, quarantine, read_only=True)
 
 
-def prove_sandbox(sandbox: Sandbox, quarantine: Path, read_only: bool) -> _Outcome:
+def prove_sandbox(
+    sandbox: Sandbox, quarantine: Path, read_only: bool, writable: str | None = None
+) -> _Outcome:
     """Self-test a sandbox with no network, and quarantine read-only or writable as the
-    task will have it. Raises SandboxSetupError if it cannot start."""
+    task will have it (``writable``: the one folder a read-only task may write). Raises
+    SandboxSetupError if it cannot start."""
     description = sandbox.describe()
+    job: dict[str, Any] = {"task": "selftest", "read_only": read_only}
+    if writable is not None:
+        job["writable"] = writable
     selftest = sandbox.run_task(
-        {"task": "selftest", "read_only": read_only}, quarantine, egress=False, read_only=read_only
+        job, quarantine, egress=False, read_only=read_only, writable=writable
     )
     outcome = _selftest_outcome(description, selftest.result, selftest.error)
     if outcome.status is Status.PASSED:

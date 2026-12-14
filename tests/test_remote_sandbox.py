@@ -50,9 +50,16 @@ class FakeSandbox:
         return f"docker + gVisor, image {self.config.image}"
 
     def run_task(
-        self, job: dict[str, Any], quarantine: Path, egress: bool, read_only: bool = False
+        self,
+        job: dict[str, Any],
+        quarantine: Path,
+        egress: bool,
+        read_only: bool = False,
+        writable: str | None = None,
     ) -> TaskOutput:
-        FakeSandbox.calls.append({"job": job, "egress": egress, "read_only": read_only})
+        FakeSandbox.calls.append(
+            {"job": job, "egress": egress, "read_only": read_only, "writable": writable}
+        )
         seen = sorted(
             p.relative_to(quarantine).as_posix() for p in quarantine.rglob("*") if p.is_file()
         )
@@ -193,8 +200,12 @@ def test_the_quarantine_goes_both_ways(tmp_path: Path) -> None:
     assert "files/tokenizer.json" in out.result["seen"]  # type: ignore[index]
     assert machine.uploads[-1] == ["files/tokenizer.json"]  # only what changed
 
-    # Changes and deletions on the machine come back.
-    sandbox.run_task({"task": "rebuild"}, quarantine, egress=False)
+    # Changes and deletions on the machine come back, also from a task that may write
+    # only one folder.
+    sandbox.run_task(
+        {"task": "rebuild"}, quarantine, egress=False, read_only=True, writable="rebuilt"
+    )
+    assert FakeSandbox.calls[-1]["writable"] == "rebuilt"
     assert (quarantine / "files" / "config.json").read_text() == '{"rebuilt": true}'
     assert not (quarantine / "files" / "model.safetensors").exists()
 

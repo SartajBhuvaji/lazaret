@@ -301,7 +301,12 @@ class RemoteSandbox:
         return f"a fresh remote machine for this command; {self._description}"
 
     def run_task(
-        self, job: dict[str, Any], quarantine: Path, egress: bool, read_only: bool = False
+        self,
+        job: dict[str, Any],
+        quarantine: Path,
+        egress: bool,
+        read_only: bool = False,
+        writable: str | None = None,
     ) -> TaskOutput:
         host = self._start()
         remote = self.remote_dir(quarantine)
@@ -315,10 +320,11 @@ class RemoteSandbox:
                     "job": job,
                     "egress": egress,
                     "read_only": read_only,
+                    "writable": writable,
                 }
             )
             output = decode_task(reply["output"])
-            if not read_only:
+            if not read_only or writable is not None:
                 files = reply.get("files")
                 if not isinstance(files, dict):
                     raise SandboxSetupError("the remote agent sent no file list")
