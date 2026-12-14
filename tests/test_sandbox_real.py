@@ -21,7 +21,7 @@ from lazaret_ml.hub.client import HttpHubClient
 from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
 from lazaret_ml.sandbox.docker import MONITORED_RUNTIME, DockerSandbox
-from lazaret_ml.sandbox.monitor import Monitor, blind_reason, findings
+from lazaret_ml.sandbox.monitor import TMPFILE_DIRS, Monitor, blind_reason, findings
 from lazaret_ml.steps.download import run_download
 from lazaret_ml.steps.rebuild import run_rebuild
 from lazaret_ml.steps.resolve import _pin_files
@@ -68,6 +68,18 @@ def test_monitor_sees_the_selftest_probes(sandbox: DockerSandbox, tmp_path: Path
     found = findings(events)
     assert "python connected to 169.254.169.254:80" in found
     assert "python opened /etc/lazaret-selftest for writing" in found
+
+
+def test_unnamed_temp_file_is_not_a_finding(sandbox: DockerSandbox, tmp_path: Path) -> None:
+    """Python's tempfile opens /tmp itself with O_TMPFILE; that is not a forbidden write."""
+    code = "import tempfile\nwith tempfile.TemporaryFile() as f:\n    f.write(b'x')\nprint('ok')"
+    output = sandbox.run_program(["python", "-I", "-c", code], tmp_path)
+    assert output.error is None
+    assert output.monitor is not None
+    events = output.monitor.for_container(output.container_id)
+    assert blind_reason(output.monitor, events) is None
+    assert any(e.kind == "open" and e.detail.get("path") in TMPFILE_DIRS for e in events)
+    assert findings(events) == []
 
 
 def test_selftest_passes_through_the_proxy(sandbox: DockerSandbox, tmp_path: Path) -> None:

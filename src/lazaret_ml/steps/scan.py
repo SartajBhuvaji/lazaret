@@ -16,7 +16,7 @@ no network and quarantine mounted read-only. Checks:
   like any other.
 - ``activity``: what gVisor saw in each container. A scanner may run only the programs
   its adapter lists; anything else, any connection, or a write outside quarantine and
-  /tmp fails. A blind monitor fails.
+  /tmp fails (an unnamed temporary file opened on /tmp itself is allowed). A blind monitor fails.
 - ``detonation`` (with ``scan.detonate_pickles``, remote sandbox only): every pickle is
   loaded for real, one container each (see :mod:`lazaret_ml.worker.detonate`). Anything
   gVisor or the audit hook saw it do fails, as does a load that never reported back. A

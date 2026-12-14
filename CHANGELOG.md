@@ -5,6 +5,12 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The scan activity check no longer fails a scanner for making an unnamed temporary
+  file in /tmp (Python's `tempfile` opens /tmp itself with `O_TMPFILE`). This blocked
+  google/flan-t5-small.
+
 ## [0.27.0] - 2026-12-14
 
 ### Added
