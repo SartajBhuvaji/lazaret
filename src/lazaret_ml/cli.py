@@ -759,7 +759,7 @@ def _report(run: RunState, settings: Settings, json_out: bool) -> None:
             typer.secho(f"{check.status.value:<8}", fg=STATUS_COLORS.get(check.status), nl=False)
             typer.echo(f" {check.detail}")
     if run.excluded_files:
-        typer.echo("Left out (other formats and training logs; never promoted):")
+        typer.echo("Left out (other formats, training logs and arguments; never promoted):")
         _, not_scanned = files_to_download(run, settings.config)
         too_large = {f.path for f in not_scanned}
         pinned = {f.path: f for f in run.files}

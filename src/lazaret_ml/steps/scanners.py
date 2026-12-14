@@ -32,6 +32,8 @@ MAX_FINDINGS = 200
 
 # File kinds each scanner must cover when they are present.
 PICKLE = "pytorch-pickle"
+# The Trainer's pickled arguments, left out but scanned like any pickle.
+TRAINING_ARGS = "training-args"
 # Python's platform module runs `uname -p` the first time it is asked for the CPU type.
 # Both ModelScan and ModelAudit do this. The exact command line is allowed, nothing else.
 PLATFORM_UNAME: Programs = frozenset({("uname", "-p")})
@@ -133,7 +135,7 @@ class ModelScan:
     }
 
     def wanted(self, path: str, kind: str) -> bool:
-        return kind == PICKLE or path.endswith(self.suffixes)
+        return kind in (PICKLE, TRAINING_ARGS) or path.endswith(self.suffixes)
 
     # Its console wraps output at the terminal width; this keeps the JSON on one line.
     env: ClassVar[dict[str, str]] = {"COLUMNS": "1000000"}
@@ -353,7 +355,7 @@ class Fickling:
     suffixes = (".pkl", ".pickle", ".pt", ".pth", ".ckpt")
 
     def wanted(self, path: str, kind: str) -> bool:
-        return kind == PICKLE or path.endswith(self.suffixes)
+        return kind in (PICKLE, TRAINING_ARGS) or path.endswith(self.suffixes)
 
     def command(self, paths: list[str], timeout_seconds: int) -> list[str]:
         return ["python", "-I", "-m", "lazaret_ml.worker.ficklingscan", FILES, *paths]

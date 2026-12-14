@@ -11,7 +11,8 @@ Checks, in order:
 - ``formats``: every file is a supported, allowed format with a safe path. Copies of
   the weights in other runtimes' formats (ONNX, TF Lite, Keras, Flax, CoreML and so on)
   are left out: never promoted, and listed in the run. So are TensorBoard training logs,
-  which are also never downloaded. Any other file Lazaret does not recognize fails the
+  which are also never downloaded, and the Trainer's ``training_args.bin``, which is
+  downloaded and scanned like any pickle. Any other file Lazaret does not recognize fails the
   check.
 - ``remote-code``: ``.py`` files, or ``auto_map``, ``custom_pipelines`` or a custom
   sentence-transformers module in any config file (``*config.json``, ``modules.json``,
@@ -91,6 +92,11 @@ ALTERNATIVE_DIR_SUFFIXES = {".mlpackage": "coreml", ".mlmodelc": "coreml"}
 # left out and listed, and never downloaded or promoted.
 TRAINING_LOG_KIND = "training-log"
 _TRAINING_LOG = re.compile(r"events\.out\.tfevents\..+")
+# The transformers Trainer's pickled arguments. No loader reads it as a model, so it is
+# left out and never promoted, but it is still a pickle: downloaded and scanned by every
+# pickle scanner, and a threat in it fails the run.
+TRAINING_ARGS_KIND = "training-args"
+TRAINING_ARGS_NAME = "training_args.bin"
 # Files no loader reads.
 DOC_SUFFIXES = frozenset({".md", ".png", ".jpg", ".jpeg", ".gif", ".webp"})
 DOC_NAMES = frozenset({".gitattributes", "license", "notice"})
@@ -349,6 +355,7 @@ def _check_formats(files: Iterable[RepoFile], allowed: Iterable[str]) -> tuple[_
     not_allowed: list[str] = []
     excluded: dict[str, str] = {}
     logs: list[str] = []
+    args: list[str] = []
     weights: dict[str, int] = {}
 
     for file in files:
@@ -358,6 +365,9 @@ def _check_formats(files: Iterable[RepoFile], allowed: Iterable[str]) -> tuple[_
             continue
         if training_log(path):
             logs.append(path)
+            continue
+        if PurePosixPath(path).name == TRAINING_ARGS_NAME:
+            args.append(path)
             continue
         other = alternative_format(path)
         if other is not None:
@@ -377,8 +387,10 @@ def _check_formats(files: Iterable[RepoFile], allowed: Iterable[str]) -> tuple[_
         notes.append(f"left out {len(excluded)} file(s) in other formats ({formats})")
     if logs:
         notes.append(f"left out {len(logs)} training log(s)")
+    if args:
+        notes.append(f"left out {len(args)} training arguments file(s)")
     left_out = "; ".join(notes)
-    left_out_files = sorted([*excluded, *logs])
+    left_out_files = sorted([*excluded, *logs, *args])
 
     problems = []
     if unsafe:
@@ -599,7 +611,7 @@ def _pin_files(files: Iterable[RepoFile]) -> list[PinnedFile]:
     for file in files:
         if not _safe_path(file.path):
             continue
-        other = TRAINING_LOG_KIND if training_log(file.path) else alternative_format(file.path)
+        other = left_out_kind(file.path)
         pinned.append(
             PinnedFile(
                 path=file.path,
@@ -611,6 +623,15 @@ def _pin_files(files: Iterable[RepoFile]) -> list[PinnedFile]:
             )
         )
     return pinned
+
+
+def left_out_kind(path: str) -> str | None:
+    """The kind of a file that is left out (never promoted), or None for a kept file."""
+    if training_log(path):
+        return TRAINING_LOG_KIND
+    if PurePosixPath(path).name == TRAINING_ARGS_NAME:
+        return TRAINING_ARGS_KIND
+    return alternative_format(path)
 
 
 def training_log(path: str) -> bool:

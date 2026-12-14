@@ -5,6 +5,13 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `training_args.bin` is left out and never promoted, instead of being treated as
+  PyTorch weights. It is still downloaded and scanned by every pickle scanner, and a
+  threat in it fails the run, but a scanner's warning on it is a note. Its training
+  library imports flagged ordinary models such as SmolLM2.
+
 ## [0.27.2] - 2026-12-14
 
 ### Changed

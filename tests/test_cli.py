@@ -243,7 +243,7 @@ def test_left_out_files_are_listed(
     fake_sandbox.contents.update({p: content(p) for p in ("model.onnx", "tf_model.h5")})
     text = run(config, "request", "org/model")
     assert text.exit_code == 0, text.output
-    assert "Left out (other formats and training logs; never promoted):" in text.stdout
+    assert "Left out (other formats, training logs and arguments; never promoted):" in text.stdout
     assert "  model.onnx (scanned by modelaudit)" in text.stdout
     data = json.loads(run(config, "request", "org/model", "--json").stdout)
     assert data["excluded_files"] == ["model.onnx", "tf_model.h5"]
