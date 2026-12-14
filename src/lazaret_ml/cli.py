@@ -570,6 +570,95 @@ def verify(
         raise typer.Exit(1)
 
 
+@app.command()
+def rescan(
+    ctx: typer.Context,
+    location: Annotated[
+        str,
+        typer.Argument(help="Promoted folder: s3:// or file:// ending in <org>/<model>/<commit>/."),
+    ],
+    public_key: Annotated[
+        Path | None, typer.Option(help="Public key the signature must verify against.")
+    ] = None,
+    identity: Annotated[str | None, typer.Option(help="Expected Sigstore signer.")] = None,
+    oidc_issuer: Annotated[str | None, typer.Option(help="Expected Sigstore issuer.")] = None,
+    provider: Annotated[
+        StoreProvider | None,
+        typer.Option(help="Object store of an s3:// folder. Default: storage.provider, else aws."),
+    ] = None,
+    region: Annotated[
+        str | None, typer.Option(help="Region of an s3:// folder. Default: storage.region.")
+    ] = None,
+    json_out: JsonOption = False,
+) -> None:
+    """Verify a promoted model, then run today's scanners over it again in the sandbox.
+
+    Exits 1 if it does not verify, a check fails, or a check warns that had no
+    signed-off warning when the model was promoted. The bucket is never changed."""
+    from lazaret_ml.trust.rescan import rescan_promoted
+
+    settings = _settings(ctx, json_out)
+    config = settings.config
+    signer = _signer(public_key, identity, oidc_issuer, config, json_out)
+    try:
+        parse_location(location)
+        reader = _reader(
+            location,
+            region or config.storage.region,
+            settings.secrets,
+            provider or config.storage.provider,
+        )
+    except VerifyError as exc:
+        _fail(str(exc), json_out)
+    sandbox = _sandbox(settings)
+    try:
+        with tempfile.TemporaryDirectory(prefix="lazaret-rescan-") as work:
+            result = rescan_promoted(location, reader, signer, Path(work), config, sandbox)
+    finally:
+        _close_sandbox(sandbox)
+    verification = result.verification
+    new = {c.name for c in result.new_warnings()}
+    if json_out:
+        _print_json(
+            {
+                "location": verification.location,
+                "repo_id": verification.repo_id,
+                "commit": verification.commit,
+                "run_id": verification.run_id,
+                "verified": verification.verified,
+                "status": result.status.value,
+                "verify": [c.model_dump(mode="json") for c in verification.checks],
+                "checks": [c.model_dump(mode="json") for c in result.checks],
+                "scanners": result.scanners,
+                "new_warnings": sorted(new),
+            }
+        )
+    else:
+        typer.echo(f"Model    {verification.repo_id} @ {verification.commit}")
+        typer.echo(f"Run      {verification.run_id or 'unknown'}")
+        failed = [c for c in verification.checks if c.status is not Status.PASSED]
+        typer.echo("Verify   " + ("passed" if not failed else "failed"))
+        for check in failed:
+            typer.echo(f"  {check.name:<10} {check.status.value:<8} {check.detail}")
+        typer.echo("Scan")
+        for check in result.checks:
+            typer.echo(f"  {check.name:<12} ", nl=False)
+            typer.secho(f"{check.status.value:<8}", fg=STATUS_COLORS.get(check.status), nl=False)
+            known = check.status is Status.WARNING and check.name not in new
+            typer.echo(f" {check.detail}" + (" (signed off at promotion)" if known else ""))
+        if result.status is Status.PASSED:
+            typer.secho("Still clean with today's scanners", fg=typer.colors.GREEN)
+        elif result.status is Status.WARNING:
+            typer.secho(
+                "New warnings since promotion: review them before more use",
+                fg=typer.colors.YELLOW,
+            )
+        else:
+            typer.secho("Failed: stop using this model", fg=typer.colors.RED)
+    if result.status is not Status.PASSED:
+        raise typer.Exit(1)
+
+
 def _signer(
     public_key: Path | None,
     identity: str | None,
