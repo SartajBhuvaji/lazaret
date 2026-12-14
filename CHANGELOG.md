@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-14
+
 ### Added
 
 - `lazaret ui`: an optional local web page to follow runs, start them, read their
