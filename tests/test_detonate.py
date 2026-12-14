@@ -166,7 +166,12 @@ class Sandbox:
         self.jobs: list[dict[str, Any]] = []
 
     def run_task(
-        self, job: dict[str, Any], quarantine: Path, egress: bool, read_only: bool = False
+        self,
+        job: dict[str, Any],
+        quarantine: Path,
+        egress: bool,
+        read_only: bool = False,
+        writable: str | None = None,
     ) -> TaskOutput:
         assert not egress and read_only
         self.jobs.append(job)

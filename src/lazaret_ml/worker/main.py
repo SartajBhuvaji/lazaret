@@ -15,8 +15,11 @@ Tasks:
   with quarantine mounted read-only.
 - ``headers``: strict safetensors header validation (see :mod:`lazaret_ml.formats.headers`), with
   quarantine mounted read-only.
+- ``hash-sources``: hash the tensors of each weight file to be rebuilt, with quarantine
+  mounted read-only.
 - ``rebuild``: write each weight file again in canonical form under
   ``/quarantine/rebuilt``, hashing every tensor (see :mod:`lazaret_ml.worker.rebuild`).
+  Only ``rebuilt/`` is writable.
 - ``verify-rebuilt``: re-read the rebuilt files, with quarantine mounted read-only.
 - ``onnx-load``: load the rebuilt ONNX models in onnxruntime and run each once (see
   :mod:`lazaret_ml.worker.onnxload`), read-only.
@@ -97,6 +100,7 @@ def selftest(
     kernel: str | None = None,
     uid: int | None = None,
     quarantine_read_only: bool = False,
+    writable: str | None = None,
 ) -> list[Result]:
     environ = dict(os.environ) if environ is None else environ
     kernel = platform.release() if kernel is None else kernel
@@ -111,6 +115,8 @@ def selftest(
         else _quarantine_writable(quarantine),
         _no_direct_network(connect),
     ]
+    if writable is not None:
+        results.append(_folder_writable(quarantine, writable))
     if proxy is not None:
         results.append(_proxy_status(proxy, "example.com", 403, "proxy-refuses-others", connect))
         results.append(_proxy_status(proxy, "huggingface.co", 200, "proxy-reaches-hub", connect))
@@ -145,6 +151,17 @@ def _quarantine_writable(quarantine: Path) -> Result:
     except OSError as exc:
         return Result("quarantine-writable", False, f"cannot write quarantine: {exc.strerror}")
     return Result("quarantine-writable", True, str(quarantine))
+
+
+def _folder_writable(quarantine: Path, name: str) -> Result:
+    """The one folder a read-only task may write, such as ``rebuilt/``."""
+    probe = quarantine / name / ".selftest"
+    try:
+        probe.write_text("x", encoding="utf-8")
+        probe.unlink()
+    except OSError as exc:
+        return Result(f"{name}-writable", False, f"cannot write {probe.parent}: {exc.strerror}")
+    return Result(f"{name}-writable", True, str(probe.parent))
 
 
 def _quarantine_read_only(quarantine: Path) -> Result:
@@ -286,7 +303,12 @@ def main(argv: list[str] | None = None) -> int:
     task = job["task"]
     output: dict[str, Any]
     if task == "selftest":
-        checks = selftest(job.get("proxy"), quarantine_read_only=bool(job.get("read_only")))
+        writable = job.get("writable")
+        checks = selftest(
+            job.get("proxy"),
+            quarantine_read_only=bool(job.get("read_only")),
+            writable=str(writable) if writable else None,
+        )
         output = {
             "task": task,
             "ok": all(c.ok for c in checks),
@@ -314,6 +336,12 @@ def main(argv: list[str] | None = None) -> int:
             **rebuild.run_jobs(
                 job["jobs"], lambda j: rebuild.rebuild_one(source_dir, rebuilt_dir, j)
             ),
+        }
+    elif task == "hash-sources":
+        source_dir = QUARANTINE / FILES_DIR
+        output = {
+            "task": task,
+            **rebuild.run_jobs(job["jobs"], lambda j: rebuild.hash_one(source_dir, j)),
         }
     elif task == "verify-rebuilt":
         rebuilt = QUARANTINE / rebuild.REBUILT_DIR

@@ -2,15 +2,18 @@
 
 import hashlib
 import json
+import struct
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from fakes import COMMIT, FakeSandbox
 from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
+from lazaret_ml.sandbox.docker import TaskOutput
 from lazaret_ml.steps.rebuild import CHECKS, make_plan, run_rebuild, target_name
-from lazaret_ml.worker.rebuild import verify_one
+from lazaret_ml.worker.rebuild import rebuild_one, run_jobs, verify_one
 from weightfiles import (
     ONE,
     f32,
@@ -19,6 +22,9 @@ from weightfiles import (
     q8_block,
     safetensors,
     simple_checkpoint,
+    state_dict,
+    storage,
+    tensor,
     text,
     torch_zip,
     tup,
@@ -228,8 +234,65 @@ def test_rebuild_container_writes_and_verify_container_reads_only(tmp_path: Path
     sandbox = FakeSandbox()
     run = make_run(tmp_path, {"pytorch_model.bin": simple_checkpoint(tmp_path / "a.bin")})
     rebuild(tmp_path, run, sandbox)
-    assert [j["task"] for j in sandbox.jobs] == ["selftest", "rebuild", "verify-rebuilt"]
-    assert sandbox.read_only_jobs == ["verify-rebuilt"]
+    assert [j["task"] for j in sandbox.jobs] == [
+        "selftest",
+        "hash-sources",
+        "rebuild",
+        "verify-rebuilt",
+    ]
+    # Every container has quarantine read-only; the rebuild may write rebuilt/ alone.
+    assert sandbox.read_only_jobs == ["selftest", "hash-sources", "rebuild", "verify-rebuilt"]
+    assert sandbox.writable_jobs == {"selftest": "rebuilt", "rebuild": "rebuilt"}
+    assert sandbox.jobs[0]["writable"] == "rebuilt"
+
+
+def test_a_rebuild_that_vouches_for_changed_tensors_fails(tmp_path: Path) -> None:
+    """The rebuild writes other weights and reports their hashes as the sources'."""
+    run = make_run(tmp_path, {"pytorch_model.bin": simple_checkpoint(tmp_path / "a.bin")})
+    other = tmp_path / "other"
+    (other / "files").mkdir(parents=True)
+    pickled = state_dict(
+        [
+            ("w", tensor(storage("FloatStorage", "0", 6), 0, (2, 3), (3, 1))),
+            ("w_t", tensor(storage("FloatStorage", "0", 6), 0, (3, 2), (1, 3))),
+            ("b", tensor(storage("HalfStorage", "1", 4), 1, (2,), (1,))),
+        ]
+    )
+    half = struct.pack("<4e", 1.0, 2.0, 3.0, 4.0)
+    # The same checkpoint with one weight changed.
+    torch_zip(
+        other / "files" / "pytorch_model.bin", pickled, {"0": f32(1, 2, 3, 4, 5, 7), "1": half}
+    )
+
+    class Lying(FakeSandbox):
+        def run_task(
+            self,
+            job: dict[str, Any],
+            quarantine: Path,
+            egress: bool,
+            read_only: bool = False,
+            writable: str | None = None,
+        ) -> TaskOutput:
+            if job["task"] != "rebuild":
+                return super().run_task(job, quarantine, egress, read_only, writable)
+            out = quarantine / "rebuilt"
+            result = run_jobs(job["jobs"], lambda j: rebuild_one(other / "files", out, j))
+            return TaskOutput({"task": "rebuild", **result})
+
+    rebuild(tmp_path, run, Lying())
+    assert statuses(run)["tensors"] is Status.FAILED
+    detail = details(run)["tensors"]
+    assert "the rebuild reported other tensor hashes than the sources" in detail
+    assert "2 tensor(s) changed" in detail  # w and w_t share the changed storage
+    assert run.rebuilt == []
+
+
+def test_sources_that_cannot_be_hashed_fail_before_the_rebuild(tmp_path: Path) -> None:
+    run = make_run(tmp_path, {"pytorch_model.bin": simple_checkpoint(tmp_path / "a.bin")})
+    sandbox = FakeSandbox(hash_result={"ok": False, "files": []})
+    rebuild(tmp_path, run, sandbox)
+    assert statuses(run)["rebuild"] is Status.FAILED
+    assert "rebuild" not in [j["task"] for j in sandbox.jobs]
 
 
 # -- metadata -----------------------------------------------------------------------------

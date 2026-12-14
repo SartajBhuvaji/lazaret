@@ -52,6 +52,8 @@ MONITORED_RUNTIME = "runsc-monitor"
 # researchers advise 20261130.0 or later.
 MIN_RUNSC = (20261130, 0)
 IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
+# A folder of quarantine a read-only task may still write: one plain name.
+WRITABLE_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
 # How describe() names the worker image, as recorded in each step's sandbox check.
 IMAGE_IN_DESCRIPTION = re.compile(r"image (\S+) \((sha256:[0-9a-f]{64})\)")
 DIRECTFS_OFF = "--directfs=false"
@@ -115,8 +117,16 @@ class Sandbox(Protocol):
         ...
 
     def run_task(
-        self, job: dict[str, Any], quarantine: Path, egress: bool, read_only: bool = False
-    ) -> TaskOutput: ...
+        self,
+        job: dict[str, Any],
+        quarantine: Path,
+        egress: bool,
+        read_only: bool = False,
+        writable: str | None = None,
+    ) -> TaskOutput:
+        """Run a worker task. ``read_only`` mounts quarantine read-only; ``writable`` then
+        names the one folder of quarantine the task may still write."""
+        ...
 
     def run_program(
         self,
@@ -300,11 +310,18 @@ class DockerSandbox:
         ]
 
     def run_task(
-        self, job: dict[str, Any], quarantine: Path, egress: bool, read_only: bool = False
+        self,
+        job: dict[str, Any],
+        quarantine: Path,
+        egress: bool,
+        read_only: bool = False,
+        writable: str | None = None,
     ) -> TaskOutput:
         """Run a Lazaret worker task; its result is the last JSON line it prints."""
         command = ["python", "-I", "-m", "lazaret_ml.worker", "/job/job.json"]
-        ran = self._run_container(command, quarantine, egress, read_only, job=job)
+        ran = self._run_container(
+            command, quarantine, egress, read_only, job=job, writable=writable
+        )
         if ran.completed is None:
             output = TaskOutput(None, ran.error)
         else:
@@ -345,7 +362,10 @@ class DockerSandbox:
         job: dict[str, Any] | None = None,
         tmpfs_mb: int = 64,
         env: dict[str, str] | None = None,
+        writable: str | None = None,
     ) -> _Ran:
+        if writable is not None and (not read_only or not WRITABLE_NAME.fullmatch(writable)):
+            raise SandboxSetupError(f"cannot make {writable!r} the only writable folder")
         self.describe()
         socket_path = self.monitor_socket()
         name = f"lazaret-{secrets.token_hex(4)}"
@@ -380,6 +400,7 @@ class DockerSandbox:
                 *self.hardening(MONITORED_RUNTIME, tmpfs_mb),
                 *[f"--env={key}={value}" for key, value in (env or {}).items()],
                 f"--volume={quarantine.resolve()}:/quarantine:{mode}",
+                *_writable_mount(quarantine, writable),
                 f"--volume={job_dir}:/job:ro",
                 self.image_id or self.image,
                 *command,
@@ -527,6 +548,15 @@ LABEL org.opencontainers.image.title="lazaret worker" lazaret.version="{__versio
     org.opencontainers.image.source="https://github.com/SartajBhuvaji/lazaret"
 USER {NOBODY}:{NOBODY}
 """
+
+
+def _writable_mount(quarantine: Path, writable: str | None) -> list[str]:
+    """The mount that makes one folder of a read-only quarantine writable."""
+    if writable is None:
+        return []
+    folder = quarantine / writable
+    folder.mkdir(exist_ok=True)
+    return [f"--volume={folder.resolve()}:/quarantine/{writable}:rw"]
 
 
 def clear_exec_bits(root: Path) -> None:

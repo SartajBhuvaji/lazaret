@@ -5,6 +5,13 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- The rebuild no longer vouches for its own output. A separate read-only container hashes
+  the source tensors first, and those hashes are compared with the rebuilt files. The
+  rebuild container now has every folder of quarantine read-only except `rebuilt/`, so it
+  cannot change the source files.
+
 ## [0.37.0] - 2026-12-14
 
 ### Security

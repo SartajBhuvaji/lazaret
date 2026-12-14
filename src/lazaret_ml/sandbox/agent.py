@@ -190,11 +190,16 @@ def handle(
     prepare(quarantine, [str(name) for name in request.get("remove", [])])
     if op == "task":
         read_only = bool(request.get("read_only", False))
+        writable = request.get("writable")
         task = sandbox.run_task(
-            request["job"], quarantine, bool(request["egress"]), read_only=read_only
+            request["job"],
+            quarantine,
+            bool(request["egress"]),
+            read_only=read_only,
+            writable=str(writable) if writable is not None else None,
         )
         reply: dict[str, Any] = {"output": encode_task(task)}
-        if not read_only:
+        if not read_only or writable is not None:
             reply["files"] = listing(quarantine)
         return reply
     if op == "program":
