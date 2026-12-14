@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from lazaret_ml.config import Config
+from lazaret_ml.formats import onnx_file
 from lazaret_ml.hub.client import Account, HubError, ModelInfo, RepoFile
 from lazaret_ml.review import ReviewFinding, ReviewVerdict
 from lazaret_ml.sandbox.docker import ProgramOutput, SandboxSetupError, TaskOutput
@@ -245,6 +246,7 @@ class FakeSandbox:
     envs: list[dict[str, str]] = field(default_factory=list)
     read_only_jobs: list[str] = field(default_factory=list)
     headers_result: dict[str, Any] | None = None
+    onnx_result: dict[str, Any] | None = None
     templates_result: dict[str, Any] | None = None
     rebuild_result: dict[str, Any] | None = None
     verify_result: dict[str, Any] | None = None
@@ -320,6 +322,13 @@ class FakeSandbox:
             }
             events = [Event("start", "h" * 64, "python")]
             return TaskOutput(result, monitor=MonitorReport(events=events), container_id="h" * 64)
+        if job["task"] == "onnx":
+            result = self.onnx_result or {
+                "task": "onnx",
+                **onnx_file.validate(quarantine / "files", job["files"]),
+            }
+            events = [Event("start", "o" * 64, "python")]
+            return TaskOutput(result, monitor=MonitorReport(events=events), container_id="o" * 64)
         if job["task"] == "weight-diff":
             result = self.weight_diff_result or {
                 "task": "weight-diff",
