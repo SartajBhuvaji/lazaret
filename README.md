@@ -49,6 +49,14 @@ that only reaches Hugging Face; every other step has no network. Each sandboxed 
 with a self-test, and if Docker or gVisor is missing the check fails. Nothing falls back to
 running on the host.
 
+gVisor must be release-20261130.0 or later, and both runtimes must be registered with
+`--directfs=false`; otherwise the sandbox check fails. A chain of four gVisor bugs that
+escapes to host root in the default configuration was published in December 2026,
+affecting release-20261019.0 to release-20261109.0. With DirectFS off, files are opened
+through gVisor's separate gofer process rather than by the sandbox itself, which removes
+one link of that chain at some cost to file reads. To update an existing install, re-run
+the two `runsc install` lines in `scripts/setup-wsl-sandbox.sh` and restart Docker.
+
 gVisor also reports what happens inside each container to Lazaret: programs started,
 processes created, network connections and file opens. Starting any program, connecting
 anywhere but the proxy, writing outside quarantine or reading secrets fails the run. The
@@ -497,7 +505,9 @@ command ends, whatever happens. If it cannot be destroyed, the command says so a
 it.
 
 - The machine's boot script installs Docker, gVisor and the monitored runtime, the same
-  sandbox as `scripts/setup-wsl-sandbox.sh`, and schedules a shutdown after
+  sandbox as `scripts/setup-wsl-sandbox.sh` with DirectFS off. gVisor is one pinned
+  release, downloaded from gVisor's package pool and checked by SHA-256 before it is
+  installed, never whatever the release channel has that day. It schedules a shutdown after
   `sandbox.max_minutes` (240 by default).
 - It runs the published worker image, pinned by digest, which it pulls from ghcr.io. A
   source checkout must set `sandbox.image` to an image pinned by digest.

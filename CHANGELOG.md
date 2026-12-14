@@ -5,6 +5,17 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- The sandbox check fails on gVisor older than release-20261130.0. A four-bug escape to host
+  root in gVisor's default configuration was published in December 2026, affecting
+  release-20261019.0 to release-20261109.0.
+- Both gVisor runtimes must be registered with `--directfs=false`, which removes one link of
+  that chain; the sandbox check fails otherwise. `scripts/setup-wsl-sandbox.sh` registers
+  them that way: re-run its two `runsc install` lines to update an existing install.
+- A remote sandbox machine installs one pinned gVisor release (20261207.4), checked by
+  SHA-256, with DirectFS off, instead of the newest one on gVisor's apt channel.
+
 ## [0.31.1] - 2026-12-14
 
 ### Fixed

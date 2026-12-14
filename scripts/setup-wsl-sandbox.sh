@@ -41,8 +41,15 @@ echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gviso
 sudo apt-get update
 sudo apt-get install -y runsc
 
-# Adds the "runsc" runtime to /etc/docker/daemon.json.
-sudo runsc install
+# Lazaret needs release-20261130.0 or later: older releases have a published escape
+# to host root. It checks the version, and refuses to run on an older one.
+runsc --version
+
+# Adds the "runsc" runtime to /etc/docker/daemon.json, with DirectFS off: files are opened
+# through gVisor's gofer instead of directly by the sandbox, which removes one link of
+# that escape. Lazaret refuses a runtime registered without it. Re-running this line (and
+# the runsc-monitor one below) updates an existing install.
+sudo runsc install -- --directfs=false
 
 echo "== Monitoring"
 # A second runtime, runsc-monitor, reports what happens inside each container
@@ -52,7 +59,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 sudo install -d -m 0755 /etc/lazaret
 sudo install -m 0644 "$here/gvisor-trace.json" /etc/lazaret/gvisor-trace.json
 sudo install -d -m 0750 -o "$USER" -g "$(id -gn)" /var/lib/lazaret
-sudo runsc install --runtime=runsc-monitor -- --pod-init-config=/etc/lazaret/gvisor-trace.json
+sudo runsc install --runtime=runsc-monitor -- --directfs=false --pod-init-config=/etc/lazaret/gvisor-trace.json
 sudo systemctl restart docker
 
 echo "== Check"
