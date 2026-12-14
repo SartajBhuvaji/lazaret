@@ -38,7 +38,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from lazaret_ml.formats import headers
+from lazaret_ml.formats import headers, onnx_file
 from lazaret_ml.formats.tensors import TensorError
 from lazaret_ml.worker import detonate, rebuild, templates, weightdiff
 
@@ -298,6 +298,11 @@ def main(argv: list[str] | None = None) -> int:
         output = {"task": task, "ok": all(f.ok for f in files), "files": [asdict(f) for f in files]}
     elif task == "headers":
         output = {"task": task, **headers.validate(QUARANTINE / FILES_DIR, job["files"])}
+    elif task == "onnx":
+        try:
+            output = {"task": task, **onnx_file.validate(QUARANTINE / FILES_DIR, job["files"])}
+        except (OSError, onnx_file.OnnxError) as exc:
+            output = {"task": task, "ok": False, "error": str(exc)[:500]}
     elif task == "templates":
         output = {"task": task, **templates.check_files(QUARANTINE / FILES_DIR, job["files"])}
     elif task == "rebuild":

@@ -6,7 +6,9 @@ Two tasks, in two containers:
   ``files/`` and writes one file under ``rebuilt/``. Pickle checkpoints become
   safetensors written fresh from the parsed tensors, safetensors files are written again
   packed and sorted with only known metadata (``format``), and GGUF files are written in canonical form (see
-  :mod:`lazaret_ml.formats.gguf_file`). It reports the hash of every tensor it read.
+  :mod:`lazaret_ml.formats.gguf_file`), and ONNX models are written again with their
+  external data packed into one new file (see :mod:`lazaret_ml.formats.onnx_file`). It
+  reports the hash of every tensor it read.
 - ``verify-rebuilt`` (quarantine read-only): parses each rebuilt file strictly and hashes
   its tensors again, independently of the container that wrote it.
 
@@ -19,7 +21,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from lazaret_ml.formats import gguf_file, headers, tensors
+from lazaret_ml.formats import gguf_file, headers, onnx_file, tensors
 from lazaret_ml.formats.gguf_meta import GgufError as GgufMetaError
 
 REBUILT_DIR = "rebuilt"  # also in lazaret_ml.steps.rebuild
@@ -46,6 +48,7 @@ Errors = (
     gguf_file.GgufError,
     GgufMetaError,
     headers.HeaderError,
+    onnx_file.OnnxError,
     OSError,
     ValueError,
     MemoryError,
@@ -104,6 +107,23 @@ def rebuild_one(files: Path, out: Path, job: dict[str, Any]) -> dict[str, Any]:
                 "trailing_nonzero": report.trailing_nonzero,
                 "dropped_metadata": _shown(cleanup.dropped_metadata),
             }
+        elif kind == "onnx":
+            data_dst = _inside(out, str(job["data"]))
+            if data_dst.parent != dst.parent:
+                raise ValueError("external data must sit next to its model")
+            sizes = _sizes(files, [str(p) for p in job.get("external", [])])
+            model = onnx_file.parse(src)
+            try:
+                found_onnx, onnx_cleanup = onnx_file.write_canonical(
+                    model, source, files, sizes, dst, data_dst
+                )
+            finally:
+                model.close()
+            result["ok"] = True
+            result["tensors"] = found_onnx
+            result["cleanup"] = onnx_cleanup
+            result["data_written"] = data_dst.is_file()
+            return result
         else:
             raise ValueError(f"cannot rebuild {kind!r} files")
     except Errors as exc:
@@ -127,6 +147,13 @@ def verify_one(out: Path, job: dict[str, Any]) -> dict[str, Any]:
             problems = _safetensors_layout(path)
         elif target.endswith(".gguf"):
             found, problems = gguf_file.verify_canonical(path)
+        elif target.endswith(".onnx"):
+            data = [str(job["data"])] if (out / str(job["data"])).is_file() else []
+            found_onnx, problems = onnx_file.verify_canonical(path, target, out, _sizes(out, data))
+            result["ok"] = not problems
+            result["problems"] = problems[:MAX_ERRORS]
+            result["tensors"] = found_onnx
+            return result
         else:
             raise ValueError("unknown rebuilt file type")
     except Errors as exc:
@@ -136,6 +163,10 @@ def verify_one(out: Path, job: dict[str, Any]) -> dict[str, Any]:
     result["problems"] = problems[:MAX_ERRORS]
     result["tensors"] = _hashes(found)
     return result
+
+
+def _sizes(base: Path, paths: list[str]) -> dict[str, int]:
+    return {rel: _inside(base, rel).stat().st_size for rel in paths}
 
 
 def _shown(keys: list[str]) -> dict[str, Any]:
