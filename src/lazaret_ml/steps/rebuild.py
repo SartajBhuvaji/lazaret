@@ -14,12 +14,17 @@ Every kept weight file is written again by Lazaret, under quarantine ``rebuilt/`
   with every tensor packed in order and nothing else. The original data files are
   dropped (see :mod:`lazaret_ml.formats.onnx_file`).
 
-One container rebuilds and hashes the tensors it reads; a second, with quarantine
-read-only, parses the rebuilt files strictly and hashes them again. Checks:
+Three containers, so the one that writes the rebuilt files never vouches for them. The
+first, with quarantine read-only, hashes the source tensors as they should be written.
+The second rebuilds, with every folder of quarantine read-only except ``rebuilt/``, so it
+cannot change the sources. The third, read-only again, parses the rebuilt files strictly
+and hashes them. The first and third must agree, and the rebuild must report the same
+hashes as the first. Checks:
 
 - ``sandbox``: the self-test of the sandbox.
 - ``rebuild``: every weight file was rebuilt, and ``rebuilt/`` holds nothing else.
-- ``tensors``: every tensor has the same name, dtype, shape and hash before and after.
+- ``tensors``: every tensor has the same name, dtype, shape and hash before (hashed on its
+  own) and after, and the rebuild reported those hashes too.
 - ``canonical``: the rebuilt files are canonical. Hidden bytes found in the source (data
   under a zero scale, in padding, or after the last tensor) are a warning: they are
   cleared, but someone put them there.
@@ -173,13 +178,30 @@ def run_rebuild(run: RunState, sandbox: Sandbox, quarantine: Path) -> None:
     shutil.rmtree(out, ignore_errors=True)
     activity = _Activity()
     try:
-        outcome = prove_sandbox(sandbox, quarantine, read_only=False)
+        outcome = prove_sandbox(sandbox, quarantine, read_only=True, writable=REBUILT_DIR)
         record("sandbox", outcome)
         if outcome.status is Status.FAILED:
             finish_all(Status.FAILED, "not run: sandbox self-test failed")
             return
+        hashed = sandbox.run_task(
+            {"task": "hash-sources", "jobs": plan.jobs}, quarantine, egress=False, read_only=True
+        )
+        activity.add("hash", hashed.monitor, hashed.container_id)
+        sources, problem = _parse(hashed.result, hashed.error, plan.jobs, "hash-sources")
+        if problem is None:
+            failed = [f"{r['source']}: {r['error']}" for r in sources.values() if not r["ok"]]
+            problem = _listed(failed) if failed else None
+        if problem is not None:
+            record("rebuild", _Outcome(Status.FAILED, problem))
+            record("activity", activity.outcome())
+            finish_all(Status.FAILED, "not run: the source tensors could not be hashed")
+            return
         built = sandbox.run_task(
-            {"task": "rebuild", "jobs": plan.jobs}, quarantine, egress=False, read_only=False
+            {"task": "rebuild", "jobs": plan.jobs},
+            quarantine,
+            egress=False,
+            read_only=True,
+            writable=REBUILT_DIR,
         )
         activity.add("rebuild", built.monitor, built.container_id)
         before, problem = _parse(built.result, built.error, plan.jobs, "rebuild")
@@ -215,7 +237,7 @@ def run_rebuild(run: RunState, sandbox: Sandbox, quarantine: Path) -> None:
         return
     load = _load(plan, sandbox, quarantine, activity)
     record("rebuild", _rebuild_outcome(plan))
-    record("tensors", _tensors_outcome(before, after))
+    record("tensors", _tensors_outcome(sources, after, before))
     record("canonical", _canonical_outcome(before, after))
     record("load", load)
     record("activity", activity.outcome())
@@ -342,10 +364,17 @@ def _rebuild_outcome(plan: Plan) -> _Outcome:
 
 
 def _tensors_outcome(
-    before: dict[str, dict[str, Any]], after: dict[str, dict[str, Any]]
+    before: dict[str, dict[str, Any]],
+    after: dict[str, dict[str, Any]],
+    reported: dict[str, dict[str, Any]],
 ) -> _Outcome:
+    """``before`` are the source hashes from their own container, ``after`` the rebuilt
+    files' hashes, ``reported`` what the rebuilding container said it wrote."""
     problems: list[str] = []
     total = 0
+    for target, said in reported.items():
+        if said.get("tensors") != before[target]["tensors"]:
+            problems.append(f"{target}: the rebuild reported other tensor hashes than the sources")
     for target, first in before.items():
         second = after[target]
         if not second["ok"] and "tensors" not in second:

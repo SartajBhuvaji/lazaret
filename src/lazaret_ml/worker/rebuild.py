@@ -1,9 +1,11 @@
 """Rebuild weight files in canonical form, and re-read what was written. Runs in the worker.
 
-Two tasks, in two containers:
+Three tasks, in three containers:
 
-- ``rebuild`` (quarantine writable): each planned job reads one source file from
-  ``files/`` and writes one file under ``rebuilt/``. Pickle checkpoints become
+- ``hash-sources`` (quarantine read-only): reads each source file and hashes its tensors
+  as the rebuild should write them, without writing anything.
+- ``rebuild`` (quarantine read-only except ``rebuilt/``): each planned job reads one
+  source file from ``files/`` and writes one file under ``rebuilt/``. Pickle checkpoints become
   safetensors written fresh from the parsed tensors, safetensors files are written again
   packed and sorted with only known metadata (``format``), and GGUF files are written in canonical form (see
   :mod:`lazaret_ml.formats.gguf_file`), and ONNX models are written again with their
@@ -12,7 +14,8 @@ Two tasks, in two containers:
 - ``verify-rebuilt`` (quarantine read-only): parses each rebuilt file strictly and hashes
   its tensors again, independently of the container that wrote it.
 
-The host compares the two.
+The host compares the hashes of the first and the last, so the container that writes
+the files never vouches for them. It also checks the rebuild reported the same hashes.
 """
 
 from __future__ import annotations
@@ -123,6 +126,56 @@ def rebuild_one(files: Path, out: Path, job: dict[str, Any]) -> dict[str, Any]:
             result["tensors"] = found_onnx
             result["cleanup"] = onnx_cleanup
             result["data_written"] = data_dst.is_file()
+            return result
+        else:
+            raise ValueError(f"cannot rebuild {kind!r} files")
+    except Errors as exc:
+        result["error"] = _message(exc)
+        return result
+    result["ok"] = True
+    result["tensors"] = _hashes(found)
+    return result
+
+
+def hash_one(files: Path, job: dict[str, Any]) -> dict[str, Any]:
+    """Hash the tensors of one source file as :func:`rebuild_one` would write them."""
+    kind, source, target = str(job["kind"]), str(job["source"]), str(job["target"])
+    result: dict[str, Any] = {"source": source, "target": target, "kind": kind, "ok": False}
+    try:
+        src = _inside(files, source)
+        if kind == "pytorch-pickle":
+            _, data = tensors.read_torch(src)
+            found = {
+                name: tensors.tensor_hash(dtype, shape, raw) for name, dtype, shape, raw in data()
+            }
+        elif kind == "safetensors":
+            _, items = tensors.read_safetensors(src)
+            found = {
+                name: tensors.tensor_hash(dtype, shape, raw) for name, dtype, shape, raw in items
+            }
+        elif kind == "gguf":
+            parsed = gguf_file.parse(src)
+            found = {}
+            for tensor, raw in gguf_file.read_tensors(parsed, src):
+                try:
+                    canon, _ = gguf_file.canonical_data(raw, gguf_file.GGML_TYPES[tensor.kind])
+                except gguf_file.GgufError as exc:
+                    raise gguf_file.GgufError(f"{tensor.name[:100]}: {exc}") from None
+                found[tensor.name] = tensors.tensor_hash(tensor.type_name, tensor.dims, canon)
+        elif kind == "onnx":
+            sizes = _sizes(files, [str(p) for p in job.get("external", [])])
+            model = onnx_file.parse(src)
+            try:
+                report = onnx_file.inspect(model, source, sizes)
+                if report.errors:
+                    raise onnx_file.OnnxError(report.errors[0])
+                result["tensors"] = {
+                    t.key: onnx_file.hash_entry(t, onnx_file.tensor_bytes(model, t, files))
+                    for t in report.tensors
+                }
+            finally:
+                model.close()
+            result["ok"] = True
             return result
         else:
             raise ValueError(f"cannot rebuild {kind!r} files")
