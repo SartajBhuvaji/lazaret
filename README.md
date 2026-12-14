@@ -79,9 +79,16 @@ the check (the run carries on, but cannot be promoted): no `review_model` or
 `REVIEW_MODEL_API_KEY`, an API error, the model declining, an answer that does not parse, or
 more code than the review takes.
 
-The supported provider is `anthropic` (`review_model: anthropic/claude-opus-5-5`), which
-needs the `review` extra: `pip install "lazaret-ml[review]"`. The request asks for a JSON
-verdict and, if the model declines, lets the API retry on a fallback model.
+Two providers are supported:
+
+- `anthropic`, for example `review_model: anthropic/claude-opus-5-5`. It needs the `review`
+  extra: `pip install "lazaret-ml[review]"`. If the model declines, the API retries on a
+  fallback model.
+- `openai`, for example `review_model: openai/gpt-5.5`, through the Chat Completions API
+  with no extra package.
+
+Both ask for a JSON verdict that must match a fixed schema. `REVIEW_MODEL_API_KEY` holds
+the key for whichever provider is set.
 
 ## Static scans
 
