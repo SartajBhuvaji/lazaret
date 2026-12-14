@@ -7,6 +7,7 @@ back with its MAC checked, and a promoted or rejected run cannot be decided on a
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -74,19 +75,41 @@ def load_for_decision(store: RunStore, run_id: str) -> RunState:
 
 
 def approve(
-    store: RunStore, approvals: ApprovalsConfig, run_id: str, who: str | None, reason: str
+    store: RunStore,
+    approvals: ApprovalsConfig,
+    run_id: str,
+    who: str | None,
+    reason: str,
+    checks: Sequence[str] = (),
+    routine: bool = False,
 ) -> tuple[RunState, list[tuple[StepId, Check]]]:
-    """Sign off a run's warnings as they are now. Returns the run and what was signed off."""
+    """Sign off warnings as they are now: those named in ``checks`` ("step/check"), and
+    with ``routine`` every routine one (a check that could not apply). Returns the run and
+    what was signed off. Each suspicious warning has to be named on its own."""
     who = decider(approvals, who, reason)
     run = load_for_decision(store, run_id)
     warnings = run.warnings()
     if not warnings:
         raise DecisionError("this run has no warnings to sign off")
-    if who.lower() in run.counted_approvers([who]):
+    if not checks and not routine:
+        raise DecisionError("name the warnings to sign off, or choose the routine ones")
+    by_label = {check.label(step_id): (step_id, check) for step_id, check in warnings}
+    unknown = [c for c in checks if c not in by_label]
+    if unknown:
+        raise DecisionError(
+            f"not a current warning: {', '.join(unknown)}; warnings are {', '.join(by_label)}"
+        )
+    chosen = [by_label[c] for c in dict.fromkeys(checks)]
+    if routine:
+        chosen += [w for w in warnings if w[1].routine and w not in chosen]
+    if not chosen:
+        raise DecisionError("this run has no routine warnings")
+    new = [w for w in chosen if who.lower() not in run.approvers_of(w[0], w[1], [who])]
+    if not new:
         raise DecisionError(f"{who} has already signed off these warnings")
-    run.sign_off(who, reason.strip())
+    run.sign_off(who, reason.strip(), warnings=new)
     store.save(run)
-    return run, warnings
+    return run, new
 
 
 def reject(
