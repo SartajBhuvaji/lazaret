@@ -104,19 +104,30 @@ def _f32(*values: float) -> bytes:
     return struct.pack(f"<{len(values)}f", *values)
 
 
+# A fixed date for every zip entry, so the corpus is the same bytes whenever it is built.
+ZIP_DATE = (2024, 1, 1, 0, 0, 0)
+
+
+def _entry(name: str) -> zipfile.ZipInfo:
+    """A zip entry as ``writestr(name, ...)`` makes it, but with a fixed date."""
+    info = zipfile.ZipInfo(name, date_time=ZIP_DATE)
+    info.external_attr = 0o600 << 16
+    return info
+
+
 def _torch_zip(
     pickled: bytes, storages: dict[str, bytes], extra: dict[str, bytes] | None = None
 ) -> bytes:
     """The zip layout torch.save writes."""
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("archive/data.pkl", pickled)
-        archive.writestr("archive/byteorder", "little")
+        archive.writestr(_entry("archive/data.pkl"), pickled)
+        archive.writestr(_entry("archive/byteorder"), "little")
         for key, data in storages.items():
-            archive.writestr(f"archive/data/{key}", data)
+            archive.writestr(_entry(f"archive/data/{key}"), data)
         for name, data in (extra or {}).items():
-            archive.writestr(name, data)
-        archive.writestr("archive/version", "3\n")
+            archive.writestr(_entry(name), data)
+        archive.writestr(_entry("archive/version"), "3\n")
     return buffer.getvalue()
 
 
@@ -361,9 +372,9 @@ def _keras_lambda() -> bytes:
     }
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("config.json", json.dumps(config))
-        archive.writestr("metadata.json", json.dumps({"keras_version": "3.5.0"}))
-        archive.writestr("model.weights.h5", b"")
+        archive.writestr(_entry("config.json"), json.dumps(config))
+        archive.writestr(_entry("metadata.json"), json.dumps({"keras_version": "3.5.0"}))
+        archive.writestr(_entry("model.weights.h5"), b"")
     return buffer.getvalue()
 
 

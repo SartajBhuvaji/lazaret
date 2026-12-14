@@ -5,6 +5,11 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The benchmark corpus gives its zip entries a fixed date, so building it twice gives the
+  same bytes even when the clock ticks over in between. This made a test fail now and then.
+
 ## [0.31.0] - 2026-12-14
 
 ### Security
