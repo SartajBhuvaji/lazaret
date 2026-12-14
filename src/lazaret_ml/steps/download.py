@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -44,10 +44,29 @@ GB = 1024**3
 NETWORK_TROUBLE = frozenset({"allowed", "cannot resolve", "cannot connect"})
 
 
+SHOWN = 5
+
+
 @dataclass
 class _Outcome:
     status: Status
     detail: str
+    # Every line. Kept with the check when the detail does not show them all.
+    items: list[str] = field(default_factory=list)
+    routine: bool = False
+
+    def check(self, name: str) -> Check:
+        shortened = any(item not in self.detail for item in self.items)
+        items = list(self.items) if shortened else []
+        return Check(
+            name=name, status=self.status, detail=self.detail, items=items, routine=self.routine
+        )
+
+
+def listed(lines: list[str], sep: str = "; ") -> str:
+    """The first SHOWN lines, and how many more there are."""
+    more = f" (+{len(lines) - SHOWN} more)" if len(lines) > SHOWN else ""
+    return sep.join(lines[:SHOWN]) + more
 
 
 def files_to_download(run: RunState, config: Config) -> tuple[list[PinnedFile], list[PinnedFile]]:
@@ -82,7 +101,7 @@ def run_download(
 
     def record(name: str, outcome: _Outcome) -> None:
         results[name] = outcome
-        step.checks.append(Check(name=name, status=outcome.status, detail=outcome.detail))
+        step.checks.append(outcome.check(name))
 
     def not_run(reason: str) -> None:
         for name in CHECKS:

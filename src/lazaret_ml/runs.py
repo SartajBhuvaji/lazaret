@@ -89,6 +89,19 @@ class Check(_Model):
     name: str
     status: Status = Status.PENDING
     detail: str = ""
+    # Every line, when the detail shows only the first few.
+    items: list[str] = Field(default_factory=list)
+    # A warning that a check could not apply to this model ("not applicable"), as opposed
+    # to something suspicious it found. Routine warnings can be signed off together.
+    routine: bool = False
+
+    def label(self, step_id: str) -> str:
+        return f"{step_id}/{self.name}"
+
+    def key(self, step_id: str) -> str:
+        """What an approval of this check is tied to: if any of it changes, it is new."""
+        data = [step_id, self.name, self.status.value, self.detail, self.items, self.routine]
+        return hashlib.sha256(json.dumps(data).encode()).hexdigest()
 
 
 class Step(_Model):
@@ -113,9 +126,18 @@ class Approval(_Model):
     by: str
     at: datetime
     reason: str
-    # The warnings this approval covers (RunState.warnings_digest when it was given). If
-    # the warnings change, the approval no longer counts.
+    # The warnings this approval covers, by Check.key, and their step/check labels. A
+    # warning that changes gets a new key, which no earlier approval covers.
+    covers: list[str] = Field(default_factory=list)
+    checks: list[str] = Field(default_factory=list)
+    # RunState.warnings_digest when it was given. An approval from before per-warning
+    # sign-off has no ``covers`` and counts for every warning while this still matches.
     warnings_digest: str = ""
+
+    def covers_check(self, key: str, digest: str) -> bool:
+        if self.covers:
+            return key in self.covers
+        return bool(self.warnings_digest) and self.warnings_digest == digest
 
 
 class Rejection(_Model):
@@ -259,31 +281,62 @@ class RunState(_Model):
         ]
 
     def warnings_digest(self) -> str:
-        """A digest of every warning (step, check and detail), which approvals are tied to."""
+        """A digest of every warning (step, check and detail), for the manifest. Approvals
+        from before per-warning sign-off are tied to it."""
         items = sorted([step_id, check.name, check.detail] for step_id, check in self.warnings())
         return hashlib.sha256(json.dumps(items).encode()).hexdigest()
 
-    def sign_off(self, by: str, reason: str, now: datetime | None = None) -> Approval:
-        """Record an approval of the warnings as they are now."""
+    def sign_off(
+        self,
+        by: str,
+        reason: str,
+        now: datetime | None = None,
+        *,
+        warnings: Sequence[tuple[StepId, Check]] | None = None,
+    ) -> Approval:
+        """Record an approval of these warnings (all of them by default) as they are now."""
+        chosen = self.warnings() if warnings is None else list(warnings)
         approval = Approval(
             by=by,
             at=now or datetime.now(UTC),
             reason=reason,
+            covers=[check.key(step_id) for step_id, check in chosen],
+            checks=[check.label(step_id) for step_id, check in chosen],
             warnings_digest=self.warnings_digest(),
         )
         self.approvals.append(approval)
         return approval
 
-    def counted_approvers(self, approvers: Sequence[str]) -> list[str]:
-        """The distinct listed people whose approval covers the current warnings."""
+    def approvers_of(self, step_id: StepId, check: Check, approvers: Sequence[str]) -> list[str]:
+        """The distinct listed people whose approval covers this warning as it is now."""
         allowed = {a.strip().lower() for a in approvers}
-        digest = self.warnings_digest()
+        key, digest = check.key(step_id), self.warnings_digest()
         counted: list[str] = []
         for approval in self.approvals:
             who = approval.by.strip().lower()
-            if who in allowed and approval.warnings_digest == digest and who not in counted:
+            if who in allowed and who not in counted and approval.covers_check(key, digest):
                 counted.append(who)
         return counted
+
+    def counted_approvers(self, approvers: Sequence[str]) -> list[str]:
+        """The distinct listed people who have signed off every current warning."""
+        warnings = self.warnings()
+        if not warnings:
+            return []
+        sets = [set(self.approvers_of(step_id, check, approvers)) for step_id, check in warnings]
+        everyone = set.intersection(*sets)
+        return [a.strip().lower() for a in approvers if a.strip().lower() in everyone]
+
+    def unsigned(
+        self, required_approvals: int, approvers: Sequence[str]
+    ) -> list[tuple[StepId, Check, int]]:
+        """Warnings with fewer than ``required_approvals`` approvers, with their count."""
+        short = []
+        for step_id, check in self.warnings():
+            count = len(self.approvers_of(step_id, check, approvers))
+            if count < required_approvals:
+                short.append((step_id, check, count))
+        return short
 
     def promotion_blockers(
         self, required_approvals: int = 1, approvers: Sequence[str] = ()
@@ -291,8 +344,8 @@ class RunState(_Model):
         """Reasons this run cannot be promoted. Empty means nothing blocks it.
 
         Testing mode and skipped steps or checks always block, whatever else passed.
-        Warnings block until ``required_approvals`` distinct people from ``approvers`` have
-        signed off the warnings as they are now.
+        Each warning blocks until ``required_approvals`` distinct people from ``approvers``
+        have signed it off as it is now.
         """
         ok = {Status.PASSED, Status.WARNING}
         blockers: list[str] = []
@@ -312,22 +365,14 @@ class RunState(_Model):
             for check in step.checks:
                 if check.status not in ok:
                     blockers.append(f"check {step.id}/{check.name} is {check.status.value}")
-        warnings = len(self.warnings())
-        counted = len(self.counted_approvers(approvers))
-        if warnings and counted < required_approvals:
-            ignored = len(self.approvals) - counted
-            note = (
-                f"; {ignored} approval(s) not counted: not a listed approver, repeated, "
-                "or given before the warnings changed"
-                if ignored
-                else ""
+        short = self.unsigned(required_approvals, approvers)
+        if short:
+            listed = ", ".join(
+                f"{check.label(step_id)} ({count}/{required_approvals})"
+                for step_id, check, count in short
             )
-            if not approvers:
-                note += "; no approvers are configured"
-            blockers.append(
-                f"{warnings} warning(s) need sign-off ({counted}/{required_approvals} approvals)"
-                + note
-            )
+            note = "; no approvers are configured" if not approvers else ""
+            blockers.append(f"{len(short)} warning(s) need sign-off: {listed}" + note)
         return blockers
 
 

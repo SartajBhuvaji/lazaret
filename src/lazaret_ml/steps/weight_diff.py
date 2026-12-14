@@ -47,7 +47,7 @@ from typing import Any
 
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import HubClient, HubError
-from lazaret_ml.runs import Check, PinnedFile, RunState, Status
+from lazaret_ml.runs import PinnedFile, RunState, Status
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.steps.download import _Outcome, fetch_files, stopped_reason
 from lazaret_ml.steps.scan import _Activity, prove_sandbox
@@ -98,7 +98,7 @@ def run_weight_diff(
 
     def record(name: str, outcome: _Outcome) -> None:
         results[name] = outcome
-        step.checks.append(Check(name=name, status=outcome.status, detail=outcome.detail))
+        step.checks.append(outcome.check(name))
 
     def not_run(reason: str) -> None:
         for name in CHECKS:
@@ -116,6 +116,8 @@ def run_weight_diff(
             _Outcome(
                 Status.WARNING,
                 f"{len(onnx)} ONNX model(s) not compared with the base: {shown}; needs sign-off",
+                items=onnx,
+                routine=True,
             ),
         )
     plan = _plan(run, config, hub, quarantine)
@@ -194,7 +196,7 @@ def _plan(run: RunState, config: Config, hub: HubClient, quarantine: Path) -> _B
     """The base to diff against, or why the diff cannot apply (a warning) or failed."""
 
     def not_applicable(reason: str) -> _Outcome:
-        return _Outcome(Status.WARNING, f"not applicable: {reason}; needs sign-off")
+        return _Outcome(Status.WARNING, f"not applicable: {reason}; needs sign-off", routine=True)
 
     bases = run.source.base_models
     if not bases:

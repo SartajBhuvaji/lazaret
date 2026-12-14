@@ -36,10 +36,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from lazaret_ml.config import Config
-from lazaret_ml.runs import Check, PinnedFile, RunState, Status
+from lazaret_ml.runs import PinnedFile, RunState, Status
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.sandbox.monitor import MonitorReport, Programs, blind_reason, findings, summary
-from lazaret_ml.steps.download import _monitor_sees, _Outcome, _selftest_outcome
+from lazaret_ml.steps.download import _monitor_sees, _Outcome, _selftest_outcome, listed
 from lazaret_ml.steps.resolve import (
     ONNX_DATA_KIND,
     ONNX_KIND,
@@ -130,7 +130,7 @@ def run_scan(run: RunState, config: Config, sandbox: Sandbox, quarantine: Path) 
 
     def record(name: str, outcome: _Outcome) -> None:
         results[name] = outcome
-        step.checks.append(Check(name=name, status=outcome.status, detail=outcome.detail))
+        step.checks.append(outcome.check(name))
 
     names = (*CHECKS, DETONATION) if config.scan.detonate_pickles else CHECKS
 
@@ -208,9 +208,10 @@ def _headers(
     if not found:
         return _Outcome(Status.PASSED, "no safetensors or ONNX files")
     for status in (Status.FAILED, Status.WARNING):
-        bad = [p.detail for p in found if p.status is status]
+        bad = [p for p in found if p.status is status]
         if bad:
-            return _Outcome(status, "; ".join(bad))
+            items = [item for p in bad for item in p.items]
+            return _Outcome(status, "; ".join(p.detail for p in bad), items=items)
     return _Outcome(Status.PASSED, "; ".join(p.detail for p in found))
 
 
@@ -305,8 +306,7 @@ def _onnx(
         return _Outcome(Status.FAILED, "; ".join(problems[:SHOWN] or ["ONNX check not ok"]))
     head = f"{len(models)} ONNX model(s), {tensors} tensors, valid"
     if warnings:
-        more = f" (+{len(warnings) - SHOWN} more)" if len(warnings) > SHOWN else ""
-        return _Outcome(Status.WARNING, f"{head}; " + "; ".join(warnings[:SHOWN]) + more)
+        return _Outcome(Status.WARNING, f"{head}; {listed(warnings)}", items=warnings)
     return _Outcome(Status.PASSED, head)
 
 
@@ -397,9 +397,8 @@ def _scanner_outcome(report: ScanReport, quiet: set[str] | None = None) -> _Outc
     for level, status in (("fail", Status.FAILED), ("warn", Status.WARNING)):
         found = by_level[level]
         if found:
-            shown = "; ".join(f"{f.path}: {f.message}" for f in found[:SHOWN])
-            more = f" (+{len(found) - SHOWN} more)" if len(found) > SHOWN else ""
-            return _Outcome(status, f"{head}; {shown}{more}")
+            lines = [f"{f.path}: {f.message}" for f in found]
+            return _Outcome(status, f"{head}; {listed(lines)}", items=lines)
     info = f"; {len(by_level['info'])} note(s)" if by_level["info"] else ""
     return _Outcome(Status.PASSED, f"{head}, nothing found{info}")
 
@@ -430,7 +429,10 @@ def _coverage(run: RunState, files: list[PinnedFile], covered: dict[str, set[str
         return _Outcome(Status.FAILED, "not fully scanned: " + "; ".join(gaps[:SHOWN]))
     detail = f"{weights} weight file(s) fully scanned"
     if not_scanned:
-        more = f" (+{len(not_scanned) - SHOWN} more)" if len(not_scanned) > SHOWN else ""
-        listed = ", ".join(not_scanned[:SHOWN]) + more
-        return _Outcome(Status.WARNING, f"{detail}; left-out file(s) not scanned: {listed}")
+        return _Outcome(
+            Status.WARNING,
+            f"{detail}; left-out file(s) not scanned: {listed(not_scanned, ', ')}",
+            items=not_scanned,
+            routine=True,
+        )
     return _Outcome(Status.PASSED, detail)

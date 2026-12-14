@@ -74,7 +74,7 @@ def run_promote(
 
     def record(name: str, outcome: _Outcome) -> None:
         results[name] = outcome
-        step.checks.append(Check(name=name, status=outcome.status, detail=outcome.detail))
+        step.checks.append(outcome.check(name))
 
     def not_run(reason: str) -> None:
         for name in CHECKS:

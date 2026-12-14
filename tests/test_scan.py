@@ -205,6 +205,8 @@ def test_unknown_type_does_not_count_as_scanned(tmp_path: Path) -> None:
     run = scan(tmp_path, sandbox=FakeSandbox(programs={"modelaudit": ProgramOutput(0, audit, "")}))
     assert statuses(run)["coverage"] is Status.WARNING
     assert "left-out file(s) not scanned: onnx/model.onnx" in details(run)["coverage"]
+    coverage = next(c for c in run.step("scan").checks if c.name == "coverage")
+    assert coverage.routine is True
 
 
 def test_left_out_too_large_is_a_warning(tmp_path: Path) -> None:

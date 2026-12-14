@@ -430,5 +430,5 @@ def check_tokenizer(run: RunState, hub: HubClient, quarantine: Path) -> _Outcome
     if total.fails:
         return _Outcome(Status.FAILED, "; ".join(total.fails + total.warns)[:1500])
     if total.warns:
-        return _Outcome(Status.WARNING, "; ".join(total.warns)[:1500])
+        return _Outcome(Status.WARNING, "; ".join(total.warns)[:1500], items=total.warns)
     return _Outcome(Status.PASSED, ("; ".join(total.notes) + tail)[:1500])
