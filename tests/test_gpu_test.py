@@ -202,14 +202,14 @@ def test_an_image_that_cannot_be_pulled_is_a_setup_failure(tmp_path: Path) -> No
     assert found["load"][1].startswith("setup: cannot pull vllm/vllm-openai")
 
 
-def test_empty_answers_and_odd_programs_are_warnings(tmp_path: Path) -> None:
+def test_empty_answers_warn_and_odd_programs_fail(tmp_path: Path) -> None:
     run = ready_run(tmp_path)
     odd = {**GOOD, "outputs": ["Paris", "", "x"], "programs": ["/usr/bin/python3.12", "/bin/curl"]}
     found = gpu(tmp_path, run, FakeHost(result=odd))
     assert found["prompts"][0] is Status.WARNING
     assert "empty answer to prompt(s) 2" in found["prompts"][1]
-    assert found["activity"] == (Status.WARNING, "unexpected program(s) ran in the container: curl")
-    assert run.step("gpu-test").status is Status.WARNING
+    assert found["activity"] == (Status.FAILED, "unexpected program(s) ran in the container: curl")
+    assert run.step("gpu-test").status is Status.FAILED
 
 
 def test_a_network_interface_fails(tmp_path: Path) -> None:
@@ -615,10 +615,10 @@ def test_the_harness_watches_programs(tmp_path: Path) -> None:
     assert problems and problems[0].startswith("cannot list processes")
 
 
-def test_an_unwatched_container_is_a_warning(tmp_path: Path) -> None:
+def test_an_unwatched_container_fails(tmp_path: Path) -> None:
     run = ready_run(tmp_path)
     found = gpu(tmp_path, run, FakeHost(result={**GOOD, "watch_error": "cannot list processes"}))
-    assert found["activity"][0] is Status.WARNING
+    assert found["activity"][0] is Status.FAILED
 
 
 def test_a_failed_load_shows_the_container_log(tmp_path: Path) -> None:
