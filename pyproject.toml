@@ -50,6 +50,8 @@ dev = [
     "lazaret-ml[promote]",
     "lazaret-ml[review]",
     "cyclonedx-python-lib[json-validation]>=11",
+    # Builds sample ONNX files for the tests; Lazaret itself reads ONNX without it.
+    "onnx>=1.17",
     "ruff>=0.14",
     "mypy>=1.13",
     "pytest>=8.0",
