@@ -58,9 +58,16 @@ one link of that chain at some cost to file reads. To update an existing install
 the two `runsc install` lines in `scripts/setup-wsl-sandbox.sh` and restart Docker.
 
 gVisor also reports what happens inside each container to Lazaret: programs started,
-processes created, network connections and file opens. Starting any program, connecting
-anywhere but the proxy, writing outside quarantine or reading secrets fails the run. The
-self-test's own probes must show up in that report, so a monitor that sees nothing fails too.
+processes created, network connections, file opens, and attempts to change user, chroot or
+ptrace. Starting any program, connecting anywhere but the proxy, writing outside quarantine,
+reading secrets or any of those attempts fails the run. The one program a scanner may start
+is the image's own `/usr/bin/uname -p`, checked by path, SHA-256 and command line. Paths are
+folded (`..`, `.`, repeated slashes) before they are checked. The self-test's own probes must
+show up in that report, so a monitor that sees nothing fails too, and the installed
+`gvisor-trace.json` must trace everything this version expects.
+
+gVisor does not apply `noexec` to a bind mount, so before each container starts, Lazaret
+clears the exec bits on every file in quarantine. `/tmp` is a `noexec` tmpfs.
 
 ## Remote code and kernels
 
@@ -111,7 +118,7 @@ end to end with nothing after them, and a shard index that matches the shards.
 | `modelscan` | critical or high findings | medium findings |
 | `modelaudit` | critical findings | warnings |
 | `gguf-radar` | malicious verdicts | suspicious or incomplete verdicts |
-| `fickling` | overtly malicious code, or an unsafe import | an unsafe-listed import from an ML library, an import outside its ML allowlist, a malformed pickle |
+| `fickling` | overtly malicious code, an unsafe import, or a known gadget in an ML library (such as `numpy.f2py.crackfortran.myeval` or `torch.hub`) | another unsafe-listed import from an ML library, an import outside its ML allowlist, a malformed pickle |
 | `coverage` | a weight file not read by every check its format needs | a left-out file that was not scanned |
 
 Pickle files need ModelScan, ModelAudit and fickling, safetensors need the header check and ModelAudit,
