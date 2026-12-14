@@ -5,6 +5,14 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The GPU test watches the serving container from the host. `bpftrace` records every
+  program started in the container's cgroup, where code in the container cannot hide or
+  fake it. The `activity` check fails if the host monitor cannot watch: `bpftrace`
+  missing or not root, lost events, or the container's start never seen. Rented machines
+  install `bpftrace` at boot. A `local` GPU needs `bpftrace` and passwordless `sudo` for it.
+
 ## [0.41.1] - 2026-12-15
 
 ### Fixed
