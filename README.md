@@ -459,9 +459,9 @@ is `storage.provider` and `storage.region` from `lazaret.yaml`, or `--provider` 
   `--oidc-issuer` for Sigstore, and covers every file in `model/`, `.gitattributes`
   included. Without these options the signer comes from `signing.public_key_file` or
   `signing.identity` in `lazaret.yaml`; with neither, the check fails as a setup problem.
-- The signed manifest names this model and commit, was written by a normal-mode run with
-  no failed, skipped or pending step, and lists exactly the files in `model/` with their
-  hashes.
+- The signed manifest names this model and commit, was written by a normal-mode run in
+  which every step passed or warned (a step missing from the manifest fails), and lists
+  exactly the files in `model/` with their hashes.
 - The signed provenance names this repo and commit as its source, was written by a
   normal-mode run, and lists exactly the promoted files with their hashes, plus the
   manifest's hash. Models promoted before 0.26.0 have no provenance and fail this check.
@@ -469,13 +469,35 @@ is `storage.provider` and `storage.region` from `lazaret.yaml`, or `--provider` 
 It exits 1 unless every check passes. With `--to`, the verified copy is kept there, and
 removed if anything fails.
 
+### What verify proves, and what it does not
+
+`verify` proves that the files are exactly what a Lazaret promote step signed with your
+key (or Sigstore identity), and that the manifest and provenance signed with them say
+every step passed or warned. It does not prove more than that:
+
+- The manifest and provenance are written and signed by the same promote step, with the
+  same key or identity as the model. They are Lazaret's own account of its run, not
+  evidence from anyone else. Whoever can sign as that key or identity can produce a
+  folder that verifies, whatever happened to the model. In SLSA terms this is about
+  Build Level 1: provenance exists, but nothing outside Lazaret vouches for it.
+- It does not run any check again. It trusts what the run recorded.
+- A promoted model had no failed check and every warning signed off. That is not the
+  same as safe: each check has limits, described in its own section above, and the
+  evaluation below shows what they were tested against.
+- Approvals in the manifest are names, not signatures. See
+  [Approving and rejecting](#approving-and-rejecting).
+
+So keep the signing key or identity with the promote step only, and treat `verify` as
+proof that the model is the one your gate passed, not as an independent audit.
+
 ## Evaluation
 
 `lazaret bench` runs a synthetic attack corpus and a set of clean models through the
 pipeline. In the latest run Lazaret stopped 19 of 19 attack samples and flagged
 0 of 3 clean controls; 2 of 6 real clean models passed with nothing to sign off.
-The corpus is small and synthetic, and was written alongside the defences, so it shows
-that each defence works on a clear case, not coverage against real attacks. See
+The corpus is small and synthetic, and was written by the same author as the defences,
+alongside them, so it shows that each defence works on a clear case, not coverage
+against real attacks or a fair comparison with other tools. See
 [docs/evaluation.md](docs/evaluation.md) for the method, the tables and the limits; the
 numbers come from [docs/results/](docs/results/).
 
@@ -576,9 +598,13 @@ warning needs `approvals.required` sign-offs from different people.
 - If a warning changes later, for example because a check is run again, earlier
   approvals of it stop counting and `status` says so.
 - Both commands read the run back with its MAC checked, so `LAZARET_STATE_KEY` must be
-  set. `--by` is a name you give, not a login: who can approve comes down to who can
-  write the run folder and holds the state key.
-- Approvals and their reasons go into the manifest when the model is promoted.
+  set.
+- Approvals are not authenticated. `--by` is a name you give, not a login, and nothing
+  signs an approval: anyone who can write the run folder and holds the state key can
+  approve under any listed name. `approvals.required` above 1 only helps if those
+  people do not share that access.
+- Approvals and their reasons go into the manifest when the model is promoted, as
+  recorded, not as proof of who gave them.
 
 ### Web UI
 
