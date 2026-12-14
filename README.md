@@ -121,9 +121,17 @@ read-only, and the scanners are pinned by hash in the worker image. Lazaret also
 safetensors headers itself: sane header, known dtypes, sizes that match shapes, tensors packed
 end to end with nothing after them, and a shard index that matches the shards.
 
+The data files (JSON, text, chat templates and SentencePiece `tokenizer.model`) are
+promoted as they are, so Lazaret checks them strictly too: every reader must see the same
+thing in them. JSON must be UTF-8 with no byte order mark, no key twice in one object, no `NaN`
+or `Infinity`, no unpaired surrogates, and no deeper than 128 levels. Text must be UTF-8
+with no NUL. A SentencePiece model must be well-formed protobuf to the last byte, with only
+the fields that message has, every piece a UTF-8 string of a known type, no piece twice and
+exactly one unknown piece. Any other data file fails: there is no check for it.
+
 | Check | Fails on | Warns on |
 | --- | --- | --- |
-| `headers` | any malformed safetensors header or shard index; for ONNX, see below | ONNX contrib ops, unused initializers or external bytes, unread external data |
+| `headers` | any malformed safetensors header or shard index; a data file that breaks the rules above; for ONNX, see below | ONNX contrib ops, unused initializers or external bytes, unread external data; control characters or a byte order mark in a text file |
 | `modelscan` | critical or high findings | medium findings |
 | `modelaudit` | critical findings | warnings |
 | `gguf-radar` | malicious verdicts | suspicious or incomplete verdicts |
@@ -132,7 +140,7 @@ end to end with nothing after them, and a shard index that matches the shards.
 
 Pickle files need ModelScan, ModelAudit and fickling, safetensors need the header check and ModelAudit,
 and GGUF needs gguf-radar and ModelAudit. ONNX models need the header check and ModelAudit,
-and their external data files the header check. A scanner that errors, times out or prints
+and their external data files the header check, like every kept data file. A scanner that errors, times out or prints
 something unreadable fails. Left-out files in other runtimes' formats are scanned by
 ModelAudit, and a finding in one fails the run. TensorBoard training logs
 (`events.out.tfevents.*`) are left out and listed too, but never downloaded or scanned,
@@ -682,7 +690,7 @@ the run. It uses the same code as `approve` and `reject`, so the same rules appl
 | `src/lazaret_ml/` | `cli.py` (commands), `config.py`, `runs.py` (run state), `decisions.py` (approve, reject) |
 | `src/lazaret_ml/hub/` | Hugging Face Hub client, model references |
 | `src/lazaret_ml/steps/` | the pipeline steps: `resolve`, `download`, `scan` (with `scanners`), `template_check`, `weight_diff`, `rebuild`, `promote` |
-| `src/lazaret_ml/formats/` | strict readers and writers: safetensors `headers`, `tensors` (and PyTorch checkpoints), `gguf_file`, `gguf_meta` |
+| `src/lazaret_ml/formats/` | strict readers and writers: safetensors `headers`, `tensors` (and PyTorch checkpoints), `gguf_file`, `gguf_meta`, `onnx_file`, `data_files` |
 | `src/lazaret_ml/sandbox/` | `docker.py` (containers under gVisor), `monitor.py`, `proxy.py` (egress proxy) |
 | `src/lazaret_ml/worker/` | code that runs inside the sandbox: `main.py` (jobs), `rebuild`, `templates`, `weightdiff` |
 | `src/lazaret_ml/trust/` | `bucket.py` (trusted bucket), `manifest.py` (CycloneDX ML-BOM), `provenance.py` (SLSA), `verify.py` |

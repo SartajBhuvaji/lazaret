@@ -251,6 +251,7 @@ class FakeSandbox:
     hash_result: dict[str, Any] | None = None
     headers_result: dict[str, Any] | None = None
     onnx_result: dict[str, Any] | None = None
+    data_files_result: dict[str, Any] | None = None
     onnx_load_result: dict[str, Any] | None = None
     templates_result: dict[str, Any] | None = None
     rebuild_result: dict[str, Any] | None = None
@@ -336,6 +337,17 @@ class FakeSandbox:
             }
             events = [Event("start", "h" * 64, "python")]
             return TaskOutput(result, monitor=MonitorReport(events=events), container_id="h" * 64)
+        if job["task"] == "data-files":
+            result = self.data_files_result or {
+                "task": "data-files",
+                "ok": True,
+                "files": [
+                    {"path": p, "ok": True, "format": "", "errors": [], "warnings": []}
+                    for p in job["files"]
+                ],
+            }
+            events = [Event("start", "d" * 64, "python")]
+            return TaskOutput(result, monitor=MonitorReport(events=events), container_id="d" * 64)
         if job["task"] == "onnx-load":
             result = self.onnx_load_result or {
                 "task": "onnx-load",

@@ -6,15 +6,18 @@ no network and quarantine mounted read-only. Checks:
 - ``sandbox``: the self-test passes with a read-only quarantine and no network, and the
   monitor sees its probes.
 - ``headers``: Lazaret's own strict format checks: safetensors headers (and shard index),
-  and ONNX models with their external data (see :mod:`lazaret_ml.formats.onnx_file`).
-  Contrib ops, initializers nothing reads, external bytes no tensor uses and external
-  data files no model reads are warnings.
+  ONNX models with their external data (see :mod:`lazaret_ml.formats.onnx_file`), and
+  the data files promoted as they are: JSON, text and SentencePiece models (see
+  :mod:`lazaret_ml.formats.data_files`). Contrib ops, initializers nothing reads,
+  external bytes no tensor uses, external data files no model reads, and control
+  characters in a text file are warnings.
 - ``modelscan``, ``modelaudit``, ``gguf-radar``, ``fickling``: each scanner's findings. A threat fails
   the run, a suspicious result is a warning that needs sign-off. A scanner that errors,
   times out or prints something unreadable fails.
 - ``coverage``: every kept weight file was read by the checks its format needs: pickle
   by ModelScan, ModelAudit and fickling, safetensors and ONNX by the header check and
-  ModelAudit, ONNX external data by the header check, GGUF by gguf-radar and ModelAudit. A gap fails. Left-out files (other runtimes' copies) need
+  ModelAudit, ONNX external data by the header check, GGUF by gguf-radar and ModelAudit,
+  and every kept data file by the header check. A gap fails. Left-out files (other runtimes' copies) need
   ModelAudit; one that was not scanned is a warning, and a finding in one fails the run
   like any other. ``training_args.bin`` is left out too, but needs every pickle scanner
   like a kept pickle. It is never promoted, so a scanner's warning on it (the Trainer
@@ -50,6 +53,7 @@ from lazaret_ml.steps.resolve import (
 from lazaret_ml.steps.scanners import SCANNERS, Finding, Scanner, ScanReport
 
 HEADERS = "headers"
+DATA_KIND = "data"
 CHECKS = ("sandbox", HEADERS, *(s.name for s in SCANNERS), "coverage", "activity")
 # What each kept weight format must be read by.
 REQUIRED = {
@@ -59,6 +63,7 @@ REQUIRED = {
     ONNX_KIND: (HEADERS, "modelaudit"),
     ONNX_DATA_KIND: (HEADERS,),
     TRAINING_ARGS_KIND: ("modelscan", "modelaudit", "fickling"),
+    DATA_KIND: (HEADERS,),
 }
 LEFT_OUT_REQUIRED = ("modelaudit",)
 SHOWN = 5
@@ -206,14 +211,15 @@ def _headers(
     activity: _Activity,
     covered: dict[str, set[str]],
 ) -> _Outcome:
-    """Lazaret's own format checks: safetensors headers, then ONNX models."""
+    """Lazaret's own format checks: safetensors headers, ONNX models, then data files."""
     parts = [
         _safetensors(files, sandbox, quarantine, activity, covered),
         _onnx(files, sandbox, quarantine, activity, covered),
+        _data_files(files, sandbox, quarantine, activity, covered),
     ]
     found = [p for p in parts if p is not None]
     if not found:
-        return _Outcome(Status.PASSED, "no safetensors or ONNX files")
+        return _Outcome(Status.PASSED, "no safetensors, ONNX or data files")
     for status in (Status.FAILED, Status.WARNING):
         bad = [p for p in found if p.status is status]
         if bad:
@@ -312,6 +318,49 @@ def _onnx(
     if problems or result.get("ok") is not True:
         return _Outcome(Status.FAILED, "; ".join(problems[:SHOWN] or ["ONNX check not ok"]))
     head = f"{len(models)} ONNX model(s), {tensors} tensors, valid"
+    if warnings:
+        return _Outcome(Status.WARNING, f"{head}; {listed(warnings)}", items=warnings)
+    return _Outcome(Status.PASSED, head)
+
+
+def _data_files(
+    files: list[PinnedFile],
+    sandbox: Sandbox,
+    quarantine: Path,
+    activity: _Activity,
+    covered: dict[str, set[str]],
+) -> _Outcome | None:
+    """Strict checks of the kept data files, which are promoted as they are."""
+    paths = [f.path for f in files if not f.left_out and f.kind == DATA_KIND]
+    if not paths:
+        return None
+    output = sandbox.run_task(
+        {"task": "data-files", "files": paths}, quarantine, egress=False, read_only=True
+    )
+    activity.add("data-files", output.monitor, output.container_id)
+    result = output.result
+    if output.error or not isinstance(result, dict) or not isinstance(result.get("files"), list):
+        return _Outcome(
+            Status.FAILED, f"data file check did not finish: {output.error or 'no result'}"
+        )
+    problems: list[str] = []
+    warnings: list[str] = []
+    seen: set[str] = set()
+    for item in result["files"]:
+        if not isinstance(item, dict) or item.get("path") not in paths:
+            return _Outcome(Status.FAILED, "data file check result is malformed")
+        path = str(item["path"])
+        seen.add(path)
+        covered[path].add(HEADERS)
+        if item.get("ok") is not True:
+            errors = item.get("errors") or ["not ok"]
+            problems.append(f"{path}: {'; '.join(str(e) for e in errors[:2])}")
+        warnings.extend(f"{path}: {w}" for w in item.get("warnings", []))
+    if seen != set(paths):
+        return _Outcome(Status.FAILED, "data file check skipped a file")
+    if problems or result.get("ok") is not True:
+        return _Outcome(Status.FAILED, "; ".join(problems[:SHOWN] or ["data file check not ok"]))
+    head = f"{len(paths)} data file(s) strictly valid"
     if warnings:
         return _Outcome(Status.WARNING, f"{head}; {listed(warnings)}", items=warnings)
     return _Outcome(Status.PASSED, head)
@@ -430,7 +479,7 @@ def _coverage(run: RunState, files: list[PinnedFile], covered: dict[str, set[str
     weights = sum(
         1
         for f in files
-        if f.kind in REQUIRED and f.kind not in {TRAINING_ARGS_KIND, ONNX_DATA_KIND}
+        if f.kind in REQUIRED and f.kind not in {TRAINING_ARGS_KIND, ONNX_DATA_KIND, DATA_KIND}
     )
     if gaps:
         return _Outcome(Status.FAILED, "not fully scanned: " + "; ".join(gaps[:SHOWN]))
