@@ -310,7 +310,11 @@ def test_download_not_passed(tmp_path: Path) -> None:
 def test_sandbox_setup_error(tmp_path: Path) -> None:
     sandbox = FakeSandbox(setup_error="docker is not running")
     run = check(tmp_path, {"tokenizer_config.json": tokenizer_config(CHATML)}, sandbox=sandbox)
-    assert statuses(run) == dict.fromkeys(CHECKS, Status.FAILED)
+    # The tokenizer is read as data on the host, so it still runs.
+    assert statuses(run) == {
+        **dict.fromkeys(CHECKS, Status.FAILED),
+        "tokenizer": Status.PASSED,
+    }
     assert details(run)["sandbox"] == "setup: docker is not running"
 
 

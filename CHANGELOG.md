@@ -5,6 +5,14 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Tokenizer check in step 4: the tokenizer files are compared with the base model's.
+  A token moved to another id fails; rewrite rules, invisible characters, clashing ids,
+  missing special tokens, removed tokens and changed settings are warnings.
+- The Hub client can fetch a small LFS file from the Hub's CDN when given its sha256,
+  and checks the bytes against it.
+
 ## [0.22.1] - 2026-12-14
 
 ### Fixed

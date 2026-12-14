@@ -129,7 +129,14 @@ class FakeHub:
             raise self.link_error
         return self.signed.get(path, f"https://us.aws.cdn.hf.co/x/{path}?sig=1")
 
-    def fetch_small(self, repo_id: str, commit: str, path: str, max_bytes: int) -> bytes:
+    def fetch_small(
+        self,
+        repo_id: str,
+        commit: str,
+        path: str,
+        max_bytes: int,
+        lfs_sha256: str | None = None,
+    ) -> bytes:
         self.calls.append(("fetch_small", path))
         if path in self.missing:
             raise HubError("not_found", f"{path} not found")

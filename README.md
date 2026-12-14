@@ -14,7 +14,7 @@ promotion.
 1. Resolve and pin: exact commit, author, licence and file formats, with nothing downloaded
 2. Download into quarantine, in a sandbox, with every SHA256 checked
 3. Static scans: ModelScan, ModelAudit, fickling, gguf-radar, safetensors header validation
-4. Chat template check
+4. Chat template and tokenizer check
 5. Weight diff against the base model, for fine-tunes
 6. Behaviour test on a throwaway GPU machine
 7. Rebuild: pickle to safetensors, GGUF in canonical form, tensor hashes unchanged
@@ -138,6 +138,23 @@ report lists any text the template adds besides the messages and special tokens,
 hidden system prompt, so the approver sees it. A lint finding of a threat, or a render that
 the Jinja sandbox blocked, fails the run in every case. Template texts are saved to
 `runs/<id>/templates/` for review.
+
+## Tokenizers
+
+The `tokenizer` check (step 4) reads the tokenizer files (`tokenizer.json`,
+`tokenizer_config.json`, `special_tokens_map.json`, `added_tokens.json`, `vocab.json`,
+`merges.txt`, `vocab.txt`) as data, and compares them with the base model's tokenizer
+when the card names a base (or a PEFT adapter's pinned base). Changing a tokenizer changes
+what the model reads and writes without touching a weight.
+
+| Fails on | Warns on | Notes |
+| --- | --- | --- |
+| a token the base also has, under a different id | a `Replace` rule that does more than swap or collapse whitespace and is not in the base; invisible characters in an added or special token; one id given to two tokens; a special token in no vocabulary; base tokens that are gone; merges or tokenizer settings that differ from the base; a `tokenizer.model` that differs from the base's | added tokens, changed special tokens |
+
+`tokenizer.model` (SentencePiece) is binary, so it is only compared with the base's by
+sha256; on its own, with no `tokenizer.json` next to it, it is a warning. A base whose files
+cannot be read (Hub unreachable, a gated base without `HF_TOKEN`) fails the check.
+Tokenizers inside GGUF files are not checked yet.
 
 ## PEFT adapters
 
