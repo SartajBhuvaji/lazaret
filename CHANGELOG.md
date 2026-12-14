@@ -5,6 +5,15 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A strict ONNX reader and writer (`formats/onnx_file.py`), the first part of promoting
+  ONNX models. It decodes against a fixed copy of the ONNX schema, without the `onnx`
+  package, and refuses unknown fields, repeated single fields and unsupported features.
+  It fails custom op domains, external data that leaves the model folder or runs past
+  its file, and tensors whose data does not match their shape; onnxruntime contrib ops,
+  unused initializers and unused external bytes are warnings. Not used by any step yet.
+
 ## [0.28.0] - 2026-12-14
 
 ### Added
