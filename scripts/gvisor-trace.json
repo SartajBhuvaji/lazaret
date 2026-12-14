@@ -139,6 +139,66 @@
         "optional_fields": [
           "fd_path"
         ]
+      },
+      {
+        "name": "syscall/setuid/enter",
+        "context_fields": [
+          "container_id",
+          "process_name",
+          "group_id",
+          "parent_thread_group_id",
+          "cwd"
+        ]
+      },
+      {
+        "name": "syscall/setgid/enter",
+        "context_fields": [
+          "container_id",
+          "process_name",
+          "group_id",
+          "parent_thread_group_id",
+          "cwd"
+        ]
+      },
+      {
+        "name": "syscall/setresuid/enter",
+        "context_fields": [
+          "container_id",
+          "process_name",
+          "group_id",
+          "parent_thread_group_id",
+          "cwd"
+        ]
+      },
+      {
+        "name": "syscall/setresgid/enter",
+        "context_fields": [
+          "container_id",
+          "process_name",
+          "group_id",
+          "parent_thread_group_id",
+          "cwd"
+        ]
+      },
+      {
+        "name": "syscall/chroot/enter",
+        "context_fields": [
+          "container_id",
+          "process_name",
+          "group_id",
+          "parent_thread_group_id",
+          "cwd"
+        ]
+      },
+      {
+        "name": "syscall/ptrace/enter",
+        "context_fields": [
+          "container_id",
+          "process_name",
+          "group_id",
+          "parent_thread_group_id",
+          "cwd"
+        ]
       }
     ],
     "sinks": [

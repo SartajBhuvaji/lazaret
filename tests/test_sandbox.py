@@ -1,7 +1,9 @@
 """The Docker sandbox runner, with a fake docker CLI. No containers run here."""
 
 import json
+import stat
 import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import ClassVar
@@ -15,6 +17,7 @@ from lazaret_ml.sandbox.docker import (
     Completed,
     DockerSandbox,
     SandboxSetupError,
+    clear_exec_bits,
     default_image,
     dockerfile,
     host_nameservers,
@@ -503,3 +506,35 @@ def test_read_only_task_mounts_quarantine_read_only(tmp_path: Path) -> None:
     docker = FakeDocker()
     sandbox(docker).run_task({"task": "headers"}, tmp_path, False, read_only=True)
     assert f"--volume={tmp_path.resolve()}:/quarantine:ro" in docker.find("run")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no exec bits on Windows")
+def test_clear_exec_bits(tmp_path: Path) -> None:
+    (tmp_path / "files" / "sub").mkdir(parents=True)
+    run = tmp_path / "files" / "sub" / "run.sh"
+    run.write_text("#!/bin/sh\n", encoding="utf-8")
+    run.chmod(0o4755)
+    plain = tmp_path / "files" / "model.bin"
+    plain.write_bytes(b"x")
+    plain.chmod(0o640)
+    link = tmp_path / "files" / "link"
+    link.symlink_to(run)
+    clear_exec_bits(tmp_path)
+    assert run.stat().st_mode & 0o7777 == 0o644
+    assert plain.stat().st_mode & 0o7777 == 0o640
+    assert (tmp_path / "files" / "sub").stat().st_mode & 0o111
+    assert link.is_symlink()
+
+
+def test_clear_exec_bits_failure_is_a_setup_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "x").write_bytes(b"x")
+
+    def refuse(self: Path, mode: int) -> None:
+        raise PermissionError("no")
+
+    monkeypatch.setattr(Path, "chmod", refuse)
+    monkeypatch.setattr(stat, "S_IMODE", lambda mode: 0o755)
+    with pytest.raises(SandboxSetupError, match="exec bits"):
+        clear_exec_bits(tmp_path)

@@ -25,6 +25,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
@@ -341,6 +342,7 @@ class DockerSandbox:
         socket_path = self.monitor_socket()
         name = f"lazaret-{secrets.token_hex(4)}"
         quarantine.mkdir(parents=True, exist_ok=True)
+        clear_exec_bits(quarantine)
         job_dir = Path(tempfile.mkdtemp(prefix="lazaret-job-"))
         network = "none"
         proxy_name = f"{name}-proxy"
@@ -517,6 +519,24 @@ LABEL org.opencontainers.image.title="lazaret worker" lazaret.version="{__versio
     org.opencontainers.image.source="https://github.com/SartajBhuvaji/lazaret"
 USER {NOBODY}:{NOBODY}
 """
+
+
+def clear_exec_bits(root: Path) -> None:
+    """Make every file in quarantine non-executable before a container sees it.
+
+    gVisor does not apply ``noexec`` to a bind mount, but it does check mode bits, so a
+    downloaded file cannot be run, and a read-only quarantine cannot be changed. A
+    program started anyway is still a monitor finding. Links are left alone.
+    """
+    try:
+        for folder, _dirs, names in os.walk(root):
+            for name in names:
+                path = Path(folder, name)
+                mode = path.lstat().st_mode
+                if stat.S_ISREG(mode) and stat.S_IMODE(mode) & 0o7111:
+                    path.chmod(stat.S_IMODE(mode) & 0o666)
+    except OSError as exc:
+        raise SandboxSetupError(f"cannot clear exec bits in quarantine: {exc}") from None
 
 
 def _read_cid(path: Path) -> str:

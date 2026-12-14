@@ -5,6 +5,22 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- The activity monitor matches the one program a scanner may start (`uname -p`) by path and
+  SHA-256 as well as command line, so the same command line run from quarantine or `/tmp`
+  fails the run.
+- File paths are folded (`..`, `.`, repeated slashes) and relative paths resolved against
+  the working folder before the monitor checks them.
+- The monitor also traces setuid, setgid, setresuid, setresgid, chroot and ptrace; any of
+  them fails the run. The sandbox check fails when the installed `gvisor-trace.json` is
+  missing trace points this version needs: reinstall it from `scripts/`.
+- Exec bits are cleared on quarantine files before each container starts, since gVisor
+  does not apply `noexec` to a bind mount.
+- fickling findings that import known code-running gadgets in ML libraries (numpy f2py and
+  testing helpers, `numpy.load`, `torch.hub`, `torch.load`, torch's JIT `execWrapper` and
+  others) fail the run instead of being lowered to a warning.
+
 ## [0.32.0] - 2026-12-14
 
 ### Security
