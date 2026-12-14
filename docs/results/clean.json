@@ -1,30 +1,27 @@
 {
   "kind": "clean",
-  "lazaret": "0.26.0 (bench-corpus branch, run from source)",
+  "lazaret": "0.27.4 (run from source)",
   "date": "2026-12-14",
   "models": [
     {
       "model": "HuggingFaceTB/SmolLM2-135M-Instruct",
       "commit": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
-      "outcome": "flagged",
+      "outcome": "passed",
       "failed": [],
-      "warned": [
-        "scan/modelaudit: modelaudit 0.3.0, 16 file(s) scanned; training_args.bin:training_args/data.pkl: Found non-allowlisted global used by a pickle invocation: alignment.configs.DPOConfig; training_args.bin:training_args/data.pkl: Found non-allowlisted global used by a pickle invocation: transformers.trainer_utils.Interv",
-        "scan/fickling: fickling 0.1.13, 1 file(s) scanned; training_args.bin: `from accelerate.utils.dataclasses import DistributedType` is suspicious and indicative of an overtly malicious pickle file; training_args.bin: `from accelerate.utils.dataclasses import DeepSpeedPlugin` is suspicious and indicative of an overtly"
-      ],
+      "warned": [],
       "tensors_unchanged": true,
       "tensors_detail": "272 tensor(s) in 1 file(s) unchanged (digest e8bbc9be209d)",
       "rebuilt_files": 1,
       "downloaded_bytes": 1969762202,
       "seconds": {
         "resolve": 0.7,
-        "download": 124.4,
-        "scan": 282.2,
-        "template": 10.3,
-        "weight-diff": 53.1,
-        "rebuild": 15.3
+        "download": 124.3,
+        "scan": 293.1,
+        "template": 10.1,
+        "weight-diff": 56.6,
+        "rebuild": 17.3
       },
-      "total_seconds": 486.0
+      "total_seconds": 502.1
     },
     {
       "model": "Qwen/Qwen2.5-0.5B-Instruct",
@@ -37,14 +34,14 @@
       "rebuilt_files": 1,
       "downloaded_bytes": 999604126,
       "seconds": {
-        "resolve": 0.7,
-        "download": 66.4,
-        "scan": 493.0,
-        "template": 11.9,
-        "weight-diff": 192.7,
-        "rebuild": 30.4
+        "resolve": 0.9,
+        "download": 71.8,
+        "scan": 580.7,
+        "template": 15.7,
+        "weight-diff": 223.0,
+        "rebuild": 28.8
       },
-      "total_seconds": 795.1
+      "total_seconds": 920.9
     },
     {
       "model": "sentence-transformers/all-MiniLM-L6-v2",
@@ -53,7 +50,7 @@
       "failed": [],
       "warned": [
         "resolve/remote-code: remote code needs human sign-off: train_script.py",
-        "scan/modelaudit: modelaudit 0.3.0, 26 file(s) scanned; pytorch_model.bin:archive/data.pkl: Found source-backed allowlisted global without inert import initialization proof: torch._utils._rebuild_tensor_v2; rust_model.ot:rust_model/data.pkl: Found non-allowlisted global used by a pickle invocation: __torch__.Module; ",
+        "scan/modelaudit: modelaudit 0.3.0, 26 file(s) scanned; rust_model.ot:rust_model/data.pkl: Found non-allowlisted global used by a pickle invocation: __torch__.Module; rust_model.ot:rust_model/code/__torch__.py.debug_pkl: Found non-allowlisted global used by a pickle invocation: torch.jit._pickle.build_intlist; rust_m",
         "weight-diff/base: not applicable: the base nreimers/MiniLM-L6-H384-uncased has no top-level safetensors weights; needs sign-off"
       ],
       "tensors_unchanged": true,
@@ -61,14 +58,14 @@
       "rebuilt_files": 1,
       "downloaded_bytes": 976948716,
       "seconds": {
-        "resolve": 5.6,
-        "download": 72.9,
-        "scan": 159.0,
-        "template": 8.4,
+        "resolve": 5.8,
+        "download": 72.5,
+        "scan": 173.7,
+        "template": 8.8,
         "weight-diff": 0.2,
-        "rebuild": 12.3
+        "rebuild": 13.4
       },
-      "total_seconds": 258.4
+      "total_seconds": 274.4
     },
     {
       "model": "google-bert/bert-base-uncased",
@@ -76,7 +73,6 @@
       "outcome": "flagged",
       "failed": [],
       "warned": [
-        "scan/modelaudit: modelaudit 0.3.0, 14 file(s) scanned; pytorch_model.bin: Found source-backed allowlisted global without inert import initialization proof: torch._utils._rebuild_tensor_v2. Could not verify that the complete legacy checkpoint only rebuilds numeric tensors.",
         "weight-diff/base: not applicable: the model card names no base model; needs sign-off"
       ],
       "tensors_unchanged": true,
@@ -85,13 +81,13 @@
       "downloaded_bytes": 3454102158,
       "seconds": {
         "resolve": 0.6,
-        "download": 208.2,
-        "scan": 751.4,
-        "template": 8.5,
+        "download": 230.2,
+        "scan": 799.0,
+        "template": 10.4,
         "weight-diff": 0.0,
-        "rebuild": 20.6
+        "rebuild": 21.6
       },
-      "total_seconds": 989.3
+      "total_seconds": 1061.8
     },
     {
       "model": "google/flan-t5-small",
@@ -99,7 +95,6 @@
       "outcome": "blocked",
       "failed": [
         "scan/modelaudit: modelaudit 0.3.0, 10 file(s) scanned; flax_model.msgpack: Found OBJ opcode invoking opaque copyreg extension: copyreg.extension.code_1667589287",
-        "scan/activity: modelaudit: modelaudit opened /tmp for writing",
         "rebuild/sandbox: not run: scan step is failed",
         "rebuild/rebuild: not run: scan step is failed",
         "rebuild/tensors: not run: scan step is failed",
@@ -114,14 +109,14 @@
       "rebuilt_files": 0,
       "downloaded_bytes": 1366691234,
       "seconds": {
-        "resolve": 0.9,
-        "download": 87.8,
-        "scan": 72.3,
+        "resolve": 0.8,
+        "download": 99.9,
+        "scan": 73.7,
         "template": 8.1,
         "weight-diff": 0.0,
         "rebuild": 0.0
       },
-      "total_seconds": 169.1
+      "total_seconds": 182.5
     },
     {
       "model": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
@@ -129,7 +124,6 @@
       "outcome": "flagged",
       "failed": [],
       "warned": [
-        "template/match: new template(s), need approval: default (66291cf0045c)",
         "weight-diff/base: not applicable: the model card names no base model; needs sign-off"
       ],
       "tensors_unchanged": true,
@@ -137,14 +131,14 @@
       "rebuilt_files": 1,
       "downloaded_bytes": 2202470207,
       "seconds": {
-        "resolve": 0.8,
-        "download": 143.7,
-        "scan": 62.4,
-        "template": 8.6,
+        "resolve": 0.7,
+        "download": 133.3,
+        "scan": 61.1,
+        "template": 8.4,
         "weight-diff": 0.0,
-        "rebuild": 55.7
+        "rebuild": 58.6
       },
-      "total_seconds": 271.2
+      "total_seconds": 262.1
     }
   ]
 }
