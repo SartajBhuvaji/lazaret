@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.39.1] - 2026-12-14
+
 ### Changed
 
 - The README and the example config recommend a throwaway cloud machine
