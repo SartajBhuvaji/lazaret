@@ -361,7 +361,11 @@ def activity_run(tmp_path: Path, events: list[Event], scanner: str = "modelaudit
     return run
 
 
-UNAME = {"path": "/usr/bin/uname", "argv": ["uname", "-p"]}
+UNAME = {
+    "path": "/usr/bin/uname",
+    "argv": ["uname", "-p"],
+    "sha256": "458ea035850a5802a46ceb931e2864f9649a9030f43342156c54768f7ffddb3e",
+}
 
 
 @pytest.mark.parametrize("scanner", ["modelscan", "modelaudit"])
@@ -461,7 +465,19 @@ def test_a_plain_pytorch_file_passes_fickling(tmp_path: Path) -> None:
     [
         ("OVERTLY_MALICIOUS", "OvertlyBadEval", "exec('x')", "fail"),
         ("LIKELY_OVERTLY_MALICIOUS", "UnsafeImports", "from os import system", "fail"),
-        ("LIKELY_OVERTLY_MALICIOUS", "UnsafeImports", "from torch.hub import load", "warn"),
+        ("LIKELY_OVERTLY_MALICIOUS", "UnsafeImports", "from torch.nn import Linear", "warn"),
+        ("LIKELY_OVERTLY_MALICIOUS", "UnsafeImports", "from torch.hub import load", "fail"),
+        ("LIKELY_UNSAFE", "NonStandardImports", "from torch.hub import load_state_dict", "fail"),
+        ("LIKELY_UNSAFE", "x", "from numpy.f2py.crackfortran import myeval", "fail"),
+        ("LIKELY_UNSAFE", "x", "from numpy.testing._private.utils import runstring", "fail"),
+        ("LIKELY_UNSAFE", "x", "from numpy import load", "fail"),
+        ("LIKELY_UNSAFE", "x", "from torch.jit.unsupported_tensor_ops import execWrapper", "fail"),
+        ("LIKELY_UNSAFE", "x", "from torch.utils.bottleneck.__main__ import run_cprofile", "fail"),
+        ("LIKELY_UNSAFE", "x", "from torch.serialization import load", "fail"),
+        ("LIKELY_UNSAFE", "x", "from numpy.core.multiarray import _reconstruct", "warn"),
+        ("LIKELY_UNSAFE", "x", "from torch._utils import _rebuild_tensor_v2", "warn"),
+        ("LIKELY_UNSAFE", "x", "from numpy import loadtxt", "warn"),
+        ("LIKELY_UNSAFE", "x", "from torch.hubby import x", "warn"),
         ("LIKELY_OVERTLY_MALICIOUS", "OvertlyBadEval", "from torch import x", "fail"),
         ("LIKELY_OVERTLY_MALICIOUS", "UnsafeImports", "from torchy import x", "fail"),
         ("LIKELY_UNSAFE", "MLAllowlist", "from mylib import Thing", "warn"),

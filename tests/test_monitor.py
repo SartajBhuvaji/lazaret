@@ -16,12 +16,14 @@ from lazaret_ml.sandbox.monitor import (
     Monitor,
     MonitorReport,
     MonitorSetupError,
+    Program,
     blind_reason,
     decode_event,
     decode_fields,
     decode_sockaddr,
     endpoint_from_config,
     findings,
+    normalise,
 )
 
 CID = "c" * 64
@@ -47,8 +49,9 @@ def field_bytes(number: int, value: bytes | str) -> bytes:
     return varint(number << 3 | 2) + varint(len(data)) + data
 
 
-def context(process: str = "python") -> bytes:
-    return field_bytes(1, field_bytes(6, CID) + field_bytes(9, process))
+def context(process: str = "python", cwd: str = "") -> bytes:
+    where = field_bytes(8, cwd) if cwd else b""
+    return field_bytes(1, field_bytes(6, CID) + where + field_bytes(9, process))
 
 
 def packet(message_type: int, body: bytes, dropped: int = 0) -> bytes:
@@ -117,6 +120,55 @@ def test_decode_open_joins_relative_paths() -> None:
     )
     event = decode_event(monitor.SYSCALL_OPEN, body)
     assert event.detail == {"path": "/quarantine/files/x", "flags": 0o101}
+
+
+def test_decode_open_resolves_against_the_working_folder() -> None:
+    body = context(cwd="/tmp") + field_bytes(6, "../etc/shadow") + field_int(7, 0)  # noqa: S108
+    event = decode_event(monitor.SYSCALL_OPEN, body)
+    assert event.detail == {"path": "/etc/shadow", "flags": 0}
+    assert findings([event]) == ["python read /etc/shadow"]
+
+
+@pytest.mark.parametrize(
+    ("path", "folded"),
+    [
+        ("/quarantine/../etc/passwd", "/etc/passwd"),
+        ("//etc//shadow", "/etc/shadow"),
+        ("/tmp/./x", "/tmp/x"),  # noqa: S108
+        ("/../../root/.ssh/id_rsa", "/root/.ssh/id_rsa"),
+        ("relative/x", "relative/x"),
+    ],
+)
+def test_normalise(path: str, folded: str) -> None:
+    assert normalise(path) == folded
+
+
+@pytest.mark.parametrize(
+    ("path", "found"),
+    [
+        ("/quarantine/../etc/passwd", "python opened /etc/passwd for writing"),
+        ("/tmp/../usr/lib/x.so", "python opened /usr/lib/x.so for writing"),  # noqa: S108
+        ("/tmp/../root/.bashrc", "python opened /root/.bashrc for writing"),  # noqa: S108
+    ],
+)
+def test_dot_dot_does_not_escape_the_prefix_check(path: str, found: str) -> None:
+    body = context() + field_bytes(6, path) + field_int(7, 0o101)
+    assert findings([decode_event(monitor.SYSCALL_OPEN, body)]) == [found]
+
+
+@pytest.mark.parametrize(
+    ("message_type", "call"),
+    [
+        (monitor.SYSCALL_SETID, "setuid"),
+        (monitor.SYSCALL_SETRESID, "setresuid"),
+        (monitor.SYSCALL_CHROOT, "chroot"),
+        (monitor.SYSCALL_PTRACE, "ptrace"),
+    ],
+)
+def test_privileged_calls_are_findings(message_type: int, call: str) -> None:
+    event = decode_event(message_type, context())
+    assert event.kind == "privileged"
+    assert findings([event]) == [f"python called {call}"]
 
 
 def test_decode_unknown_type() -> None:
@@ -195,6 +247,25 @@ def test_endpoint_from_config(tmp_path: Path) -> None:
     config.write_text(json.dumps(relative), encoding="utf-8")
     with pytest.raises(MonitorSetupError, match="absolute"):
         endpoint_from_config(config)
+
+
+def test_an_old_trace_config_is_refused(tmp_path: Path) -> None:
+    repo_config = Path(__file__).parents[1] / "scripts" / "gvisor-trace.json"
+    old = json.loads(repo_config.read_text(encoding="utf-8"))
+    old["trace_session"]["points"] = [
+        p for p in old["trace_session"]["points"] if p["name"] != "syscall/ptrace/enter"
+    ]
+    config = tmp_path / "trace.json"
+    config.write_text(json.dumps(old), encoding="utf-8")
+    with pytest.raises(MonitorSetupError, match="does not trace syscall/ptrace/enter"):
+        endpoint_from_config(config)
+
+
+def test_packaged_and_script_trace_configs_match() -> None:
+    root = Path(__file__).parents[1]
+    assert (root / "scripts" / "gvisor-trace.json").read_bytes() == (
+        monitor.PACKAGED_CONFIG.read_bytes()
+    )
 
 
 def test_repo_trace_config_covers_what_findings_need() -> None:
@@ -300,7 +371,9 @@ def test_loopback_ipv6_probe_is_allowed() -> None:
     assert findings(listen) == ["x bound a socket to [::1]:8080"]
 
 
-UNAME = frozenset({("uname", "-p")})
+UNAME_SHA = "a" * 64
+UNAME = frozenset({Program("/usr/bin/uname", frozenset({UNAME_SHA}), ("uname", "-p"))})
+RAN = {"path": "/usr/bin/uname", "argv": ["uname", "-p"], "sha256": UNAME_SHA}
 
 
 def test_allowed_programs_and_their_processes() -> None:
@@ -309,7 +382,7 @@ def test_allowed_programs_and_their_processes() -> None:
         Event(
             "execve", CID, "modelscan", {"path": "/usr/local/bin/uname", "argv": ["uname", "-p"]}
         ),
-        Event("exec", CID, "modelscan", {"path": "/usr/bin/uname", "argv": ["uname", "-p"]}),
+        Event("exec", CID, "modelscan", RAN),
     ]
     assert findings(events, allowed_programs=UNAME) == []
     assert "created 1 new process(es)" in findings(events)
@@ -319,16 +392,33 @@ def test_extra_processes_beyond_allowed_programs_show() -> None:
     events = [
         Event("process", CID, "modelscan"),
         Event("process", CID, "modelscan"),
-        Event("exec", CID, "modelscan", {"path": "/usr/bin/uname", "argv": ["uname", "-p"]}),
+        Event("exec", CID, "modelscan", RAN),
     ]
     assert findings(events, allowed_programs=UNAME) == ["created 2 new process(es)"]
 
 
 def test_other_arguments_are_not_allowed() -> None:
-    event = Event("exec", CID, "x", {"path": "/usr/bin/uname", "argv": ["uname", "-a"]})
+    event = Event("exec", CID, "x", {**RAN, "argv": ["uname", "-a"]})
     assert findings([event], allowed_programs=UNAME) == [
         "started a program: /usr/bin/uname (uname -a)"
     ]
+
+
+@pytest.mark.parametrize(
+    ("kind", "detail", "shown"),
+    [
+        ("exec", {**RAN, "path": "/tmp/uname"}, "/tmp/uname"),  # noqa: S108
+        ("exec", {**RAN, "path": "/quarantine/files/uname"}, "/quarantine/files/uname"),
+        ("exec", {**RAN, "sha256": "b" * 64}, "/usr/bin/uname"),
+        ("exec", {**RAN, "sha256": ""}, "/usr/bin/uname"),
+        ("execve", {"path": "/tmp/payload", "argv": ["uname", "-p"]}, "/tmp/payload"),  # noqa: S108
+    ],
+)
+def test_same_command_line_from_another_file_is_not_allowed(
+    kind: str, detail: dict[str, object], shown: str
+) -> None:
+    event = Event(kind, CID, "x", detail)
+    assert findings([event], allowed_programs=UNAME) == [f"started a program: {shown} (uname -p)"]
 
 
 SHM = "/dev/shm"  # noqa: S108 - a path inside the container

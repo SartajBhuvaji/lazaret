@@ -24,7 +24,7 @@ from importlib.resources import files as package_files
 from typing import Any, ClassVar, Literal, Protocol
 
 from lazaret_ml.sandbox.docker import ProgramOutput
-from lazaret_ml.sandbox.monitor import Programs
+from lazaret_ml.sandbox.monitor import Program, Programs
 
 FILES = "/quarantine/files"
 Level = Literal["fail", "warn", "info"]
@@ -35,8 +35,23 @@ PICKLE = "pytorch-pickle"
 # The Trainer's pickled arguments, left out but scanned like any pickle.
 TRAINING_ARGS = "training-args"
 # Python's platform module runs `uname -p` the first time it is asked for the CPU type.
-# Both ModelScan and ModelAudit do this. The exact command line is allowed, nothing else.
-PLATFORM_UNAME: Programs = frozenset({("uname", "-p")})
+# Both ModelScan and ModelAudit do this. Only the image's own uname may run, with exactly
+# that command line.
+PLATFORM_UNAME: Programs = frozenset(
+    {
+        Program(
+            "/usr/bin/uname",
+            # From the pinned base image (BASE_IMAGE), linux/amd64 and linux/arm64.
+            frozenset(
+                {
+                    "458ea035850a5802a46ceb931e2864f9649a9030f43342156c54768f7ffddb3e",
+                    "d2be7afa7502647bb7efdd9ac226adb25844aa6a439e2dbacd34ec998aac4a14",
+                }
+            ),
+            ("uname", "-p"),
+        )
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -336,9 +351,35 @@ ML_PACKAGES = frozenset(
         "trl",
     }
 )
+# Functions in those packages that run code, start programs or load more files: known
+# pickle gadgets. Importing one fails the scan even though its package is listed above.
+# A module ending in "." covers everything under it.
+GADGETS = frozenset(
+    {
+        "numpy.f2py.crackfortran.myeval",
+        "numpy.testing._private.utils.runstring",
+        "numpy.load",
+        "numpy.lib.npyio.load",
+        "torch.jit.unsupported_tensor_ops.execWrapper",
+        "torch._inductor.codecache.compile_file",
+        "torch.utils.collect_env.run",
+        "torch.utils.bottleneck.__main__.",
+        "torch.serialization.load",
+        "torch.load",
+        "torch.hub.",
+    }
+)
 # fickling calls every call in a pickle unsafe, so these are notes at its lower levels.
 _NOISY = frozenset({"OvertlyBadEval", "UnusedVariables"})
-_FROM_IMPORT = re.compile(r"from ([A-Za-z_][\w.]*) import ")
+_FROM_IMPORT = re.compile(r"from ([A-Za-z_][\w.]*) import ([A-Za-z_][\w.]*)")
+
+
+def is_gadget(trigger: str) -> bool:
+    found = _FROM_IMPORT.match(trigger)
+    if not found:
+        return False
+    name = f"{found.group(1)}.{found.group(2)}"
+    return name in GADGETS or any(g.endswith(".") and name.startswith(g) for g in GADGETS)
 
 
 class Fickling:
@@ -362,7 +403,7 @@ class Fickling:
 
     @staticmethod
     def level(severity: str, analysis: str, trigger: str) -> Level:
-        if severity == "OVERTLY_MALICIOUS":
+        if severity == "OVERTLY_MALICIOUS" or is_gadget(trigger):
             return "fail"
         if severity == "LIKELY_OVERTLY_MALICIOUS":
             found = _FROM_IMPORT.match(trigger)

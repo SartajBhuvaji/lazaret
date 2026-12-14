@@ -20,6 +20,7 @@ import contextlib
 import ipaddress
 import json
 import os
+import posixpath
 import re
 import socket
 import struct
@@ -43,7 +44,19 @@ SYSCALL_OPEN = 7
 SYSCALL_CONNECT = 10
 SYSCALL_EXECVE = 11
 SYSCALL_SOCKET = 12
+SYSCALL_SETID = 14
+SYSCALL_SETRESID = 15
+SYSCALL_CHROOT = 21
 SYSCALL_BIND = 24
+SYSCALL_PTRACE = 38
+# Calls a worker has no reason to make: it runs as nobody with no capabilities, so they
+# fail, and trying is the finding.
+PRIVILEGED = {
+    SYSCALL_SETID: "setuid",
+    SYSCALL_SETRESID: "setresuid",
+    SYSCALL_CHROOT: "chroot",
+    SYSCALL_PTRACE: "ptrace",
+}
 
 CLONE_THREAD = 0x10000
 AF_UNIX, AF_INET, AF_INET6 = 1, 2, 10
@@ -69,6 +82,10 @@ SENSITIVE_READS = (
     "/var/run/docker.sock",
     "/run/docker.sock",
 )
+
+
+# The trace config this version expects. The installed one must trace at least this.
+PACKAGED_CONFIG = Path(__file__).resolve().parent.parent / "data" / "gvisor-trace.json"
 
 
 class MonitorSetupError(Exception):
@@ -180,11 +197,24 @@ def decode_sockaddr(raw: bytes) -> str:
     return f"family {family}"
 
 
+def normalise(path: str) -> str:
+    """Fold ``.``, ``..`` and repeated slashes, so a prefix check sees the real folder.
+
+    A relative path with no known base stays relative, and matches no prefix. Links are
+    not followed, so this is what the program asked for: the read-only root filesystem
+    still refuses a write that a link sends elsewhere.
+    """
+    if not path.startswith("/"):
+        return path
+    return "/" + posixpath.normpath(path).lstrip("/")
+
+
 def decode_event(message_type: int, body: bytes) -> Event:
     fields = decode_fields(body)
     context = decode_fields(_bytes(fields, 1))
     container_id = _str(context, 6, 128)
     process = _str(context, 9, 64)
+    cwd = _str(context, 8)
     detail: dict[str, Any]
     if message_type == CONTAINER_START:
         return Event(
@@ -218,9 +248,13 @@ def decode_event(message_type: int, body: bytes) -> Event:
     if message_type == SYSCALL_OPEN:
         path = _str(fields, 6)
         base = _str(fields, 5)
-        if base and not path.startswith("/"):
-            path = f"{base.rstrip('/')}/{path}"
-        return Event("open", container_id, process, {"path": path, "flags": _int(fields, 7)})
+        if not path.startswith("/"):
+            path = f"{(base or cwd).rstrip('/')}/{path}"
+        return Event(
+            "open", container_id, process, {"path": normalise(path), "flags": _int(fields, 7)}
+        )
+    if message_type in PRIVILEGED:
+        return Event("privileged", container_id, process, {"call": PRIVILEGED[message_type]})
     return Event(f"type-{message_type}", container_id, process)
 
 
@@ -394,7 +428,35 @@ def blind_reason(report: MonitorReport, events: list[Event]) -> str | None:
 # import). It reaches nothing, and the containers that run it have no network.
 LOOPBACK_PROBES = frozenset({"[::1]:0", "127.0.0.1:0"})
 
-Programs = frozenset[tuple[str, ...]]
+
+@dataclass(frozen=True)
+class Program:
+    """A program a scanner is known to run: where it is, its SHA-256 on each supported
+    architecture, and its exact command line."""
+
+    path: str
+    sha256: frozenset[str]
+    argv: tuple[str, ...]
+
+
+Programs = frozenset[Program]
+
+
+def _allowed_exec(event: Event, programs: Programs) -> bool:
+    """gVisor reports a started program twice: each ``execve`` the process tries (a
+    search of ``PATH`` tries several folders), and the one that ran (``exec``), with the
+    path it ran from and the binary's SHA-256. The one that ran must match exactly."""
+    detail = event.detail
+    argv = tuple(detail.get("argv", []))
+    path = str(detail.get("path", ""))
+    for program in programs:
+        if argv != program.argv:
+            continue
+        if event.kind == "execve" and posixpath.basename(path) == posixpath.basename(program.path):
+            return True
+        if path == program.path and detail.get("sha256") in program.sha256:
+            return True
+    return False
 
 
 def findings(
@@ -405,8 +467,8 @@ def findings(
 ) -> list[str]:
     """Activity a sandbox container has no business doing.
 
-    ``allowed_programs`` lists exact command lines a scanner is known to run (Python's
-    ``platform`` module runs ``uname -p``). A container may create no more processes
+    ``allowed_programs`` lists programs a scanner is known to run, by path, hash and
+    exact command line (Python's ``platform`` module runs ``/usr/bin/uname -p``). A container may create no more processes
     than it starts allowed programs, unless ``may_fork``: then copies of the program
     itself are fine. Either way, everything a new process does is checked like the rest.
     """
@@ -415,14 +477,15 @@ def findings(
     for event in events:
         detail = event.detail
         if event.kind in {"exec", "execve"}:
-            argv = tuple(detail.get("argv", []))
-            if argv in allowed_programs:
+            if _allowed_exec(event, allowed_programs):
                 allowed_runs += event.kind == "exec"
                 continue
-            shown = " ".join(argv[:4])[:200]
+            shown = " ".join(detail.get("argv", [])[:4])[:200]
             found.append(f"started a program: {detail.get('path')} ({shown})")
         elif event.kind == "process":
             processes += 1
+        elif event.kind == "privileged":
+            found.append(f"{event.process} called {detail.get('call')}")
         elif event.kind == "socket" and detail.get("family") not in {"inet", "inet6", "unix"}:
             found.append(f"{event.process} opened a {detail.get('family')} socket")
         elif event.kind == "bind" and detail.get("address") not in LOOPBACK_PROBES:
@@ -466,4 +529,20 @@ def endpoint_from_config(path: Path) -> Path:
         raise MonitorSetupError(f"cannot read the trace socket from {path}") from None
     if not isinstance(endpoint, str) or not endpoint.startswith("/"):
         raise MonitorSetupError(f"{path} names no absolute trace socket")
+    missing = sorted(_points(PACKAGED_CONFIG.read_text(encoding="utf-8")) - _points(config))
+    if missing:
+        raise MonitorSetupError(
+            f"{path} does not trace {', '.join(missing)}; install the current "
+            "gvisor-trace.json (see scripts/setup-wsl-sandbox.sh)"
+        )
     return Path(endpoint)
+
+
+def _points(config: object) -> set[str]:
+    if isinstance(config, str):
+        config = json.loads(config)
+    try:
+        points = config["trace_session"]["points"]  # type: ignore[index]
+        return {str(p["name"]) for p in points}
+    except (KeyError, TypeError):
+        return set()
