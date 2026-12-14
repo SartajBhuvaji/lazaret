@@ -362,9 +362,18 @@ Every weight file is written again by Lazaret, in a sandbox, under `quarantine/r
   whose test run fails is a warning that needs sign-off. onnxruntime's built-in telemetry
   is turned off in the worker image.
 
-Each tensor's name, dtype, shape and SHA256 are recorded while reading the source, then a
-second container with quarantine read-only parses the rebuilt files and hashes them again.
-Any difference fails the run. Hidden bytes found in a GGUF file (data under a zero scale, in
+The rebuild uses three containers, so the one that writes the rebuilt files never vouches
+for them:
+
+1. With quarantine read-only, one hashes each source tensor (name, dtype, shape and SHA256)
+   as the rebuild should write it.
+2. The rebuild runs with every folder of quarantine read-only except `rebuilt/`, so it
+   cannot change the source files.
+3. With quarantine read-only again, another parses the rebuilt files strictly and hashes
+   them.
+
+The hashes of the first and third must match, and the rebuild must have reported the same
+ones. Any difference fails the run. Hidden bytes found in a GGUF file (data under a zero scale, in
 padding or after the last tensor) are cleared, and are a warning that needs sign-off.
 
 ## Promote
