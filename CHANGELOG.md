@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.27.2] - 2026-12-14
+
 ### Changed
 
 - ModelAudit's warning that `torch._utils._rebuild_tensor_v2` has no proof of an inert
