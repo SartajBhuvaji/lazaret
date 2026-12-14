@@ -375,6 +375,21 @@ class RunState(_Model):
             blockers.append(f"{len(short)} warning(s) need sign-off: {listed}" + note)
         return blockers
 
+    def only_waiting(self) -> bool:
+        """True when nothing has gone wrong: every step and check before promote passed,
+        warned or is still pending. Then a blocked promotion means "not yet", not "no".
+        """
+        if self.mode is Mode.TESTING or self.rejected is not None or self.stopped is not None:
+            return False
+        if self.source.commit is None:
+            return False
+        fine = {Status.PASSED, Status.WARNING, Status.PENDING}
+        return all(
+            step.status in fine and all(check.status in fine for check in step.checks)
+            for step in self.steps
+            if step.id != "promote"
+        )
+
 
 def new_run(
     ref: ModelRef,
