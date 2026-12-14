@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-14
+
 ### Security
 
 - The sandbox check fails on gVisor older than release-20261130.0. A four-bug escape to host
