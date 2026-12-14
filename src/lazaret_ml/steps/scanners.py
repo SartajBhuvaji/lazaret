@@ -102,6 +102,20 @@ def _relative(location: object) -> str:
     return text.removeprefix(FILES + "/").removeprefix(FILES)
 
 
+def _partial_scans(metadata: object) -> dict[str, str]:
+    """Files ModelAudit says it could not scan fully, with its reasons."""
+    if not isinstance(metadata, dict):
+        return {}
+    partial = {}
+    for location, entry in metadata.items():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("analysis_incomplete") or entry.get("scan_outcome") == "inconclusive":
+            reasons = entry.get("scan_outcome_reasons") or ["no reason given"]
+            partial[_relative(location)] = _text(", ".join(map(str, reasons)))
+    return partial
+
+
 def _text(value: object) -> str:
     return " ".join(str(value).split())[:300]
 
@@ -258,6 +272,17 @@ class ModelAudit:
                         _text(issue.get("message")),
                     )
                 )
+            # A partial scan is not a scan: the file does not count, and the report fails.
+            # A file that already has a failing finding fails anyway; its finding says more.
+            partial = _partial_scans(data.get("file_metadata"))
+            failing = {f.path for f in report.findings if f.level == "fail"}
+            for path, reasons in partial.items():
+                if path in failing:
+                    continue
+                report.scanned.discard(path)
+                report.errors.append(f"{path}: scan incomplete ({reasons})")
+            if data.get("incomplete_coverage") and not partial:
+                report.errors.append("the scan reported incomplete coverage")
             if data.get("has_errors") or output.exit_code not in self.exit_codes:
                 report.errors.append(f"scan reported errors (exit code {output.exit_code})")
         except (ValueError, KeyError, TypeError, AttributeError) as exc:

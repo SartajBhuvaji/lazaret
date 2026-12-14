@@ -5,7 +5,9 @@ pinned commit plus the rebuilt weights. So a file the model needs but that was l
 or dropped is caught here, before anything is promoted.
 
 Where it runs is ``gpu_test.provider``: a fresh machine on DigitalOcean, Lambda or AWS,
-created for this run and destroyed afterwards, or this machine (``local``). With
+created for this run and destroyed afterwards, or this machine (``local``), which shares
+this machine's kernel and GPU driver with the model's container, so it is meant for models
+already trusted. With
 ``none``, the step waits: run ``lazaret gpu-test <run-id>`` once a provider is set. The
 engine is vLLM or SGLang, from an image pinned by digest (see :mod:`lazaret_ml.gpu`).
 
@@ -18,8 +20,8 @@ Checks:
 - ``load``: the engine loaded the model, with remote code off.
 - ``prompts``: every test prompt got an answer. An empty answer is a warning.
 - ``activity``: the container saw only the loopback interface, and ran only the
-  programs a serving stack runs (Python, and the compilers Triton calls). Others are a
-  warning. Its root filesystem and the model are read-only, so it cannot write
+  programs a serving stack runs (Python, and the compilers Triton calls). Any other
+  program fails, and so do programs that could not be watched. Its root filesystem and the model are read-only, so it cannot write
   anywhere but scratch space.
 - ``teardown``: the machine was destroyed. If not, the check fails and says which.
 
@@ -269,13 +271,13 @@ def _judge_result(
     elif result.get("watch_error"):
         record(
             "activity",
-            Status.WARNING,
+            Status.FAILED,
             f"the programs in the container were not watched: {result['watch_error']}",
         )
     elif unexpected:
         record(
             "activity",
-            Status.WARNING,
+            Status.FAILED,
             f"unexpected program(s) ran in the container: {', '.join(unexpected)}",
         )
     else:

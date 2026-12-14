@@ -80,7 +80,9 @@ never pinned or scanned. Resolve
 also reads the text of each `.py` file (never runs it) and names any code that loads custom
 kernels or native code: Hub kernel repos (`get_kernel`, `kernels-community/...`), compiled
 extensions (`cpp_extension`, `load_inline`, `torch.ops.load_library`), Triton or CuPy
-kernels, and `ctypes`. Compiled kernel files (`.so`, `.cu`, `.ptx`, `.cubin`, ...) fail
+kernels, and `ctypes`. A `get_kernel` call that is not pinned with `revision="<commit>"`
+fails the run, since that kernel's code could change after sign-off. Other remote code stays
+a warning that needs sign-off. Compiled kernel files (`.so`, `.cu`, `.ptx`, `.cubin`, ...) fail
 resolve. Kernels that the serving stack itself ships are out of scope.
 
 ### Code review
@@ -286,7 +288,9 @@ the rebuild, so a file the model needs but that was left out is caught before pr
 - `aws`: an EC2 instance (`pip install lazaret-ml[aws]`), with this machine's AWS
   credentials, never the bucket keys from `.env`. It needs
   `gpu_test.aws.security_group_id`, a group that lets SSH in.
-- `local`: this machine's GPU, with Docker and the NVIDIA container toolkit.
+- `local`: this machine's GPU, with Docker and the NVIDIA container toolkit. The GPU
+  container shares this machine's kernel and driver, so prefer a rented machine for models
+  you do not trust yet.
 - `none` (the default): the step waits. Run `lazaret gpu-test <run-id>` once a provider
   is set.
 
@@ -306,7 +310,8 @@ filesystem and the model mounted read-only, with remote code off.
 - `load`: the engine loaded the model.
 - `prompts`: every prompt got an answer; an empty one is a warning.
 - `activity`: only the loopback interface, and only Python and the compilers Triton
-  calls ran in the container; anything else is a warning.
+  calls ran in the container. Anything else fails, and so does a container whose programs
+  could not be watched.
 - `teardown`: the machine was destroyed. If not, the check fails and names the machine.
 
 Which provider and GPU were used, and for how long, are written to

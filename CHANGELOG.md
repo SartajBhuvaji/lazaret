@@ -5,6 +5,24 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- A `get_kernel` call in a model's code that is not pinned with `revision="<commit>"` now
+  fails resolve and stops the run, since that kernel's code could change after sign-off.
+  Other remote code is still a warning that needs sign-off.
+- The GPU test fails when an unexpected program runs in the container, or when its
+  programs could not be watched. Both were warnings. The docs now say the `local` provider
+  shares this machine's kernel and driver, so a rented machine is better for untrusted models.
+- Promote decides whether a run is still waiting from step and check statuses, not by
+  matching words in the blocker text.
+- Link checks in the download hash check and in promote look at every folder in a file's
+  path, not only the file itself.
+- The sandbox monitor stores a repeated event (the same file opened again, another thread)
+  once and counts the rest, so a big clean model no longer fills the event cap and fails
+  as "blind". Starts, new processes and programs are still all kept.
+- A ModelAudit file marked as only partly scanned (`analysis_incomplete` or an
+  "inconclusive" outcome) no longer counts as scanned: the scanner check fails.
+
 ## [0.38.1] - 2026-12-14
 
 ### Added

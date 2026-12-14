@@ -463,3 +463,17 @@ def test_may_fork_allows_copies_but_not_programs() -> None:
 def test_unnamed_temp_files_only_in_tmp(path: str, flags: int, found: bool) -> None:
     event = Event("open", CID, "modelaudit", {"path": path, "flags": flags})
     assert bool(findings([event])) is found
+
+
+def test_repeated_events_are_counted_not_stored(tmp_path: Path) -> None:
+    mon = Monitor(tmp_path / "m.sock")
+    opened = context() + field_bytes(6, "/model/weights.bin") + field_int(7, 0)
+    clone = context() + field_int(6, 0)
+    for _ in range(monitor.MAX_EVENTS + 10):
+        mon._handle(packet(monitor.SYSCALL_OPEN, opened))
+    for _ in range(3):
+        mon._handle(packet(monitor.SENTRY_CLONE, clone))
+    report = mon._report
+    assert [e.kind for e in report.events] == ["open", "process", "process", "process"]
+    assert report.repeats == monitor.MAX_EVENTS + 9
+    assert report.dropped == 0

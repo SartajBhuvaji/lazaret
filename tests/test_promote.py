@@ -350,6 +350,23 @@ def test_waiting_run_stays_pending(tmp_path: Path, key: Path) -> None:
     assert not (tmp_path / "bucket").exists()
 
 
+def test_a_stopped_run_whose_reason_reads_pending_fails(tmp_path: Path, key: Path) -> None:
+    # The gate goes by statuses, not by matching the blocker text.
+    run = passed_run(tmp_path)
+    run.stopped = "step resolve is pending a fix; 2 warning(s) need sign-off"
+    promote(tmp_path, run, config_for(tmp_path, key))
+    assert run.step("promote").status is Status.FAILED
+    assert checks(run)["gate"][0] is Status.FAILED
+
+
+def test_a_pending_step_with_a_failed_check_fails(tmp_path: Path, key: Path) -> None:
+    run = passed_run(tmp_path)
+    run.step("gpu-test").status = Status.PENDING
+    run.step("gpu-test").checks = [Check(name="machine", status=Status.FAILED, detail="x")]
+    promote(tmp_path, run, config_for(tmp_path, key))
+    assert checks(run)["gate"][0] is Status.FAILED
+
+
 def test_changed_quarantine_file_is_not_promoted(tmp_path: Path, key: Path) -> None:
     run = passed_run(tmp_path)
     (tmp_path / "quarantine" / "rebuilt" / "model.safetensors").write_bytes(b"swapped weights")

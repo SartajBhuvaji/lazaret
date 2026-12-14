@@ -147,3 +147,31 @@ def test_modelaudit_torch_rebuild_warning_is_a_note(issue: dict[str, Any], level
     out = json.dumps({"assets": [], "issues": [issue], "has_errors": False})
     report = ModelAudit().parse(ProgramOutput(1, out, ""), [])
     assert [f.level for f in report.findings] == [level]
+
+
+def test_modelaudit_partial_scan_does_not_count() -> None:
+    # ModelAudit 0.3.0 marks a partial scan in file_metadata, sometimes with only an
+    # info-level issue and without has_errors.
+    out = json.dumps(
+        {
+            "assets": [{"path": "/quarantine/files/big.pkl", "type": "pickle"}],
+            "issues": [],
+            "has_errors": False,
+            "incomplete_coverage": True,
+            "file_metadata": {
+                "/quarantine/files/big.pkl": {
+                    "analysis_incomplete": True,
+                    "scan_outcome": "inconclusive",
+                    "scan_outcome_reasons": ["byte_limit"],
+                }
+            },
+        }
+    )
+    report = ModelAudit().parse(ProgramOutput(0, out, ""), ["big.pkl"])
+    assert "big.pkl" not in report.scanned
+    assert report.errors == ["big.pkl: scan incomplete (byte_limit)"]
+
+
+def test_modelaudit_incomplete_coverage_without_a_file_is_an_error() -> None:
+    out = json.dumps({"assets": [], "issues": [], "incomplete_coverage": True})
+    assert ModelAudit().parse(ProgramOutput(0, out, ""), []).errors

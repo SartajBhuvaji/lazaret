@@ -256,7 +256,13 @@ def test_scan_step_catches_synthetic_threats(sandbox: DockerSandbox, tmp_path: P
     assert results["fickling"][0] is Status.FAILED
     assert "system" in results["fickling"][1]
     assert results["gguf-radar"][0] in {Status.WARNING, Status.FAILED}
-    assert results["coverage"][0] is Status.PASSED, results["coverage"]
+    # ModelAudit marks the safetensors file with trailing bytes as only partly scanned, so
+    # it does not count as read.
+    assert "model.safetensors: scan incomplete" in results["modelaudit"][1]
+    assert results["coverage"] == (
+        Status.FAILED,
+        "not fully scanned: model.safetensors (not read by modelaudit)",
+    ), results["coverage"]
     # The scanners themselves did nothing they should not.
     assert results["activity"][0] is Status.PASSED, results["activity"]
 

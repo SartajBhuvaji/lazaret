@@ -49,8 +49,6 @@ MODEL_DIR = "model"
 MARKER = "promoted.json"
 SIGNATURE = "model.sig"
 SHOWN = 5
-# Blockers that only mean "not yet": a step or check still to run, or approvals to come.
-WAITING = (" is pending", " need sign-off")
 
 BucketFactory = Callable[[StorageConfig, Secrets], Bucket]
 
@@ -91,7 +89,7 @@ def run_promote(
         detail = "; ".join(blockers[:SHOWN]) + (
             f" (+{len(blockers) - SHOWN} more)" if len(blockers) > SHOWN else ""
         )
-        if all(any(w in b for w in WAITING) for b in blockers):
+        if run.only_waiting():
             step.checks = [Check(name="gate", status=Status.PENDING, detail=f"waiting: {detail}")]
             step.status = Status.PENDING
             return
@@ -231,7 +229,7 @@ def stage_files(
             continue
         target = model_dir / path
         try:
-            sha256 = copy_file(quarantine / source, target)
+            sha256 = copy_file(quarantine, source, target)
         except (OSError, BucketError) as exc:
             problems.append(f"{path}: cannot be copied: {exc}")
             continue

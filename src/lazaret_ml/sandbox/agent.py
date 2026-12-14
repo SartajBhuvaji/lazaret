@@ -60,6 +60,7 @@ def _monitor(raw: Any) -> MonitorReport | None:  # noqa: ANN401
         dropped=int(raw.get("dropped", 0)),
         errors=[str(e) for e in raw.get("errors", [])],
         connections=int(raw.get("connections", 0)),
+        repeats=int(raw.get("repeats", 0)),
     )
 
 
