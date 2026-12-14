@@ -43,7 +43,7 @@ SECRET_NAMES = (
     "LAZARET_STATE_KEY",
 )
 
-Format = Literal["safetensors", "gguf", "pytorch-pickle"]
+Format = Literal["safetensors", "gguf", "pytorch-pickle", "onnx"]
 
 _SECRET_KEY = re.compile(r"token|secret|password|passwd|api_?key|access_?key|private_?key", re.I)
 _SECRET_VALUE = re.compile(

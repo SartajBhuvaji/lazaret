@@ -10,8 +10,10 @@ Checks, in order:
 - ``license``: allowed by policy.
 - ``formats``: every file is a supported, allowed format with a safe path. Copies of
   the weights in other runtimes' formats (ONNX, TF Lite, Keras, Flax, CoreML and so on)
-  are left out: never promoted, and listed in the run. So are TensorBoard training logs,
-  which are also never downloaded, and the Trainer's ``training_args.bin``, which is
+  are left out, except ONNX models and their external data when ``onnx`` is an allowed
+  format: those are kept, checked and rebuilt like any weights. Left-out files are
+  never promoted, and listed in the run. So are TensorBoard training logs, which are
+  also never downloaded, and the Trainer's ``training_args.bin``, which is
   downloaded and scanned like any pickle. Any other file Lazaret does not recognize fails the
   check.
 - ``remote-code``: ``.py`` files, or ``auto_map``, ``custom_pipelines`` or a custom
@@ -84,6 +86,10 @@ ALTERNATIVE_SUFFIXES = {
     ".engine": "tensorrt",
     ".plan": "tensorrt",
 }
+# Kept when "onnx" is an allowed format: models, and the external data they point at.
+ONNX_KIND = "onnx"
+ONNX_DATA_KIND = "onnx-data"
+ONNX_DATA_SUFFIXES = (".onnx_data", ".onnx.data")
 # Folders that hold a whole model in another format, including files such as
 # weight.bin that would otherwise look like PyTorch weights.
 ALTERNATIVE_DIRS = {"onnx": "onnx", "coreml": "coreml", "openvino": "openvino"}
@@ -173,7 +179,7 @@ def run_resolve(
     run.source.gated = info.gated
     run.source.private = info.private
     run.source.base_models = list(info.base_models)
-    run.files = _pin_files(info.files)
+    run.files = _pin_files(info.files, config.policy.allowed_formats)
 
     record("access", _check_access(info, secrets))
     record("author", _check_author(run.source.repo_id, info, hub, config.policy.recent_days, now))
@@ -368,6 +374,12 @@ def _check_formats(files: Iterable[RepoFile], allowed: Iterable[str]) -> tuple[_
             continue
         if PurePosixPath(path).name == TRAINING_ARGS_NAME:
             args.append(path)
+            continue
+        kept_onnx = onnx_kind(path) if "onnx" in allowed_set else None
+        if kept_onnx == ONNX_KIND:
+            weights[ONNX_KIND] = weights.get(ONNX_KIND, 0) + 1
+            continue
+        if kept_onnx == ONNX_DATA_KIND:
             continue
         other = alternative_format(path)
         if other is not None:
@@ -605,11 +617,24 @@ def _remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> tuple[_Outcom
     return _Outcome(Status.WARNING, detail), texts
 
 
-def _pin_files(files: Iterable[RepoFile]) -> list[PinnedFile]:
+def _pin_files(files: Iterable[RepoFile], allowed: Iterable[str] = ()) -> list[PinnedFile]:
     """Record the commit's file list. Files with unsafe paths are never recorded."""
     pinned = []
+    keep_onnx = ONNX_KIND in set(allowed)
     for file in files:
         if not _safe_path(file.path):
+            continue
+        kept = onnx_kind(file.path) if keep_onnx else None
+        if kept is not None:
+            pinned.append(
+                PinnedFile(
+                    path=file.path,
+                    size=file.size,
+                    blob_id=file.blob_id,
+                    sha256=file.sha256,
+                    kind=kept,
+                )
+            )
             continue
         other = left_out_kind(file.path)
         pinned.append(
@@ -632,6 +657,16 @@ def left_out_kind(path: str) -> str | None:
     if PurePosixPath(path).name == TRAINING_ARGS_NAME:
         return TRAINING_ARGS_KIND
     return alternative_format(path)
+
+
+def onnx_kind(path: str) -> str | None:
+    """``onnx`` for an ONNX model, ``onnx-data`` for ONNX external data, else None."""
+    name = PurePosixPath(path).name.lower()
+    if name.endswith(".onnx"):
+        return ONNX_KIND
+    if name.endswith(ONNX_DATA_SUFFIXES):
+        return ONNX_DATA_KIND
+    return None
 
 
 def training_log(path: str) -> bool:

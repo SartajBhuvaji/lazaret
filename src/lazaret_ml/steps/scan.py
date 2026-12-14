@@ -5,13 +5,16 @@ no network and quarantine mounted read-only. Checks:
 
 - ``sandbox``: the self-test passes with a read-only quarantine and no network, and the
   monitor sees its probes.
-- ``headers``: Lazaret's own strict safetensors header validation (and shard index).
+- ``headers``: Lazaret's own strict format checks: safetensors headers (and shard index),
+  and ONNX models with their external data (see :mod:`lazaret_ml.formats.onnx_file`).
+  Contrib ops, initializers nothing reads, external bytes no tensor uses and external
+  data files no model reads are warnings.
 - ``modelscan``, ``modelaudit``, ``gguf-radar``, ``fickling``: each scanner's findings. A threat fails
   the run, a suspicious result is a warning that needs sign-off. A scanner that errors,
   times out or prints something unreadable fails.
 - ``coverage``: every kept weight file was read by the checks its format needs: pickle
-  by ModelScan, ModelAudit and fickling, safetensors by the header check and ModelAudit, GGUF by
-  gguf-radar and ModelAudit. A gap fails. Left-out files (other runtimes' copies) need
+  by ModelScan, ModelAudit and fickling, safetensors and ONNX by the header check and
+  ModelAudit, ONNX external data by the header check, GGUF by gguf-radar and ModelAudit. A gap fails. Left-out files (other runtimes' copies) need
   ModelAudit; one that was not scanned is a warning, and a finding in one fails the run
   like any other. ``training_args.bin`` is left out too, but needs every pickle scanner
   like a kept pickle. It is never promoted, so a scanner's warning on it (the Trainer
@@ -37,7 +40,12 @@ from lazaret_ml.runs import Check, PinnedFile, RunState, Status
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.sandbox.monitor import MonitorReport, Programs, blind_reason, findings, summary
 from lazaret_ml.steps.download import _monitor_sees, _Outcome, _selftest_outcome
-from lazaret_ml.steps.resolve import TRAINING_ARGS_KIND, TRAINING_LOG_KIND
+from lazaret_ml.steps.resolve import (
+    ONNX_DATA_KIND,
+    ONNX_KIND,
+    TRAINING_ARGS_KIND,
+    TRAINING_LOG_KIND,
+)
 from lazaret_ml.steps.scanners import SCANNERS, Finding, Scanner, ScanReport
 
 HEADERS = "headers"
@@ -47,6 +55,8 @@ REQUIRED = {
     "pytorch-pickle": ("modelscan", "modelaudit", "fickling"),
     "safetensors": (HEADERS, "modelaudit"),
     "gguf": ("gguf-radar", "modelaudit"),
+    ONNX_KIND: (HEADERS, "modelaudit"),
+    ONNX_DATA_KIND: (HEADERS,),
     TRAINING_ARGS_KIND: ("modelscan", "modelaudit", "fickling"),
 }
 LEFT_OUT_REQUIRED = ("modelaudit",)
@@ -189,9 +199,31 @@ def _headers(
     activity: _Activity,
     covered: dict[str, set[str]],
 ) -> _Outcome:
+    """Lazaret's own format checks: safetensors headers, then ONNX models."""
+    parts = [
+        _safetensors(files, sandbox, quarantine, activity, covered),
+        _onnx(files, sandbox, quarantine, activity, covered),
+    ]
+    found = [p for p in parts if p is not None]
+    if not found:
+        return _Outcome(Status.PASSED, "no safetensors or ONNX files")
+    for status in (Status.FAILED, Status.WARNING):
+        bad = [p.detail for p in found if p.status is status]
+        if bad:
+            return _Outcome(status, "; ".join(bad))
+    return _Outcome(Status.PASSED, "; ".join(p.detail for p in found))
+
+
+def _safetensors(
+    files: list[PinnedFile],
+    sandbox: Sandbox,
+    quarantine: Path,
+    activity: _Activity,
+    covered: dict[str, set[str]],
+) -> _Outcome | None:
     paths = [f.path for f in files if f.path.endswith((".safetensors", ".safetensors.index.json"))]
     if not any(p.endswith(".safetensors") for p in paths):
-        return _Outcome(Status.PASSED, "no safetensors files")
+        return None
     output = sandbox.run_task(
         {"task": HEADERS, "files": paths}, quarantine, egress=False, read_only=True
     )
@@ -213,7 +245,69 @@ def _headers(
     if problems or result.get("ok") is not True:
         return _Outcome(Status.FAILED, "; ".join(problems[:SHOWN] or ["not ok"]))
     count = sum(p.endswith(".safetensors") for p in paths)
-    return _Outcome(Status.PASSED, f"{count} file(s), {tensors} tensors, all valid")
+    return _Outcome(Status.PASSED, f"{count} safetensors file(s), {tensors} tensors, all valid")
+
+
+def _onnx(
+    files: list[PinnedFile],
+    sandbox: Sandbox,
+    quarantine: Path,
+    activity: _Activity,
+    covered: dict[str, set[str]],
+) -> _Outcome | None:
+    """Strict ONNX checks of kept models and their external data. Only kept files are
+    sent, so external data can only point at a kept data file."""
+    paths = [f.path for f in files if not f.left_out and f.kind in {ONNX_KIND, ONNX_DATA_KIND}]
+    if not paths:
+        return None
+    output = sandbox.run_task(
+        {"task": "onnx", "files": paths}, quarantine, egress=False, read_only=True
+    )
+    activity.add("onnx", output.monitor, output.container_id)
+    result = output.result
+    if (
+        output.error
+        or not isinstance(result, dict)
+        or not isinstance(result.get("files"), list)
+        or not isinstance(result.get("unused_data"), list)
+    ):
+        reason = output.error or (result or {}).get("error") or "no result"
+        return _Outcome(Status.FAILED, f"ONNX check did not finish: {str(reason)[:300]}")
+    models = {p for p in paths if p.endswith(".onnx")}
+    data = set(paths) - models
+    problems: list[str] = []
+    warnings: list[str] = []
+    tensors = 0
+    seen: set[str] = set()
+    for item in result["files"]:
+        if not isinstance(item, dict) or item.get("path") not in models:
+            return _Outcome(Status.FAILED, "ONNX check result is malformed")
+        path = str(item["path"])
+        external = item.get("external", [])
+        if not isinstance(external, list) or not set(external) <= data:
+            return _Outcome(Status.FAILED, "ONNX check result is malformed")
+        seen.add(path)
+        covered[path].add(HEADERS)
+        for name in external:
+            covered[name].add(HEADERS)
+        tensors += int(item.get("tensors", 0))
+        if item.get("ok") is not True:
+            errors = item.get("errors") or ["not ok"]
+            problems.append(f"{path}: {'; '.join(str(e) for e in errors[:2])}")
+        warnings.extend(f"{path}: {w}" for w in item.get("warnings", []))
+    if seen != models:
+        return _Outcome(Status.FAILED, "ONNX check skipped a model")
+    unused = [str(p) for p in result["unused_data"] if p in data]
+    for name in unused:
+        covered[name].add(HEADERS)  # read and found to be used by no model; never promoted
+    warnings.extend(f"{name}: external data no model reads, dropped" for name in unused)
+    if problems or result.get("ok") is not True:
+        return _Outcome(Status.FAILED, "; ".join(problems[:SHOWN] or ["ONNX check not ok"]))
+    head = f"{len(models)} ONNX model(s), {tensors} tensors, valid"
+    if warnings:
+        more = f" (+{len(warnings) - SHOWN} more)" if len(warnings) > SHOWN else ""
+        return _Outcome(Status.WARNING, f"{head}; " + "; ".join(warnings[:SHOWN]) + more)
+    return _Outcome(Status.PASSED, head)
 
 
 def _run_scanner(
@@ -327,7 +421,11 @@ def _coverage(run: RunState, files: list[PinnedFile], covered: dict[str, set[str
         for f in run.files
         if f.left_out and f.kind != TRAINING_LOG_KIND and f.path not in downloaded
     ]
-    weights = sum(1 for f in files if f.kind in REQUIRED and f.kind != TRAINING_ARGS_KIND)
+    weights = sum(
+        1
+        for f in files
+        if f.kind in REQUIRED and f.kind not in {TRAINING_ARGS_KIND, ONNX_DATA_KIND}
+    )
     if gaps:
         return _Outcome(Status.FAILED, "not fully scanned: " + "; ".join(gaps[:SHOWN]))
     detail = f"{weights} weight file(s) fully scanned"

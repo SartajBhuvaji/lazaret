@@ -17,6 +17,8 @@ storage:
   require_object_lock: true
 
 policy:
+  # Add onnx to keep ONNX models (and their external data) and promote them rebuilt;
+  # otherwise they are left out like other runtimes' copies.
   allowed_formats: [safetensors, gguf, pytorch-pickle]
   allowed_licenses: [apache-2.0, mit, llama3, gemma]
   # Accounts, namespaces and repos younger than this many days get a warning.
