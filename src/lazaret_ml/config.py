@@ -231,9 +231,10 @@ class TemplateConfig(_Strict):
 
 
 class SandboxConfig(_Strict):
-    # Docker image for sandboxed work. Unset: the image this release published to
-    # ghcr.io, pinned by digest (`lazaret sandbox pull`), or for a source checkout the
-    # local build (`lazaret sandbox build`).
+    # Docker image for sandboxed work, pinned by digest (name@sha256:...). Unset: the
+    # image this release published to ghcr.io, pinned by digest (`lazaret sandbox pull`),
+    # or for a source checkout the local build (`lazaret sandbox build`). Either way
+    # containers start from the image id checked before each task.
     image: str | None = None
     memory_gb: float = Field(default=4, gt=0)
     cpus: float = Field(default=2, gt=0)
@@ -255,8 +256,11 @@ class SandboxConfig(_Strict):
     def _remote(self) -> SandboxConfig:
         if self.provider == "aws" and not self.aws.security_group_id:
             raise ValueError("sandbox.aws.security_group_id is required for aws")
-        if self.provider != "local" and self.image is not None and "@sha256:" not in self.image:
-            raise ValueError("a remote sandbox needs sandbox.image pinned by digest")
+        if self.image is not None and "@sha256:" not in self.image:
+            raise ValueError(
+                "sandbox.image must be pinned by digest (name@sha256:...); leave it unset "
+                "to use the published image or a local `lazaret sandbox build`"
+            )
         return self
 
 

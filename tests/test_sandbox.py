@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import ClassVar
 
 import pytest
+from pydantic import ValidationError
 
 import lazaret_ml
 from lazaret_ml.config import SandboxConfig
@@ -121,7 +122,33 @@ def test_describe() -> None:
     docker = FakeDocker()
     described = sandbox(docker).describe()
     assert "docker + gVisor release-20261207.4 (DirectFS off), image lazaret-worker:" in described
+    assert described.endswith(f"({IMAGE})")
     assert ["/usr/bin/runsc", "--version"] in docker.calls
+
+
+IMAGE = "sha256:" + "ab" * 32
+
+
+def test_containers_start_from_the_checked_image_id(tmp_path: Path) -> None:
+    docker = FakeDocker()
+    sandbox(docker).run_task({"task": "download"}, tmp_path, True)
+    run = docker.find("run")
+    create = docker.find("create")
+    assert IMAGE in run and IMAGE in create
+    assert not any(a.startswith("lazaret-worker") for a in run + create)
+
+
+def test_an_unreadable_image_id_is_a_setup_error() -> None:
+    docker = FakeDocker({"image": Completed(0, "lazaret-worker:latest\n", "")})
+    with pytest.raises(SandboxSetupError, match="cannot read the id"):
+        sandbox(docker).describe()
+
+
+@pytest.mark.parametrize("image", ["lazaret-worker:1.0", "ghcr.io/x/lazaret-worker:latest"])
+def test_a_configured_image_must_be_pinned_by_digest(image: str) -> None:
+    with pytest.raises(ValidationError, match="pinned by digest"):
+        SandboxConfig(image=image)
+    assert SandboxConfig(image="ghcr.io/x/w@sha256:" + "1" * 64).image
 
 
 def runtimes(runsc: dict[str, object], monitor: dict[str, object] = MONITORED) -> Completed:
@@ -372,7 +399,8 @@ def test_a_release_uses_its_published_image(
     assert published_image() == PINNED
     assert default_image() == PINNED
     assert DockerSandbox(SandboxConfig()).image == PINNED
-    assert DockerSandbox(SandboxConfig(image="mine:1")).image == "mine:1"
+    mine = "mine@sha256:" + "1" * 64
+    assert DockerSandbox(SandboxConfig(image=mine)).image == mine
 
 
 def test_a_source_checkout_uses_the_local_build(
@@ -430,7 +458,7 @@ def test_the_build_leaves_out_the_published_digest(
         return Completed(0, "", "")
 
     try:
-        DockerSandbox(SandboxConfig(image="x:1"), run=build).build_image()
+        DockerSandbox(SandboxConfig(), run=build).build_image()
     finally:
         marker.unlink()
     assert seen == [False]

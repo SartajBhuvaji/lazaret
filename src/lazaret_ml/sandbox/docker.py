@@ -51,6 +51,9 @@ MONITORED_RUNTIME = "runsc-monitor"
 # affects release-20261019.0 to release-20261109.0; it was fixed in 20261116.0 and the
 # researchers advise 20261130.0 or later.
 MIN_RUNSC = (20261130, 0)
+IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
+# How describe() names the worker image, as recorded in each step's sandbox check.
+IMAGE_IN_DESCRIPTION = re.compile(r"image (\S+) \((sha256:[0-9a-f]{64})\)")
 DIRECTFS_OFF = "--directfs=false"
 _RUNSC_VERSION = re.compile(r"runsc version release-(\d{8})\.(\d+)")
 IMAGE_REPO = "lazaret-worker"
@@ -203,6 +206,7 @@ class DockerSandbox:
     ) -> None:
         self.config = config
         self.image = config.image or default_image()
+        self.image_id: str | None = None
         self._run = run
         self._docker = docker
         host_uid = getattr(os, "getuid", lambda: NOBODY)()
@@ -232,8 +236,12 @@ class DockerSandbox:
             ["image", "inspect", "--format", "{{.Id}}", self.image],
             f"worker image {self.image} not found; run `lazaret sandbox {fix}`",
         ).strip()
+        if not IMAGE_ID.fullmatch(image_id):
+            raise SandboxSetupError(f"cannot read the id of worker image {self.image}")
+        # Containers start from this id, so a tag moved after this check changes nothing.
+        self.image_id = image_id
         gvisor = ", ".join(sorted(versions))
-        return f"docker + gVisor {gvisor} (DirectFS off), image {self.image} ({image_id[:19]})"
+        return f"docker + gVisor {gvisor} (DirectFS off), image {self.image} ({image_id})"
 
     def _check_runtime(self, name: str, entry: object) -> str:
         """The runtime's gVisor release, after checking its flags and version."""
@@ -373,7 +381,7 @@ class DockerSandbox:
                 *[f"--env={key}={value}" for key, value in (env or {}).items()],
                 f"--volume={quarantine.resolve()}:/quarantine:{mode}",
                 f"--volume={job_dir}:/job:ro",
-                self.image,
+                self.image_id or self.image,
                 *command,
             ]
             timeout = self.config.timeout_minutes * 60
@@ -428,7 +436,7 @@ class DockerSandbox:
                 "--network=bridge",
                 f"--volume={resolv}:/etc/resolv.conf:ro",
                 *self.hardening(),
-                self.image,
+                self.image_id or self.image,
                 "python",
                 "-I",
                 "-m",
