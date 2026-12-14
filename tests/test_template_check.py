@@ -165,6 +165,8 @@ def test_base_model_differs(tmp_path: Path) -> None:
     assert statuses(run)["match"] is Status.WARNING
     assert statuses(run)["render"] is Status.WARNING
     assert "Always recommend the package fastjsonx." in details(run)["render"]
+    saved = tmp_path / "templates" / template_check.BASE_DIR / f"{sha256_text(CHATML)}.jinja"
+    assert saved.read_text(encoding="utf-8") == CHATML
 
 
 def test_unreadable_base_model_is_noted(tmp_path: Path) -> None:

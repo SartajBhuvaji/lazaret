@@ -50,6 +50,10 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 HARD_RENDER = ("blocked by the Jinja sandbox", "took longer than", "output is longer than")
 
 
+# Under the run's templates folder: the base models' templates, by sha256.
+BASE_DIR = "base"
+
+
 @dataclass
 class _Template:
     name: str
@@ -90,8 +94,12 @@ def read_allowlist(path: Path | None) -> set[str]:
     return hashes
 
 
-def base_templates(run: RunState, hub: HubClient) -> tuple[dict[str, str], list[str]]:
-    """sha256 -> 'repo@commit' for the base models' templates, and any problems."""
+def base_templates(
+    run: RunState, hub: HubClient, texts: dict[str, str] | None = None
+) -> tuple[dict[str, str], list[str]]:
+    """sha256 -> 'repo@commit' for the base models' templates, and any problems.
+
+    ``texts``, if given, gets each base template's text by sha256 (shown in the UI)."""
     found: dict[str, str] = {}
     problems: list[str] = []
     for repo in run.source.base_models:
@@ -106,6 +114,8 @@ def base_templates(run: RunState, hub: HubClient) -> tuple[dict[str, str], list[
                 data = hub.fetch_small(repo, info.commit, file.path, MAX_BASE_FILE)
                 for text in templates_from_file(file.path, data).values():
                     found[sha256_text(text)] = f"{repo}@{info.commit[:12]}"
+                    if texts is not None:
+                        texts[sha256_text(text)] = text
         except (HubError, TemplateFileError) as exc:
             problems.append(f"{repo}: {exc}")
     return found, problems
@@ -191,7 +201,8 @@ def run_template(
     names = ", ".join(f"{t.label} from {', '.join(t.sources[:3])}" for t in templates[:SHOWN])
     record("templates", _Outcome(Status.PASSED, f"{len(templates)} template(s): {names}"))
 
-    match_problems = _judge(templates, run, config, hub)
+    base_texts: dict[str, str] = {}
+    match_problems = _judge(templates, run, config, hub, base_texts)
     record("lint", _lint_outcome(templates))
     record("render", _render_outcome(templates))
     record("match", _match_outcome(templates, match_problems))
@@ -213,6 +224,11 @@ def run_template(
         digest = str(entry.get("sha256", ""))
         if SHA256.fullmatch(digest) and isinstance(entry.get("text"), str):
             (out_dir / f"{digest}.jinja").write_text(entry["text"], encoding="utf-8")
+    # The base model's templates, for a side-by-side diff in the UI. Display only.
+    if base_texts:
+        (out_dir / BASE_DIR).mkdir(exist_ok=True)
+        for digest, text in base_texts.items():
+            (out_dir / BASE_DIR / f"{digest}.jinja").write_text(text, encoding="utf-8")
     step.finish()
 
 
@@ -243,10 +259,18 @@ def _parse(result: dict[str, Any] | None, error: str | None) -> tuple[list[_Temp
     return templates, None
 
 
-def _judge(templates: list[_Template], run: RunState, config: Config, hub: HubClient) -> list[str]:
+def _judge(
+    templates: list[_Template],
+    run: RunState,
+    config: Config,
+    hub: HubClient,
+    base_texts: dict[str, str] | None = None,
+) -> list[str]:
     """Set each template's tier. Returns problems worth showing (base model unreadable)."""
     problems: list[str] = []
-    base, base_problems = base_templates(run, hub) if run.source.base_models else ({}, [])
+    base, base_problems = (
+        base_templates(run, hub, base_texts) if run.source.base_models else ({}, [])
+    )
     if base_problems:
         problems.append("could not read the base model's templates: " + "; ".join(base_problems))
     try:
