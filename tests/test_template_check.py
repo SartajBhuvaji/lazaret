@@ -317,8 +317,10 @@ def test_sandbox_setup_error(tmp_path: Path) -> None:
     assert statuses(run) == {
         **dict.fromkeys(CHECKS, Status.FAILED),
         "tokenizer": Status.PASSED,
+        "gguf-tokenizer": Status.PASSED,
     }
     assert details(run)["sandbox"] == "setup: docker is not running"
+    assert details(run)["gguf-tokenizer"] == "no GGUF files"
 
 
 def test_skipped_step(tmp_path: Path) -> None:

@@ -11,8 +11,8 @@ Every chat template the model holds is found, linted and test-rendered in the sa
 3. A hash on the approved allowlist (``templates.allowlist``): passes.
 4. Anything else is new: a warning that needs sign-off, with what the test renders found.
 
-Checks: ``tokenizer`` (see :mod:`lazaret_ml.steps.tokenizer_check`), ``sandbox``,
-``templates`` (found and read), ``lint``, ``render``, ``match``, ``activity``. A lint rule for file access, process starts, sandbox escapes or hidden
+Checks: ``tokenizer`` and ``gguf-tokenizer`` (see :mod:`lazaret_ml.steps.tokenizer_check`),
+``sandbox``, ``templates`` (found and read), ``lint``, ``render``, ``match``, ``activity``. A lint rule for file access, process starts, sandbox escapes or hidden
 directives fails the run whatever tier the template is in; so does a render the Jinja
 sandbox blocked or that ran too long. The template texts are saved next to the run for
 the approver.
@@ -34,7 +34,7 @@ from lazaret_ml.runs import RunState, Status, TemplateRecord
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.steps.download import _Outcome
 from lazaret_ml.steps.scan import _Activity, prove_read_only_sandbox
-from lazaret_ml.steps.tokenizer_check import check_tokenizer
+from lazaret_ml.steps.tokenizer_check import check_gguf_vocabulary, check_tokenizer
 from lazaret_ml.worker.templates import (
     EXTRA_DIR,
     TemplateFileError,
@@ -43,7 +43,16 @@ from lazaret_ml.worker.templates import (
     templates_from_file,
 )
 
-CHECKS = ("tokenizer", "sandbox", "templates", "lint", "render", "match", "activity")
+CHECKS = (
+    "tokenizer",
+    "gguf-tokenizer",
+    "sandbox",
+    "templates",
+    "lint",
+    "render",
+    "match",
+    "activity",
+)
 MAX_BASE_FILE = 10 * 1024 * 1024
 SHOWN = 5
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -151,6 +160,8 @@ def run_template(
         finish_all(Status.FAILED, f"not run: download step is {download.value}")
         return
     record("tokenizer", check_tokenizer(run, hub, quarantine))
+    if not any(f.kind == "gguf" and f.downloaded and not f.left_out for f in run.files):
+        record("gguf-tokenizer", _Outcome(Status.PASSED, "no GGUF files"))
     paths = [
         f.path
         for f in run.files
@@ -192,6 +203,12 @@ def run_template(
         record("activity", activity.outcome())
         finish_all(Status.FAILED, "not run: templates could not be read")
         return
+    if "gguf-tokenizer" not in results:
+        vocabularies = _vocabularies(output.result)
+        if vocabularies is None:
+            record("gguf-tokenizer", _Outcome(Status.FAILED, "GGUF vocabularies are unreadable"))
+        else:
+            record("gguf-tokenizer", check_gguf_vocabulary(run, hub, quarantine, vocabularies))
     if not templates:
         record("templates", _Outcome(Status.PASSED, "no chat template"))
         record("activity", activity.outcome())
@@ -229,6 +246,24 @@ def run_template(
         for digest, text in base_texts.items():
             (out_dir / BASE_DIR / f"{digest}.jinja").write_text(text, encoding="utf-8")
     step.finish()
+
+
+def _vocabularies(result: dict[str, Any] | None) -> list[dict[str, Any]] | None:
+    """The worker's GGUF vocabularies, or None if they are not in the expected shape."""
+    found = (result or {}).get("gguf_vocabularies", [])
+    if not isinstance(found, list):
+        return None
+    for entry in found:
+        if not (
+            isinstance(entry, dict)
+            and isinstance(entry.get("files"), list)
+            and entry["files"]
+            and all(isinstance(f, str) for f in entry["files"])
+            and isinstance(entry.get("tokens"), list)
+            and all(isinstance(t, str) for t in entry["tokens"])
+        ):
+            return None
+    return found
 
 
 def _parse(result: dict[str, Any] | None, error: str | None) -> tuple[list[_Template], str | None]:

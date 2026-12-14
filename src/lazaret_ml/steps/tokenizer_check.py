@@ -21,6 +21,12 @@ the uploader chose it, so it could carry the same changes.
 - Notes: tokens added on top of the base, and special tokens that changed.
 
 A base that cannot be read because of setup (Hub unreachable, no access) fails the check.
+
+GGUF files carry their own vocabulary (``tokenizer.ggml.tokens``), read in the sandbox
+with the chat templates. The ``gguf-tokenizer`` check compares it id by id with a trusted
+base's tokenizer and with the repo's own tokenizer files, if any. A token under a different
+id fails; base tokens missing from the GGUF are a warning, and so is a vocabulary with no
+trusted base to compare with. Extra tokens past the end (llama.cpp pads some) are a note.
 """
 
 from __future__ import annotations
@@ -386,10 +392,8 @@ def _base_tokenizers(
 def check_tokenizer(run: RunState, hub: HubClient, quarantine: Path) -> _Outcome:
     paths = [f.path for f in run.files if f.downloaded and not f.left_out]
     folders = tokenizer_folders(paths)
-    gguf = any(f.kind == "gguf" for f in run.files if not f.left_out)
-    tail = "; tokenizers inside GGUF files are not checked" if gguf else ""
     if not folders:
-        return _Outcome(Status.PASSED, "no tokenizer files" + tail)
+        return _Outcome(Status.PASSED, "no tokenizer files")
 
     tokenizers: dict[str, Tokenizer] = {}
     raw: dict[str, dict[str, bytes]] = {}
@@ -431,4 +435,115 @@ def check_tokenizer(run: RunState, hub: HubClient, quarantine: Path) -> _Outcome
         return _Outcome(Status.FAILED, "; ".join(total.fails + total.warns)[:1500])
     if total.warns:
         return _Outcome(Status.WARNING, "; ".join(total.warns)[:1500], items=total.warns)
-    return _Outcome(Status.PASSED, ("; ".join(total.notes) + tail)[:1500])
+    return _Outcome(Status.PASSED, "; ".join(total.notes)[:1500])
+
+
+# -- GGUF vocabularies -------------------------------------------------------------------
+
+
+@dataclass
+class VocabularyDiff:
+    moved: list[str] = field(default_factory=list)  # "id N: 'gguf' is 'ref'"
+    missing: int = 0  # reference tokens past the GGUF's end
+    extra: int = 0  # GGUF tokens past the reference's last id
+
+
+def compare_vocabulary(tokens: list[str], reference: Tokenizer) -> VocabularyDiff:
+    """The GGUF vocabulary (in id order) against a tokenizer's token -> id."""
+    diff = VocabularyDiff()
+    for token, token_id in sorted(reference.ids.items(), key=lambda item: item[1]):
+        if token_id >= len(tokens):
+            diff.missing += 1
+        elif tokens[token_id] != token:
+            diff.moved.append(f"id {token_id} is {tokens[token_id]!r}, not {token!r}")
+    diff.extra = max(0, len(tokens) - (max(reference.ids.values(), default=-1) + 1))
+    return diff
+
+
+def _gguf_bases(run: RunState, hub: HubClient) -> tuple[list[tuple[str, Tokenizer]], list[str]]:
+    """The top-folder tokenizer of each trusted base, and setup problems."""
+    found: list[tuple[str, Tokenizer]] = []
+    setup: list[str] = []
+    for repo, revision in _base_candidates(run):
+        try:
+            info = hub.model_info(repo, revision)
+            by_path = {f.path: f for f in info.files if f.size <= MAX_FILE}
+            paths = tokenizer_folders(list(by_path)).get("")
+            if not paths:
+                continue
+            files = [by_path[p] for p in paths]
+            data, digests = _base_files(hub, info.repo_id, info.commit, files, {})
+            found.append((f"{info.repo_id}@{info.commit[:12]}", read_tokenizer("", data, digests)))
+        except HubError as exc:
+            if exc.kind != "not_found":
+                setup.append(f"setup: cannot read the base {repo}: {exc}")
+        except TokenizerError:
+            continue
+    return found, setup
+
+
+def _own_tokenizer(run: RunState, quarantine: Path) -> Tokenizer | None:
+    """The repo's top-folder tokenizer files, if any are kept and readable."""
+    paths = tokenizer_folders([f.path for f in run.files if f.downloaded and not f.left_out])
+    data: dict[str, bytes] = {}
+    for path in paths.get("", []):
+        file = quarantine / "files" / path
+        try:
+            if file.stat().st_size > MAX_FILE:
+                return None
+            data[PurePosixPath(path).name] = file.read_bytes()
+        except OSError:
+            return None
+    try:
+        return read_tokenizer("", data) if data else None
+    except TokenizerError:
+        return None
+
+
+def check_gguf_vocabulary(
+    run: RunState, hub: HubClient, quarantine: Path, vocabularies: list[dict[str, Any]]
+) -> _Outcome:
+    """Compare each GGUF vocabulary with a trusted base and the repo's own tokenizer."""
+    if not vocabularies:
+        return _Outcome(Status.PASSED, "no GGUF files")
+    bases, setup = _gguf_bases(run, hub)
+    if setup:
+        return _Outcome(Status.FAILED, "; ".join(setup[:SHOWN]))
+    bases = [(name, tok) for name, tok in bases if tok.ids]
+    own = _own_tokenizer(run, quarantine)
+    fails: list[str] = []
+    warns: list[str] = []
+    notes: list[str] = []
+    for vocabulary in vocabularies:
+        files, tokens = vocabulary["files"], vocabulary["tokens"]
+        label = files[0] + (f" (and {len(files) - 1} more)" if len(files) > 1 else "")
+        if not tokens:
+            notes.append(f"{label}: no vocabulary")
+            continue
+
+        def judge_against(
+            name: str, diff: VocabularyDiff, label: str = label, tokens: list[str] = tokens
+        ) -> None:
+            if diff.moved:
+                fails.append(
+                    f"{label}: {len(diff.moved)} token(s) differ from {name}: "
+                    + _examples(diff.moved)
+                )
+            elif diff.missing:
+                warns.append(f"{label}: {diff.missing} token(s) of {name} are missing")
+            else:
+                padded = f", plus {diff.extra} extra" if diff.extra else ""
+                notes.append(f"{label}: {len(tokens)} tokens, same as {name}{padded}")
+
+        if bases:
+            options = [(name, compare_vocabulary(tokens, tok)) for name, tok in bases]
+            judge_against(*min(options, key=lambda o: (len(o[1].moved), o[1].missing)))
+        else:
+            warns.append(f"{label}: vocabulary not compared with a trusted base")
+        if own is not None and own.ids:
+            judge_against("the repo's tokenizer files", compare_vocabulary(tokens, own))
+    if fails:
+        return _Outcome(Status.FAILED, "; ".join(fails + warns)[:1500])
+    if warns:
+        return _Outcome(Status.WARNING, "; ".join(warns + notes)[:1500], items=warns)
+    return _Outcome(Status.PASSED, "; ".join(notes)[:1500])
