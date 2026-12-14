@@ -9,6 +9,7 @@ Hub and never logged.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -76,7 +77,14 @@ class HubClient(Protocol):
 
     def signed_url(self, repo_id: str, commit: str, path: str) -> str | None: ...
 
-    def fetch_small(self, repo_id: str, commit: str, path: str, max_bytes: int) -> bytes: ...
+    def fetch_small(
+        self,
+        repo_id: str,
+        commit: str,
+        path: str,
+        max_bytes: int,
+        lfs_sha256: str | None = None,
+    ) -> bytes: ...
 
 
 def resolve_url(repo_id: str, commit: str, path: str, endpoint: str = HF_ENDPOINT) -> str:
@@ -184,17 +192,27 @@ class HttpHubClient:
             raise HubError("bad_response", f"{path} redirects away from the Hub")
         return str(location)
 
-    def fetch_small(self, repo_id: str, commit: str, path: str, max_bytes: int) -> bytes:
-        """Raw bytes of a small file, for gated models whose small files need the token.
+    def fetch_small(
+        self,
+        repo_id: str,
+        commit: str,
+        path: str,
+        max_bytes: int,
+        lfs_sha256: str | None = None,
+    ) -> bytes:
+        """Raw bytes of a small file from the Hub, capped at ``max_bytes``.
 
-        The bytes are only written to quarantine and hashed, never parsed here.
+        An LFS file is served from the Hub's CDN, so with ``lfs_sha256`` (from the file
+        listing) a redirect to a Hub host is followed and the bytes must match it. httpx
+        drops the token on a redirect to another host.
         """
         if not _COMMIT.fullmatch(commit):
             raise HubError("bad_response", "downloads need a pinned commit")
         url = resolve_url(repo_id, commit, path, str(self._client.base_url).rstrip("/"))
         try:
             with self._client.stream("GET", url) as response:
-                if response.url.host != self._host:
+                host = response.url.host
+                if host != self._host and not (lfs_sha256 and is_hub_host(host)):
                     raise HubError("bad_response", f"{path} redirects away from the Hub")
                 if response.status_code in {401, 403}:
                     raise HubError("unauthorized", f"no access to {path} with the HF_TOKEN given")
@@ -207,6 +225,8 @@ class HttpHubClient:
                         raise HubError("bad_response", f"{path} is larger than {max_bytes} bytes")
         except httpx.HTTPError as exc:
             raise HubError("unavailable", f"cannot reach the Hub: {type(exc).__name__}") from None
+        if lfs_sha256 is not None and hashlib.sha256(data).hexdigest() != lfs_sha256:
+            raise HubError("bad_response", f"{path} does not match its sha256 on the Hub")
         return bytes(data)
 
     def _get_json(self, path: str, what: str, params: dict[str, str] | None = None) -> Any:  # noqa: ANN401
