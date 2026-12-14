@@ -6,11 +6,11 @@ no network and quarantine mounted read-only. Checks:
 - ``sandbox``: the self-test passes with a read-only quarantine and no network, and the
   monitor sees its probes.
 - ``headers``: Lazaret's own strict safetensors header validation (and shard index).
-- ``modelscan``, ``modelaudit``, ``gguf-radar``: each scanner's findings. A threat fails
+- ``modelscan``, ``modelaudit``, ``gguf-radar``, ``fickling``: each scanner's findings. A threat fails
   the run, a suspicious result is a warning that needs sign-off. A scanner that errors,
   times out or prints something unreadable fails.
 - ``coverage``: every kept weight file was read by the checks its format needs: pickle
-  by ModelScan and ModelAudit, safetensors by the header check and ModelAudit, GGUF by
+  by ModelScan, ModelAudit and fickling, safetensors by the header check and ModelAudit, GGUF by
   gguf-radar and ModelAudit. A gap fails. Left-out files (other runtimes' copies) need
   ModelAudit; one that was not scanned is a warning, and a finding in one fails the run
   like any other.
@@ -42,7 +42,7 @@ HEADERS = "headers"
 CHECKS = ("sandbox", HEADERS, *(s.name for s in SCANNERS), "coverage", "activity")
 # What each kept weight format must be read by.
 REQUIRED = {
-    "pytorch-pickle": ("modelscan", "modelaudit"),
+    "pytorch-pickle": ("modelscan", "modelaudit", "fickling"),
     "safetensors": (HEADERS, "modelaudit"),
     "gguf": ("gguf-radar", "modelaudit"),
 }

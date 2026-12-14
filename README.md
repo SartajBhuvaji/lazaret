@@ -4,7 +4,7 @@ An open-source gate between Hugging Face and a trusted model bucket. Lazaret pul
 pinned commit, checks it in throwaway sandboxes, rebuilds it into a safe format, signs it, and
 promotes it to a write-once bucket only if every check passes or a person approves it.
 
-Scanners such as ModelScan, ModelAudit and gguf-radar each cover one format or attack, and
+Scanners such as ModelScan, ModelAudit, fickling and gguf-radar each cover one format or attack, and
 signing (OpenSSF `model-signing`) is a separate project. Lazaret is the layer that combines them,
 and it fails closed: a scanner error, an unsupported format or a check that cannot run blocks
 promotion.
@@ -13,7 +13,7 @@ promotion.
 
 1. Resolve and pin: exact commit, author, licence and file formats, with nothing downloaded
 2. Download into quarantine, in a sandbox, with every SHA256 checked
-3. Static scans: ModelScan, ModelAudit, gguf-radar, safetensors header validation
+3. Static scans: ModelScan, ModelAudit, fickling, gguf-radar, safetensors header validation
 4. Chat template check
 5. Weight diff against the base model, for fine-tunes
 6. Behaviour test on a throwaway GPU machine
@@ -81,14 +81,22 @@ end to end with nothing after them, and a shard index that matches the shards.
 | `modelscan` | critical or high findings | medium findings |
 | `modelaudit` | critical findings | warnings |
 | `gguf-radar` | malicious verdicts | suspicious or incomplete verdicts |
+| `fickling` | overtly malicious code, or an unsafe import | an unsafe-listed import from an ML library, an import outside its ML allowlist, a malformed pickle |
 | `coverage` | a weight file not read by every check its format needs | a left-out file that was not scanned |
 
-Pickle files need ModelScan and ModelAudit, safetensors need the header check and ModelAudit,
+Pickle files need ModelScan, ModelAudit and fickling, safetensors need the header check and ModelAudit,
 and GGUF needs gguf-radar and ModelAudit. A scanner that errors, times out or prints
 something unreadable fails. Left-out files in other runtimes' formats are scanned by
 ModelAudit, and a finding in one fails the run. TensorBoard training logs
 (`events.out.tfevents.*`) are left out and listed too, but never downloaded or scanned,
 since nothing loads them as a model.
+
+fickling decompiles each pickle (every `.pkl` in a PyTorch zip, or the five pickles of a
+legacy PyTorch file) and runs its analyses with its ML allowlist. It flags an import as
+unsafe when any part of the module path is on its list, so a training file that pickles
+`accelerate.utils.dataclasses` would fail; when the top-level package is a known ML library
+(torch, transformers, accelerate and so on) that is a warning instead. fickling's notes on
+ordinary calls, which every PyTorch file has, are shown as notes only.
 
 ### Pickle detonation
 

@@ -1,6 +1,7 @@
 # Python packages for the sandbox worker image, pinned by hash (linux x86_64, CPython 3.12).
 # Installed with pip --require-hashes --no-deps. Regenerate on purpose when bumping a scanner.
-# Top level: httpx, modelscan, modelaudit, gguf-radar, h5py (Keras .h5) and onnx (ONNX scans).
+# Top level: httpx, modelscan, modelaudit, gguf-radar, fickling, h5py (Keras .h5) and onnx
+# (ONNX scans).
 
 aiobotocore==3.10.0 \
     --hash=sha256:de0ccbcb82b6b0009f1b6667f48442e9d0432f9b8bfe6172fa51777cbea89d03
@@ -40,6 +41,8 @@ defusedxml==0.7.1 \
     --hash=sha256:a352e7e428770286cc899e2542b6cdaedb2b4953ff269a210103ec58f6198a61
 distro==1.9.0 \
     --hash=sha256:7bffd925d65168f85027d8da9af6bddab658135b840670a223589bc0c8ef02b2
+fickling==0.1.13 \
+    --hash=sha256:3aad9f8ccf52442fa61ffaee88f51782e41a42367a161272a70be9879d50463d
 filelock==4.5.3 \
     --hash=sha256:06886998a31a109eba424856c325ba935bc3a3d4c78e902b64a0179780f33ea9
 frozenlist==1.8.0 \

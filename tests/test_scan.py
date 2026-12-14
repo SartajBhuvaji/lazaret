@@ -1,11 +1,12 @@
 """Step 3, static scans, with a fake sandbox. Scanner output comes from real runs of the
 pinned scanners on small synthetic samples (tests/data/scanners)."""
 
+import json
 from pathlib import Path
 
 import pytest
 
-from fakes import CONFIG, FakeSandbox
+from fakes import CONFIG, FakeSandbox, program_name
 from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
 from lazaret_ml.sandbox.docker import ProgramOutput
@@ -92,17 +93,27 @@ def test_all_scanners_run_on_their_files(tmp_path: Path) -> None:
     run = make_run({"pytorch_model.bin": "pytorch-pickle", "model.gguf": "gguf"}, left_out=())
     scan(tmp_path, run, sandbox)
     assert statuses(run) == dict.fromkeys(CHECKS, Status.PASSED), details(run)
-    assert sorted(c[0] for c in sandbox.commands) == ["gguf-radar", "modelaudit", "modelscan"]
+    assert sorted(program_name(c) for c in sandbox.commands) == [
+        "fickling",
+        "gguf-radar",
+        "modelaudit",
+        "modelscan",
+    ]
     radar = next(c for c in sandbox.commands if c[0] == "gguf-radar")
     assert "/quarantine/files/model.gguf" in radar
     assert "/quarantine/files/pytorch_model.bin" not in radar
     assert {"COLUMNS": "1000000"} in sandbox.envs
     by = {f.path: f.scanned_by for f in run.files}
     assert by == {
-        "pytorch_model.bin": ["modelaudit", "modelscan"],
+        "pytorch_model.bin": ["fickling", "modelaudit", "modelscan"],
         "model.gguf": ["gguf-radar", "modelaudit"],
     }
-    assert run.scanners == {"modelscan": "0.8.8", "modelaudit": "0.3.0", "gguf-radar": "0.2.0"}
+    assert run.scanners == {
+        "modelscan": "0.8.8",
+        "modelaudit": "0.3.0",
+        "gguf-radar": "0.2.0",
+        "fickling": "0.1.13",
+    }
 
 
 def test_malicious_pickle_fails(tmp_path: Path) -> None:
@@ -406,3 +417,98 @@ def test_modelaudit_may_fork_but_modelscan_may_not(tmp_path: Path) -> None:
     run = activity_run(tmp_path / "b", forks, "modelscan")
     assert statuses(run)["activity"] is Status.FAILED
     assert "modelscan: created 2 new process(es)" in details(run)["activity"]
+
+
+# -- fickling ---------------------------------------------------------------------------
+
+PICKLES = dict.fromkeys(("pytorch_model.bin", "evil.pkl", "args.pkl"), "pytorch-pickle")
+
+
+def fickling_output(*names: str) -> ProgramOutput:
+    """The recorded fickling run, cut down to the files a test scans."""
+    data = json.loads((DATA / "fickling.json").read_text(encoding="utf-8"))
+    data["files"] = [f for f in data["files"] if f["path"] in names]
+    return ProgramOutput(0, json.dumps(data), "")
+
+
+def test_fickling_findings_from_a_real_run(tmp_path: Path) -> None:
+    sandbox = FakeSandbox(programs={"fickling": fixture("fickling", 0)})
+    run = scan(tmp_path, make_run(PICKLES, left_out=()), sandbox)
+    status, detail = statuses(run)["fickling"], details(run)["fickling"]
+    assert status is Status.FAILED
+    assert "evil.pkl: `from os import system` is suspicious" in detail
+    assert "pytorch_model.bin" not in detail  # a plain PyTorch file gives notes only
+    assert run.scanners["fickling"] == "0.1.13"
+
+
+def test_fickling_warns_on_ml_package_imports(tmp_path: Path) -> None:
+    files = dict.fromkeys(("pytorch_model.bin", "args.pkl"), "pytorch-pickle")
+    sandbox = FakeSandbox(programs={"fickling": fickling_output(*files)})
+    run = scan(tmp_path, make_run(files, left_out=()), sandbox)
+    assert statuses(run)["fickling"] is Status.WARNING
+    assert "args.pkl: `from accelerate.utils.dataclasses" in details(run)["fickling"]
+
+
+def test_a_plain_pytorch_file_passes_fickling(tmp_path: Path) -> None:
+    sandbox = FakeSandbox(programs={"fickling": fickling_output("pytorch_model.bin")})
+    run = scan(tmp_path, make_run({"pytorch_model.bin": "pytorch-pickle"}, left_out=()), sandbox)
+    assert statuses(run)["fickling"] is Status.PASSED
+    assert "2 note(s)" in details(run)["fickling"]
+
+
+@pytest.mark.parametrize(
+    ("severity", "analysis", "trigger", "level"),
+    [
+        ("OVERTLY_MALICIOUS", "OvertlyBadEval", "exec('x')", "fail"),
+        ("LIKELY_OVERTLY_MALICIOUS", "UnsafeImports", "from os import system", "fail"),
+        ("LIKELY_OVERTLY_MALICIOUS", "UnsafeImports", "from torch.hub import load", "warn"),
+        ("LIKELY_OVERTLY_MALICIOUS", "OvertlyBadEval", "from torch import x", "fail"),
+        ("LIKELY_OVERTLY_MALICIOUS", "UnsafeImports", "from torchy import x", "fail"),
+        ("LIKELY_UNSAFE", "MLAllowlist", "from mylib import Thing", "warn"),
+        ("LIKELY_UNSAFE", "None", "", "warn"),
+        ("SUSPICIOUS", "ExpansionAttackAnalysis", "", "warn"),
+        ("LIKELY_UNSAFE", "OvertlyBadEval", "_var2.update(...)", "info"),
+        ("POSSIBLY_UNSAFE", "MLAllowlist", "", "info"),
+        ("LIKELY_SAFE", "None", "", "info"),
+    ],
+)
+def test_fickling_levels(severity: str, analysis: str, trigger: str, level: str) -> None:
+    from lazaret_ml.steps.scanners import Fickling
+
+    assert Fickling.level(severity, analysis, trigger) == level
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        ProgramOutput(1, "", "Traceback: boom"),
+        ProgramOutput(0, "not json", ""),
+        ProgramOutput(0, '{"fickling": "0.1.13", "files": []}', ""),
+        ProgramOutput(
+            0,
+            '{"fickling": "0.1.13", "files": [{"path": "evil.pkl", "error": "bad zip"}]}',
+            "",
+        ),
+    ],
+)
+def test_fickling_errors_fail(tmp_path: Path, output: ProgramOutput) -> None:
+    sandbox = FakeSandbox(programs={"fickling": output})
+    run = scan(tmp_path, make_run({"evil.pkl": "pytorch-pickle"}, left_out=()), sandbox)
+    assert statuses(run)["fickling"] is Status.FAILED
+    assert statuses(run)["coverage"] is Status.FAILED
+    assert "not read by fickling" in details(run)["coverage"]
+
+
+def test_fickling_runs_the_worker_module_on_pickles_only(tmp_path: Path) -> None:
+    sandbox = FakeSandbox()
+    files = {"model.pt": "pytorch-pickle", "model.safetensors": "safetensors"}
+    scan(tmp_path, make_run(files, left_out=()), sandbox)
+    [command] = [c for c in sandbox.commands if program_name(c) == "fickling"]
+    assert command == [
+        "python",
+        "-I",
+        "-m",
+        "lazaret_ml.worker.ficklingscan",
+        "/quarantine/files",
+        "model.pt",
+    ]

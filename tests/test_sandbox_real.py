@@ -221,7 +221,7 @@ def test_scan_step_passes_clean_files(sandbox: DockerSandbox, tmp_path: Path) ->
     assert {name: status for name, (status, _) in results.items()} == dict.fromkeys(
         results, Status.PASSED
     ), results
-    assert set(run.scanners) == {"modelscan", "modelaudit"}
+    assert set(run.scanners) == {"modelscan", "modelaudit", "fickling"}
 
 
 def test_scan_step_catches_synthetic_threats(sandbox: DockerSandbox, tmp_path: Path) -> None:
@@ -241,6 +241,8 @@ def test_scan_step_catches_synthetic_threats(sandbox: DockerSandbox, tmp_path: P
     assert results["modelscan"][0] is Status.FAILED
     assert "system" in results["modelscan"][1]
     assert results["modelaudit"][0] is Status.FAILED
+    assert results["fickling"][0] is Status.FAILED
+    assert "system" in results["fickling"][1]
     assert results["gguf-radar"][0] in {Status.WARNING, Status.FAILED}
     assert results["coverage"][0] is Status.PASSED, results["coverage"]
     # The scanners themselves did nothing they should not.
