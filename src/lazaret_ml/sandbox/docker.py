@@ -10,7 +10,11 @@ only other member is the egress proxy. The proxy, also under gVisor, is the one
 container joined to the outside, and it only reaches Hugging Face.
 
 There is never a fallback to running on the host: if Docker, gVisor or the image is
-missing, :class:`SandboxSetupError` is raised and the check that needed it fails.
+missing, :class:`SandboxSetupError` is raised and the check that needed it fails. So is
+a gVisor older than :data:`MIN_RUNSC` (a published escape chain to host root affects
+earlier releases), or a runtime registered without ``--directfs=false``: with DirectFS
+off, the sandbox opens host files through a separate gofer process instead of directly,
+which removes one link of that chain.
 """
 
 from __future__ import annotations
@@ -42,6 +46,12 @@ from lazaret_ml.sandbox.monitor import (
 RUNTIME = "runsc"
 # Same gVisor, with trace points reported to the monitor. Worker containers use it.
 MONITORED_RUNTIME = "runsc-monitor"
+# The oldest gVisor accepted. Xint's escape chain (systrap and DirectFS, December 2026)
+# affects release-20261019.0 to release-20261109.0; it was fixed in 20261116.0 and the
+# researchers advise 20261130.0 or later.
+MIN_RUNSC = (20261130, 0)
+DIRECTFS_OFF = "--directfs=false"
+_RUNSC_VERSION = re.compile(r"runsc version release-(\d{8})\.(\d+)")
 IMAGE_REPO = "lazaret-worker"
 # python:3.12-slim, multi-arch index digest. Bump on purpose, never float.
 BASE_IMAGE = (
@@ -205,19 +215,49 @@ class DockerSandbox:
             runtimes = json.loads(info)
         except json.JSONDecodeError:
             raise SandboxSetupError("cannot read docker's runtimes") from None
+        if not isinstance(runtimes, dict):
+            raise SandboxSetupError("cannot read docker's runtimes")
+        versions = set()
         for runtime in (RUNTIME, MONITORED_RUNTIME):
             if runtime not in runtimes:
                 raise SandboxSetupError(
                     f"gVisor runtime {runtime} is not registered with docker; "
                     "see scripts/setup-wsl-sandbox.sh"
                 )
+            versions.add(self._check_runtime(runtime, runtimes[runtime]))
         self.monitor_socket()
         fix = "pull" if "@sha256:" in self.image else "build"
         image_id = self._docker_ok(
             ["image", "inspect", "--format", "{{.Id}}", self.image],
             f"worker image {self.image} not found; run `lazaret sandbox {fix}`",
         ).strip()
-        return f"docker + gVisor, image {self.image} ({image_id[:19]})"
+        gvisor = ", ".join(sorted(versions))
+        return f"docker + gVisor {gvisor} (DirectFS off), image {self.image} ({image_id[:19]})"
+
+    def _check_runtime(self, name: str, entry: object) -> str:
+        """The runtime's gVisor release, after checking its flags and version."""
+        entry = entry if isinstance(entry, dict) else {}
+        args = entry.get("runtimeArgs") or []
+        if not isinstance(args, list) or DIRECTFS_OFF not in args:
+            raise SandboxSetupError(
+                f"gVisor runtime {name} is registered without {DIRECTFS_OFF}; "
+                "see scripts/setup-wsl-sandbox.sh"
+            )
+        path = entry.get("path") or RUNTIME
+        if not isinstance(path, str):
+            raise SandboxSetupError(f"cannot read the path of gVisor runtime {name}")
+        done = self._run([path, "--version"], DOCKER_TIMEOUT)
+        found = _RUNSC_VERSION.search(done.stdout) if done.returncode == 0 else None
+        if found is None:
+            raise SandboxSetupError(f"cannot read the gVisor version of runtime {name}")
+        release = (int(found.group(1)), int(found.group(2)))
+        shown = f"release-{release[0]}.{release[1]}"
+        if release < MIN_RUNSC:
+            raise SandboxSetupError(
+                f"gVisor {shown} is older than release-{MIN_RUNSC[0]}.{MIN_RUNSC[1]}, "
+                "which fixes a published sandbox escape; upgrade runsc"
+            )
+        return shown
 
     def monitor_socket(self) -> Path:
         try:

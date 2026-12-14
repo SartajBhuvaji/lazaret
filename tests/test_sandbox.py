@@ -23,7 +23,13 @@ from lazaret_ml.sandbox.docker import (
 )
 from lazaret_ml.sandbox.monitor import Event, MonitorReport, MonitorSetupError
 
-RUNTIMES = json.dumps({"runc": {}, "runsc": {}, "runsc-monitor": {}})
+GVISOR: dict[str, object] = {"path": "/usr/bin/runsc", "runtimeArgs": ["--directfs=false"]}
+MONITORED: dict[str, object] = {
+    "path": "/usr/bin/runsc",
+    "runtimeArgs": ["--directfs=false", "--pod-init-config=/etc/lazaret/gvisor-trace.json"],
+}
+RUNTIMES = json.dumps({"runc": {}, "runsc": GVISOR, "runsc-monitor": MONITORED})
+RUNSC_VERSION = "runsc version release-20261207.4\nspec: 1.2.1\n"
 CID = "ab" * 32
 EVENTS = [Event("start", CID, "python", {"args": ["python"]}), Event("start", "other", "x")]
 
@@ -82,6 +88,8 @@ class FakeDocker:
             return override
         if key == "info":
             return Completed(0, RUNTIMES, "")
+        if key == "--version":
+            return Completed(0, RUNSC_VERSION, "")
         if key == "image":
             return Completed(0, "sha256:" + "ab" * 32 + "\n", "")
         if key == "run":
@@ -107,7 +115,60 @@ def sandbox(docker: FakeDocker, **config: object) -> DockerSandbox:
 
 
 def test_describe() -> None:
-    assert "image lazaret-worker:" in sandbox(FakeDocker()).describe()
+    docker = FakeDocker()
+    described = sandbox(docker).describe()
+    assert "docker + gVisor release-20261207.4 (DirectFS off), image lazaret-worker:" in described
+    assert ["/usr/bin/runsc", "--version"] in docker.calls
+
+
+def runtimes(runsc: dict[str, object], monitor: dict[str, object] = MONITORED) -> Completed:
+    return Completed(0, json.dumps({"runsc": runsc, "runsc-monitor": monitor}), "")
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"info": runtimes({"path": "/usr/bin/runsc"})}, "runsc is registered without --directfs"),
+        (
+            {"info": runtimes(GVISOR, {"path": "/usr/bin/runsc", "runtimeArgs": ["--x"]})},
+            "runsc-monitor is registered without --directfs=false",
+        ),
+        (
+            {"info": runtimes({**GVISOR, "runtimeArgs": ["--directfs=true"]})},
+            "registered without --directfs=false",
+        ),
+        (
+            {"--version": Completed(0, "runsc version release-20261109.0\n", "")},
+            "gVisor release-20261109.0 is older than release-20261130.0",
+        ),
+        (
+            {"--version": Completed(0, "runsc version release-20261116.0\n", "")},
+            "is older than release-20261130.0",
+        ),
+        (
+            {"--version": Completed(0, "runsc version VERSION_MISSING\n", "")},
+            "cannot read the gVisor",
+        ),
+        (
+            {"--version": Completed(1, "", "boom")},
+            "cannot read the gVisor version of runtime runsc",
+        ),
+        ({"info": Completed(0, "[]", "")}, "cannot read docker's runtimes"),
+    ],
+)
+def test_old_or_directfs_gvisor_is_refused(
+    overrides: dict[str, Completed | Exception], message: str
+) -> None:
+    with pytest.raises(SandboxSetupError, match=message):
+        sandbox(FakeDocker(overrides)).describe()
+
+
+@pytest.mark.parametrize(
+    "version", ["release-20261130.0", "release-20261130.3", "release-20270105.0"]
+)
+def test_new_enough_gvisor_is_accepted(version: str) -> None:
+    docker = FakeDocker({"--version": Completed(0, f"runsc version {version}\nspec: 1\n", "")})
+    assert version in sandbox(docker).describe()
 
 
 @pytest.mark.parametrize(
@@ -116,7 +177,7 @@ def test_describe() -> None:
         ({"info": Completed(1, "", "cannot connect")}, "docker is not running"),
         ({"info": Completed(0, json.dumps({"runc": {}}), "")}, "runtime runsc is not registered"),
         (
-            {"info": Completed(0, json.dumps({"runsc": {}}), "")},
+            {"info": Completed(0, json.dumps({"runsc": GVISOR}), "")},
             "runtime runsc-monitor is not registered",
         ),
         ({"info": Completed(0, "garbage", "")}, "cannot read docker's runtimes"),
