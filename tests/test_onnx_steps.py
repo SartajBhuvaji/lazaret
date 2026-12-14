@@ -98,11 +98,16 @@ def model_proto(external: bool = False) -> Any:
     return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
 
 
-def place(tmp_path: Path, external: bool = False, hidden: int = 0) -> tuple[RunState, Path]:
+def place(
+    tmp_path: Path,
+    external: bool = False,
+    hidden: int = 0,
+    proto: Any = None,
+) -> tuple[RunState, Path]:
     quarantine = tmp_path / "quarantine"
     files = quarantine / "files" / "onnx"
     files.mkdir(parents=True)
-    proto = model_proto()
+    proto = proto or model_proto()
     if external:
         onnx.save_model(
             proto,
@@ -275,9 +280,105 @@ def test_weight_diff_warns_about_onnx(tmp_path: Path) -> None:
     run_weight_diff(run, ONNX_CONFIG, Secrets(), FakeHub(), FakeSandbox(), quarantine)
     checks = {c.name: c for c in run.step("weight-diff").checks}
     assert checks["onnx"].status is Status.WARNING
-    assert "not compared with the base or load-tested yet" in checks["onnx"].detail
+    assert "not compared with the base" in checks["onnx"].detail
 
 
 def test_validate_rejects_paths_outside_the_folder(tmp_path: Path) -> None:
     with pytest.raises(onnx_file.OnnxError, match="leaves its folder"):
         onnx_file.validate(tmp_path, ["../x.onnx"])
+
+
+def one_node(op: str, dtype: int = onnx.TensorProto.FLOAT) -> Any:
+    graph = helper.make_graph(
+        [helper.make_node(op, ["x"], ["y"])],
+        "g",
+        [helper.make_tensor_value_info("x", dtype, [2])],
+        [helper.make_tensor_value_info("y", dtype, [2])],
+    )
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+
+
+def test_rebuilt_models_are_load_tested(tmp_path: Path) -> None:
+    pytest.importorskip("onnxruntime")
+    run, quarantine = place(tmp_path, external=True)
+    sandbox = FakeSandbox()
+    run_rebuild(run, sandbox, quarantine)
+    assert rebuilt(run)["load"] is Status.PASSED, details(run)
+    assert details(run)["load"].startswith("1 model(s) loaded and ran once in onnxruntime ")
+    [job] = [j for j in sandbox.jobs if j["task"] == "onnx-load"]
+    assert job["files"] == ["onnx/model.onnx"]
+    assert "onnx-load" in sandbox.read_only_jobs
+    assert "load (" in details(run)["activity"]
+
+
+def test_model_onnxruntime_cannot_load_fails(tmp_path: Path) -> None:
+    pytest.importorskip("onnxruntime")
+    run, quarantine = place(tmp_path, proto=one_node("NoSuchOp"))
+    run_rebuild(run, FakeSandbox(), quarantine)
+    assert rebuilt(run)["load"] is Status.FAILED
+    assert "1 model(s) did not load in onnxruntime" in details(run)["load"]
+    assert "NoSuchOp" in details(run)["load"]
+    assert run.step("rebuild").status is Status.FAILED
+
+
+def test_model_that_cannot_be_run_is_a_warning(tmp_path: Path) -> None:
+    pytest.importorskip("onnxruntime")
+    run, quarantine = place(tmp_path, proto=one_node("Identity", onnx.TensorProto.STRING))
+    run_rebuild(run, FakeSandbox(), quarantine)
+    assert rebuilt(run)["load"] is Status.WARNING, details(run)
+    assert "type tensor(string), not made up" in details(run)["load"]
+    assert details(run)["load"].endswith("needs sign-off")
+
+
+@pytest.mark.parametrize(
+    ("result", "error"),
+    [
+        (None, "load test did not finish: crashed"),
+        ({"task": "onnx-load", "ok": False, "error": "no module"}, "load test did not finish"),
+        ({"task": "onnx-load", "ok": True, "files": []}, "load test result is malformed"),
+    ],
+)
+def test_broken_load_result_fails(tmp_path: Path, result: Any, error: str) -> None:
+    from lazaret_ml.steps.rebuild import _load_outcome
+
+    outcome = _load_outcome(result, "crashed" if result is None else None, ["onnx/model.onnx"])
+    assert outcome.status is Status.FAILED
+    assert outcome.detail.startswith(error)
+
+
+def test_no_onnx_means_nothing_to_load(tmp_path: Path) -> None:
+    from lazaret_ml.steps.rebuild import Plan, _load
+
+    assert _load(Plan(), FakeSandbox(), tmp_path, _Activity()).detail == "no ONNX models"
+
+
+@pytest.mark.parametrize(
+    ("value", "name", "size"),
+    [
+        (3, "", 3),
+        (None, "input_ids", 1),
+        ("batch", "x", 1),
+        ("past_sequence_length", "x", 0),
+        (None, "past_key_values.0.key", 0),
+        (-1, "x", 1),
+    ],
+)
+def test_symbolic_dimensions(value: object, name: str, size: int) -> None:
+    from lazaret_ml.worker.onnxload import dimension
+
+    assert dimension(value, name) == size
+
+
+def test_attention_mask_is_ones() -> None:
+    from types import SimpleNamespace
+
+    from lazaret_ml.worker.onnxload import synthetic_inputs
+
+    inputs = [
+        SimpleNamespace(name="input_ids", type="tensor(int64)", shape=["batch", "seq"]),
+        SimpleNamespace(name="attention_mask", type="tensor(int64)", shape=["batch", "total"]),
+    ]
+    feeds, reason = synthetic_inputs(inputs)
+    assert feeds is not None and reason == ""
+    assert feeds["input_ids"].tolist() == [[0]]
+    assert feeds["attention_mask"].tolist() == [[1]]
