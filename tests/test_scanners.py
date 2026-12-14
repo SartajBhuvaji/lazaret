@@ -1,6 +1,8 @@
 """Scanner adapters, on real output from the pinned scanners run on synthetic samples."""
 
+import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -116,3 +118,32 @@ def test_commands() -> None:
     assert audit[audit.index("--max-size") + 1] == "0"
     assert GgufRadar().command(["x/a.gguf"], 1)[2] == "/quarantine/files/x/a.gguf"
     assert ModelScan().env == {"COLUMNS": "1000000"}
+
+
+def audit_issue(severity: str, reference: str, untrusted: bool = True) -> dict[str, Any]:
+    return {
+        "severity": severity,
+        "location": "/quarantine/files/pytorch_model.bin:archive/data.pkl (pos 42)",
+        "message": "Found source-backed allowlisted global without inert import "
+        f"initialization proof: {reference}",
+        "details": {
+            "import_reference": reference,
+            "source_backed_import_initialization_untrusted": untrusted,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("issue", "level"),
+    [
+        (audit_issue("warning", "torch._utils._rebuild_tensor_v2"), "info"),
+        (audit_issue("warning", "torch._utils._rebuild_tensor_v2", untrusted=False), "warn"),
+        (audit_issue("warning", "torch._utils._rebuild_parameter"), "warn"),
+        (audit_issue("warning", "posix.system"), "warn"),
+        (audit_issue("critical", "torch._utils._rebuild_tensor_v2"), "fail"),
+    ],
+)
+def test_modelaudit_torch_rebuild_warning_is_a_note(issue: dict[str, Any], level: str) -> None:
+    out = json.dumps({"assets": [], "issues": [issue], "has_errors": False})
+    report = ModelAudit().parse(ProgramOutput(1, out, ""), [])
+    assert [f.level for f in report.findings] == [level]
