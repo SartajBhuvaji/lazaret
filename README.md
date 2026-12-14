@@ -420,9 +420,12 @@ removed if anything fails.
 ## Evaluation
 
 `lazaret bench` runs a synthetic attack corpus and a set of clean models through the
-pipeline. In the latest run Lazaret stopped 19 of 19 attack samples, and
-flagged 1 of 3 clean controls. See [docs/evaluation.md](docs/evaluation.md) for the method, the
-per-scanner tables and the limits; the numbers come from [docs/results/](docs/results/).
+pipeline. In the latest run Lazaret stopped 19 of 19 attack samples and flagged
+0 of 3 clean controls; 2 of 6 real clean models passed with nothing to sign off.
+The corpus is small and synthetic, and was written alongside the defences, so it shows
+that each defence works on a clear case, not coverage against real attacks. See
+[docs/evaluation.md](docs/evaluation.md) for the method, the tables and the limits; the
+numbers come from [docs/results/](docs/results/).
 
 ## Running the sandbox
 
