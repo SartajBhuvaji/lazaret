@@ -27,7 +27,9 @@ Checks, in order:
   ``use_kernel_forward_from_hub``), compiled extensions (``torch.utils.cpp_extension``,
   ``load_inline``, ``torch.ops.load_library``), Triton or CuPy kernels, and native
   libraries through ``ctypes``. These are named in the warning, so whoever signs off
-  knows the model brings its own GPU code. Compiled kernel files (``.so``, ``.cu``,
+  knows the model brings its own GPU code. A ``get_kernel`` call without
+  ``revision="<commit>"`` fails and stops the run: that kernel repo's code is fetched at
+  whatever its branch or version points to at load time. Compiled kernel files (``.so``, ``.cu``,
   ``.ptx``, ``.cubin`` and so on) are not a recognized format and fail ``formats``.
 
 - ``code-review`` (only when the repo has ``.py`` files): the advisory LLM review of
@@ -518,6 +520,32 @@ CROSS_REPO = re.compile(r"([\w.-]+/[\w.-]+)--[\w.]+")
 REMOTE_CODE_KEYS = ("auto_map", "custom_pipelines")
 
 
+GET_KERNEL = re.compile(r"\bget_kernel\s*\(")
+PINNED_REVISION = re.compile(r"""\brevision\s*=\s*["'][0-9a-f]{40}["']""")
+MAX_CALL_CHARS = 2000
+
+
+def unpinned_kernel_calls(text: str) -> list[str]:
+    """``get_kernel`` calls not pinned to a commit with ``revision="<40 hex>"``.
+
+    Without a pinned revision the kernel repo's code is fetched at whatever its branch
+    or version tag points to when the model loads, so it can change after sign-off.
+    """
+    found = []
+    for match in GET_KERNEL.finditer(text):
+        depth, end = 1, None
+        for index in range(match.end(), min(len(text), match.end() + MAX_CALL_CHARS)):
+            depth += {"(": 1, ")": -1}.get(text[index], 0)
+            if depth == 0:
+                end = index
+                break
+        args = text[match.end() : end] if end is not None else ""
+        if end is None or not PINNED_REVISION.search(args):
+            shown = " ".join(args.split())[:80] if end is not None else "..."
+            found.append(f"get_kernel({shown})")
+    return list(dict.fromkeys(found))
+
+
 def kernel_loading(text: str) -> list[str]:
     """What in this Python source loads custom kernels or native code."""
     found = [name for name, pattern in KERNEL_PATTERNS if pattern.search(text)]
@@ -620,6 +648,7 @@ def _remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> tuple[_Outcom
         ), texts
     found = list(code)
     kernels: list[str] = []
+    unpinned: list[str] = []
     other_repos: dict[str, list[str]] = {}
 
     def add(refs: CodeReferences, path: str) -> None:
@@ -643,6 +672,7 @@ def _remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> tuple[_Outcom
         hits = kernel_loading(texts[path])
         if hits:
             kernels.append(f"{path} ({', '.join(hits)})")
+        unpinned.extend(f"{path}: {call}" for call in unpinned_kernel_calls(texts[path]))
     for file in configs:
         if file.size > MAX_CONFIG_BYTES:
             return _Outcome(
@@ -669,6 +699,13 @@ def _remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> tuple[_Outcom
             Status.FAILED,
             f"loads code from another repo at an unpinned revision: {listed}. "
             "That code is never scanned and can change after sign-off",
+            stop=True,
+        ), texts
+    if unpinned:
+        return _Outcome(
+            Status.FAILED,
+            f"loads Hub kernels not pinned to a commit: {'; '.join(unpinned[:5])}. "
+            'That code can change after sign-off; pin it with revision="<commit>"',
             stop=True,
         ), texts
     if not found and not kernels:

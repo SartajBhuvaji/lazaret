@@ -24,6 +24,7 @@ from lazaret_ml.steps.resolve import (
     kernel_loading,
     run_resolve,
     training_log,
+    unpinned_kernel_calls,
 )
 
 
@@ -637,8 +638,11 @@ def test_gated_and_private_recorded() -> None:
 
 # -- custom kernel loading ----------------------------------------------------------------
 
+PIN = b"0123456789abcdef0123456789abcdef01234567"
 KERNEL_SNIPPETS = {
-    "get_kernel": b"from kernels import get_kernel\nact = get_kernel('kernels-community/activation')\n",
+    "get_kernel": b"from kernels import get_kernel\nact = get_kernel(\n    'kernels-community/activation', revision='"
+    + PIN
+    + b"'\n)\n",
     "use_kernel_forward_from_hub": b"@use_kernel_forward_from_hub('RMSNorm')\nclass Norm: ...\n",
     "cpp_extension": b"from torch.utils.cpp_extension import load\nops = load('x', ['x.cu'])\n",
     "load_inline": b"from torch.utils import cpp_extension as c\nm = c.load_inline('m', src)\n",
@@ -667,6 +671,32 @@ def test_hub_kernel_repo_is_named() -> None:
     small = {"modeling_custom.py": KERNEL_SNIPPETS["get_kernel"]}
     detail = check(resolve(FakeHub(info=info, small=small)), "remote-code")[1]
     assert "kernels-community/activation" in detail
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "get_kernel('kernels-community/activation')",
+        "get_kernel('kernels-community/activation', revision='main')",
+        "get_kernel('kernels-community/activation', version='>=0.1')",
+        "get_kernel(repo, revision='0123456789abcdef0123456789abcdef0123456')",
+        "get_kernel(name",
+    ],
+)
+def test_unpinned_get_kernel_fails(call: str) -> None:
+    info = replace(INFO, files=(*INFO.files, file("modeling_custom.py")))
+    small = {"modeling_custom.py": f"from kernels import get_kernel\nk = {call}\n".encode()}
+    run = resolve(FakeHub(info=info, small=small))
+    status, detail = check(run, "remote-code")
+    assert status is Status.FAILED
+    assert detail.startswith("loads Hub kernels not pinned to a commit: modeling_custom.py: ")
+    assert run.stopped is not None
+
+
+def test_pinned_get_kernel_is_found_in_a_multiline_call() -> None:
+    text = f"k = get_kernel(\n  'org/k',\n  revision='{PIN.decode()}',  # (pinned)\n)\n"
+    assert unpinned_kernel_calls(text) == []
+    assert unpinned_kernel_calls(text + "j = get_kernel('org/j')\n") == ["get_kernel('org/j')"]
 
 
 def test_kernel_repo_in_config_is_a_warning() -> None:
