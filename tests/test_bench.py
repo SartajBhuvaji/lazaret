@@ -240,3 +240,18 @@ def test_scanner_verdicts() -> None:
         "gguf-radar": "n/a",
         "fickling": "flagged",
     }
+
+
+def test_clean_report_splits_failures_from_warnings() -> None:
+    row = {
+        "model": "org/m",
+        "outcome": "blocked",
+        "failed": ["scan/activity: wrote /etc", "rebuild/rebuild: not run: scan step is failed"],
+        "warned": ["weight-diff/base: no base"],
+        "tensors_unchanged": False,
+        "tensors_detail": "not run: scan step is failed",
+        "downloaded_bytes": 2_000_000,
+        "total_seconds": 1.5,
+    }
+    report = harness.markdown(None, {"lazaret": "1.0", "date": "2026-12-14", "models": [row]})
+    assert "| org/m | blocked | scan/activity | weight-diff/base | not run | 2 | 1.5 |" in report

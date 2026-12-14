@@ -23,7 +23,7 @@ import json
 import re
 import shutil
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -391,6 +391,11 @@ def _cell(counts: dict[str, int]) -> str:
     )
 
 
+def _labels(lines: Iterable[str]) -> str:
+    """Check labels (``step/check``) from result lines, for a table cell."""
+    return ", ".join(line.split(":")[0] for line in lines) or "none"
+
+
 def markdown(corpus: dict[str, Any] | None, clean: dict[str, Any] | None) -> str:
     """A report from results files, for the README. Every number comes from them."""
     lines: list[str] = []
@@ -424,16 +429,18 @@ def markdown(corpus: dict[str, Any] | None, clean: dict[str, Any] | None) -> str
         lines += [
             f"Clean models, Lazaret {clean['lazaret']}, {clean['date']}:",
             "",
-            "| Model | Outcome | Warnings | Tensors unchanged | Size (MB) | Time (s) |",
-            "| --- | --- | --- | --- | --- | --- |",
+            "| Model | Outcome | Failed | Warnings | Tensors unchanged | Size (MB) | Time (s) |",
+            "| --- | --- | --- | --- | --- | --- | --- |",
         ]
         for row in clean["models"]:
-            warned = "; ".join(w.split(":")[0] for w in row["warned"]) or "none"
-            if row["failed"]:
-                warned = "; ".join(f.split(":")[0] for f in row["failed"]) + " (failed); " + warned
+            failed = _labels(f for f in row["failed"] if ": not run: " not in f)
+            if row["tensors_unchanged"]:
+                unchanged = "yes"
+            else:
+                unchanged = "not run" if row["tensors_detail"].startswith("not run") else "no"
             lines.append(
-                f"| {row['model']} | {row['outcome']} | {warned} | "
-                f"{'yes' if row['tensors_unchanged'] else 'no'} | "
+                f"| {row['model']} | {row['outcome']} | {failed} | {_labels(row['warned'])} | "
+                f"{unchanged} | "
                 f"{row['downloaded_bytes'] / 1e6:.0f} | {row['total_seconds']} |"
             )
         lines.append("")
