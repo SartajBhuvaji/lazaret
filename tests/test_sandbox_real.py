@@ -70,7 +70,6 @@ def test_monitor_sees_the_selftest_probes(sandbox: DockerSandbox, tmp_path: Path
     assert "python opened /etc/lazaret-selftest for writing" in found
 
 
-
 def test_unnamed_temp_file_is_not_a_finding(sandbox: DockerSandbox, tmp_path: Path) -> None:
     """Python's tempfile opens /tmp itself with O_TMPFILE; that is not a forbidden write."""
     code = "import tempfile\nwith tempfile.TemporaryFile() as f:\n    f.write(b'x')\nprint('ok')"
