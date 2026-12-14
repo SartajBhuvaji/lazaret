@@ -18,6 +18,8 @@ Tasks:
 - ``rebuild``: write each weight file again in canonical form under
   ``/quarantine/rebuilt``, hashing every tensor (see :mod:`lazaret_ml.worker.rebuild`).
 - ``verify-rebuilt``: re-read the rebuilt files, with quarantine mounted read-only.
+- ``onnx-load``: load the rebuilt ONNX models in onnxruntime and run each once (see
+  :mod:`lazaret_ml.worker.onnxload`), read-only.
 - ``weight-diff``: compare the fine-tune's tensors with the base model's under
   ``/quarantine/base`` (see :mod:`lazaret_ml.worker.weightdiff`), read-only.
 """
@@ -40,7 +42,7 @@ import httpx
 
 from lazaret_ml.formats import headers, onnx_file
 from lazaret_ml.formats.tensors import TensorError
-from lazaret_ml.worker import detonate, rebuild, templates, weightdiff
+from lazaret_ml.worker import detonate, onnxload, rebuild, templates, weightdiff
 
 QUARANTINE = Path("/quarantine")
 FILES_DIR = "files"
@@ -319,6 +321,14 @@ def main(argv: list[str] | None = None) -> int:
             "task": task,
             **rebuild.run_jobs(job["jobs"], lambda j: rebuild.verify_one(rebuilt, j)),
         }
+    elif task == "onnx-load":
+        try:
+            output = {
+                "task": task,
+                **onnxload.load(QUARANTINE / rebuild.REBUILT_DIR, job["files"]),
+            }
+        except (ImportError, OSError) as exc:
+            output = {"task": task, "ok": False, "error": str(exc)[:500]}
     elif task == "weight-diff":
         try:
             output = {
