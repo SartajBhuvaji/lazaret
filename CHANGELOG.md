@@ -5,6 +5,12 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- ModelAudit's warning that `torch._utils._rebuild_tensor_v2` has no proof of an inert
+  import is now a note. Every PyTorch checkpoint calls it, so it flagged ordinary models
+  such as bert-base-uncased. Its other warnings are unchanged.
+
 ## [0.27.1] - 2026-12-14
 
 ### Fixed

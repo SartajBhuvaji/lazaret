@@ -118,7 +118,9 @@ legacy PyTorch file) and runs its analyses with its ML allowlist. It flags an im
 unsafe when any part of the module path is on its list, so a training file that pickles
 `accelerate.utils.dataclasses` would fail; when the top-level package is a known ML library
 (torch, transformers, accelerate and so on) that is a warning instead. fickling's notes on
-ordinary calls, which every PyTorch file has, are shown as notes only.
+ordinary calls, which every PyTorch file has, are shown as notes only. So is ModelAudit's
+warning that it cannot prove `torch._utils._rebuild_tensor_v2` is safe to import: every
+PyTorch checkpoint calls it, and the pickle is rebuilt to safetensors anyway.
 
 ### Pickle detonation
 
