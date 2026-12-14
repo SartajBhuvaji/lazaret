@@ -13,7 +13,9 @@ no network and quarantine mounted read-only. Checks:
   by ModelScan, ModelAudit and fickling, safetensors by the header check and ModelAudit, GGUF by
   gguf-radar and ModelAudit. A gap fails. Left-out files (other runtimes' copies) need
   ModelAudit; one that was not scanned is a warning, and a finding in one fails the run
-  like any other.
+  like any other. ``training_args.bin`` is left out too, but needs every pickle scanner
+  like a kept pickle. It is never promoted, so a scanner's warning on it (the Trainer
+  pickles its own classes) is a note; a threat in it still fails the run.
 - ``activity``: what gVisor saw in each container. A scanner may run only the programs
   its adapter lists; anything else, any connection, or a write outside quarantine and
   /tmp fails (an unnamed temporary file opened on /tmp itself is allowed). A blind monitor fails.
@@ -35,7 +37,7 @@ from lazaret_ml.runs import Check, PinnedFile, RunState, Status
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.sandbox.monitor import MonitorReport, Programs, blind_reason, findings, summary
 from lazaret_ml.steps.download import _monitor_sees, _Outcome, _selftest_outcome
-from lazaret_ml.steps.resolve import TRAINING_LOG_KIND
+from lazaret_ml.steps.resolve import TRAINING_ARGS_KIND, TRAINING_LOG_KIND
 from lazaret_ml.steps.scanners import SCANNERS, Finding, Scanner, ScanReport
 
 HEADERS = "headers"
@@ -45,6 +47,7 @@ REQUIRED = {
     "pytorch-pickle": ("modelscan", "modelaudit", "fickling"),
     "safetensors": (HEADERS, "modelaudit"),
     "gguf": ("gguf-radar", "modelaudit"),
+    TRAINING_ARGS_KIND: ("modelscan", "modelaudit", "fickling"),
 }
 LEFT_OUT_REQUIRED = ("modelaudit",)
 SHOWN = 5
@@ -149,6 +152,7 @@ def run_scan(run: RunState, config: Config, sandbox: Sandbox, quarantine: Path) 
 
     activity = _Activity()
     covered: dict[str, set[str]] = {f.path: set() for f in files}
+    quiet = {f.path for f in files if f.kind == TRAINING_ARGS_KIND}
     try:
         # 2. Header validation, in the worker.
         record(HEADERS, _headers(files, sandbox, quarantine, activity, covered))
@@ -165,7 +169,7 @@ def run_scan(run: RunState, config: Config, sandbox: Sandbox, quarantine: Path) 
             for path in report.scanned:
                 if path in covered:
                     covered[path].add(scanner.name)
-            record(scanner.name, _scanner_outcome(report))
+            record(scanner.name, _scanner_outcome(report, quiet))
     except SandboxSetupError as exc:
         record("sandbox", _Outcome(Status.FAILED, f"setup: {exc}"))
         not_run("no sandbox")
@@ -285,12 +289,16 @@ def _detonate(
     return _Outcome(Status.PASSED, f"{head}; nothing seen")
 
 
-def _scanner_outcome(report: ScanReport) -> _Outcome:
+def _scanner_outcome(report: ScanReport, quiet: set[str] | None = None) -> _Outcome:
+    """The check for one scanner. Warnings on ``quiet`` files (never promoted) are notes."""
     if report.errors:
         return _Outcome(Status.FAILED, "scanner error: " + "; ".join(report.errors[:3]))
     by_level: dict[str, list[Finding]] = {"fail": [], "warn": [], "info": []}
     for finding in report.findings:
-        by_level[finding.level].append(finding)
+        level = finding.level
+        if level == "warn" and finding.path.split(":", 1)[0] in (quiet or set()):
+            level = "info"
+        by_level[level].append(finding)
     head = f"{report.scanner} {report.version}, {len(report.scanned)} file(s) scanned"
     for level, status in (("fail", Status.FAILED), ("warn", Status.WARNING)):
         found = by_level[level]
@@ -306,7 +314,7 @@ def _coverage(run: RunState, files: list[PinnedFile], covered: dict[str, set[str
     gaps: list[str] = []
     not_scanned: list[str] = []
     for file in files:
-        if file.left_out:
+        if file.left_out and file.kind != TRAINING_ARGS_KIND:
             if not set(LEFT_OUT_REQUIRED) <= covered[file.path]:
                 not_scanned.append(file.path)
             continue
@@ -319,7 +327,7 @@ def _coverage(run: RunState, files: list[PinnedFile], covered: dict[str, set[str
         for f in run.files
         if f.left_out and f.kind != TRAINING_LOG_KIND and f.path not in downloaded
     ]
-    weights = sum(1 for f in files if f.kind in REQUIRED and not f.left_out)
+    weights = sum(1 for f in files if f.kind in REQUIRED and f.kind != TRAINING_ARGS_KIND)
     if gaps:
         return _Outcome(Status.FAILED, "not fully scanned: " + "; ".join(gaps[:SHOWN]))
     detail = f"{weights} weight file(s) fully scanned"

@@ -16,6 +16,7 @@ from lazaret_ml.runs import Mode, RunState, Status, new_run
 from lazaret_ml.steps.resolve import (
     MAX_CODE_FILES,
     MAX_CONFIG_BYTES,
+    TRAINING_ARGS_KIND,
     TRAINING_LOG_KIND,
     alternative_format,
     classify,
@@ -560,6 +561,19 @@ def test_training_logs_are_left_out_and_listed() -> None:
     assert log.kind == TRAINING_LOG_KIND
     assert log.left_out
     assert run.stopped is None
+
+
+@pytest.mark.parametrize("path", ["training_args.bin", "checkpoint-500/training_args.bin"])
+def test_training_args_are_left_out_and_listed(path: str) -> None:
+    info = replace(INFO, files=(*INFO.files, file(path)))
+    run = resolve(FakeHub(info=info))
+    status, detail = check(run, "formats")
+    assert status is Status.PASSED
+    assert detail.endswith("; left out 1 training arguments file(s)")
+    assert run.excluded_files == [path]
+    args = next(f for f in run.files if f.path == path)
+    assert args.kind == TRAINING_ARGS_KIND
+    assert args.left_out
 
 
 def test_training_logs_alone_are_not_a_model() -> None:

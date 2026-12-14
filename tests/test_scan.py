@@ -512,3 +512,62 @@ def test_fickling_runs_the_worker_module_on_pickles_only(tmp_path: Path) -> None
         "/quarantine/files",
         "model.pt",
     ]
+
+
+ARGS = {"model.safetensors": "safetensors", "training_args.bin": "training-args"}
+
+
+def args_run() -> RunState:
+    return make_run(ARGS, left_out=("training_args.bin",))
+
+
+def test_training_args_need_every_pickle_scanner(tmp_path: Path) -> None:
+    run = scan(tmp_path, args_run())
+    assert statuses(run) == dict.fromkeys(CHECKS, Status.PASSED), details(run)
+    by = {f.path: f.scanned_by for f in run.files}
+    assert by["training_args.bin"] == ["fickling", "modelaudit", "modelscan"]
+    assert details(run)["coverage"] == "1 weight file(s) fully scanned"
+
+
+def test_training_args_not_read_by_a_pickle_scanner_fails(tmp_path: Path) -> None:
+    fickling = ProgramOutput(0, '{"fickling": "0.1.13", "files": []}', "")
+    run = scan(tmp_path, args_run(), FakeSandbox(programs={"fickling": fickling}))
+    assert statuses(run)["coverage"] is Status.FAILED
+    assert "training_args.bin (not read by fickling)" in details(run)["coverage"]
+
+
+def audit_on_args(severity: str) -> ProgramOutput:
+    audit = {
+        "assets": [
+            {"path": "/quarantine/files/model.safetensors", "type": "safetensors"},
+            {"path": "/quarantine/files/training_args.bin", "type": "pytorch_binary"},
+        ],
+        "issues": [
+            {
+                "severity": severity,
+                "message": "Found non-allowlisted global used by a pickle invocation",
+                "location": "/quarantine/files/training_args.bin:training_args/data.pkl",
+            }
+        ],
+    }
+    return ProgramOutput(1, json.dumps(audit), "")
+
+
+def test_warning_on_training_args_is_a_note(tmp_path: Path) -> None:
+    sandbox = FakeSandbox(programs={"modelaudit": audit_on_args("warning")})
+    run = scan(tmp_path, args_run(), sandbox)
+    assert statuses(run)["modelaudit"] is Status.PASSED
+    assert "1 note(s)" in details(run)["modelaudit"]
+
+
+def test_threat_in_training_args_fails(tmp_path: Path) -> None:
+    sandbox = FakeSandbox(programs={"modelaudit": audit_on_args("critical")})
+    run = scan(tmp_path, args_run(), sandbox)
+    assert statuses(run)["modelaudit"] is Status.FAILED
+    assert run.step("scan").status is Status.FAILED
+
+
+def test_warning_on_a_kept_pickle_is_still_a_warning(tmp_path: Path) -> None:
+    run = make_run({"model.safetensors": "safetensors", "training_args.bin": "pytorch-pickle"}, ())
+    scan(tmp_path, run, FakeSandbox(programs={"modelaudit": audit_on_args("warning")}))
+    assert statuses(run)["modelaudit"] is Status.WARNING
