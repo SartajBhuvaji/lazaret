@@ -5,6 +5,12 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A model card license written as a list (`license: [mit]`) was read as no license, so
+  the run was refused. A list is now read as every license in it, and each one must be
+  allowed by policy. A card value that cannot be read falls back to the Hub's license tags.
+
 ## [0.22.0] - 2026-12-14
 
 ### Added
