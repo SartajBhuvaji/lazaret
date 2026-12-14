@@ -13,7 +13,7 @@ from lazaret_ml.hub.client import ErrorKind, HubError, ModelInfo, RepoFile
 from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import AdapterBase, Mode, PinnedFile, RunState, Status, new_run
 from lazaret_ml.steps import tokenizer_check
-from lazaret_ml.steps.tokenizer_check import check_tokenizer
+from lazaret_ml.steps.tokenizer_check import check_gguf_vocabulary, check_tokenizer
 
 BASE_COMMIT = "b" * 40
 VOCAB = {"<s>": 0, "</s>": 1, "a": 2, "b": 3, " yes": 4, " no": 5}
@@ -305,11 +305,73 @@ def test_folders_are_compared_with_the_same_folder(tmp_path: Path) -> None:
     assert status is Status.FAILED and detail.startswith("tokenizer/2 token(s) moved")
 
 
-def test_gguf_tokenizers_are_named_as_not_checked(tmp_path: Path) -> None:
-    run, quarantine = run_with(CLEAN, tmp_path)
-    run.files.append(PinnedFile(path="m.gguf", size=1, blob_id="0" * 40, kind="gguf"))
-    detail = check_tokenizer(run, FakeHub(), quarantine).detail
-    assert detail.endswith("tokenizers inside GGUF files are not checked")
+# -- GGUF vocabularies ------------------------------------------------------------------
+
+GGUF_TOKENS = [t for t, _ in sorted(VOCAB.items(), key=lambda item: item[1])]
+
+
+def gguf(tokens: list[str], *files: str) -> list[dict[str, Any]]:
+    return [{"sha256": "0" * 64, "files": list(files or ["m.Q4.gguf"]), "tokens": tokens}]
+
+
+def check_gguf(
+    tmp_path: Path,
+    tokens: list[str],
+    ours: dict[str, bytes] | None = None,
+    base: dict[str, bytes] | None = None,
+) -> tuple[Status, str]:
+    run, quarantine = run_with(ours or {}, tmp_path, ("org/base",) if base is not None else ())
+    outcome = check_gguf_vocabulary(run, base_hub(base or {}), quarantine, gguf(tokens))
+    return outcome.status, outcome.detail
+
+
+def test_no_gguf_files(tmp_path: Path) -> None:
+    run, quarantine = run_with({}, tmp_path)
+    assert check_gguf_vocabulary(run, FakeHub(), quarantine, []).status is Status.PASSED
+
+
+def test_a_gguf_vocabulary_like_the_base_passes(tmp_path: Path) -> None:
+    status, detail = check_gguf(tmp_path, [*GGUF_TOKENS, "[PAD6]"], base=CLEAN)
+    assert status is Status.PASSED, detail
+    assert "6 tokens" not in detail and "same as org/base@bbbbbbbbbbbb, plus 1 extra" in detail
+
+
+def test_a_swapped_gguf_token_fails(tmp_path: Path) -> None:
+    swapped = [*GGUF_TOKENS]
+    swapped[4], swapped[5] = " no", " yes"
+    status, detail = check_gguf(tmp_path, swapped, base=CLEAN)
+    assert status is Status.FAILED
+    assert "2 token(s) differ from org/base" in detail
+    assert "id 4 is ' no', not ' yes'" in detail
+
+
+def test_a_gguf_that_disagrees_with_the_repo_tokenizer_fails(tmp_path: Path) -> None:
+    swapped = [*GGUF_TOKENS]
+    swapped[2] = "z"
+    status, detail = check_gguf(tmp_path, swapped, ours=CLEAN)
+    assert status is Status.FAILED
+    assert "differ from the repo's tokenizer files" in detail
+
+
+def test_missing_base_tokens_warn(tmp_path: Path) -> None:
+    status, detail = check_gguf(tmp_path, GGUF_TOKENS[:4], base=CLEAN)
+    assert status is Status.WARNING
+    assert "2 token(s) of org/base@bbbbbbbbbbbb are missing" in detail
+
+
+def test_a_gguf_with_no_trusted_base_warns(tmp_path: Path) -> None:
+    status, detail = check_gguf(tmp_path, GGUF_TOKENS, ours=CLEAN)
+    assert status is Status.WARNING
+    assert "not compared with a trusted base" in detail
+    assert "same as the repo's tokenizer files" in detail
+
+
+def test_an_unreachable_base_fails_as_setup(tmp_path: Path) -> None:
+    run, quarantine = run_with({}, tmp_path, ("org/base",))
+    hub = FakeHub(others={"org/base": HubError("unavailable", "down")})
+    outcome = check_gguf_vocabulary(run, hub, quarantine, gguf(GGUF_TOKENS))
+    assert outcome.status is Status.FAILED
+    assert outcome.detail.startswith("setup: cannot read the base org/base")
 
 
 def lfs(path: str, data: bytes) -> RepoFile:

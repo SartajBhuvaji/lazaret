@@ -51,6 +51,8 @@ class GgufMeta:
     templates: dict[str, str] = field(default_factory=dict)
     special: set[str] = field(default_factory=set)
     variables: dict[str, str] = field(default_factory=dict)
+    # tokenizer.ggml.tokens: the vocabulary, in id order.
+    tokens: list[str] = field(default_factory=list)
 
 
 class _Reader:
@@ -137,6 +139,7 @@ def read_meta(path: Path) -> GgufMeta:
                 types = [int(v) for v in value if isinstance(v, int)]
             elif key in TOKEN_ID_KEYS and isinstance(value, int):
                 ids[TOKEN_ID_KEYS[key]] = value
+    meta.tokens = tokens
     for token, kind in zip(tokens, types, strict=False):
         if kind in SPECIAL_TYPES and token:
             meta.special.add(token)
