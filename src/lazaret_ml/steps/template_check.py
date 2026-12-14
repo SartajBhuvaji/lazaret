@@ -1,4 +1,4 @@
-"""Step 4: the chat template check, tiered.
+"""Step 4: the chat template check, tiered, and the tokenizer check.
 
 Every chat template the model holds is found, linted and test-rendered in the sandbox
 (see :mod:`lazaret_ml.worker.templates`). The host then judges each one:
@@ -10,8 +10,8 @@ Every chat template the model holds is found, linted and test-rendered in the sa
 3. A hash on the approved allowlist (``templates.allowlist``): passes.
 4. Anything else is new: a warning that needs sign-off, with what the test renders found.
 
-Checks: ``sandbox``, ``templates`` (found and read), ``lint``, ``render``, ``match``,
-``activity``. A lint rule for file access, process starts, sandbox escapes or hidden
+Checks: ``tokenizer`` (see :mod:`lazaret_ml.steps.tokenizer_check`), ``sandbox``,
+``templates`` (found and read), ``lint``, ``render``, ``match``, ``activity``. A lint rule for file access, process starts, sandbox escapes or hidden
 directives fails the run whatever tier the template is in; so does a render the Jinja
 sandbox blocked or that ran too long. The template texts are saved next to the run for
 the approver.
@@ -33,6 +33,7 @@ from lazaret_ml.runs import Check, RunState, Status, TemplateRecord
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.steps.download import _Outcome
 from lazaret_ml.steps.scan import _Activity, prove_read_only_sandbox
+from lazaret_ml.steps.tokenizer_check import check_tokenizer
 from lazaret_ml.worker.templates import (
     EXTRA_DIR,
     TemplateFileError,
@@ -41,7 +42,7 @@ from lazaret_ml.worker.templates import (
     templates_from_file,
 )
 
-CHECKS = ("sandbox", "templates", "lint", "render", "match", "activity")
+CHECKS = ("tokenizer", "sandbox", "templates", "lint", "render", "match", "activity")
 MAX_BASE_FILE = 10 * 1024 * 1024
 SHOWN = 5
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -140,6 +141,7 @@ def run_template(
     if download not in {Status.PASSED, Status.WARNING}:
         finish_all(Status.FAILED, f"not run: download step is {download.value}")
         return
+    record("tokenizer", check_tokenizer(run, hub, quarantine))
     paths = [
         f.path
         for f in run.files
