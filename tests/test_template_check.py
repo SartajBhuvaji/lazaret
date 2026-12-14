@@ -326,6 +326,13 @@ def test_skipped_step(tmp_path: Path) -> None:
     assert sandbox.jobs == []
 
 
+def test_known_templates_cover_common_small_chat_models() -> None:
+    data = Path(template_check.__file__).parents[1] / "data" / "known_templates.json"
+    repos = {e["repo"] for e in json.loads(data.read_text(encoding="utf-8"))}
+    assert "TinyLlama/TinyLlama-1.1B-Chat-v1.0" in repos
+    assert "HuggingFaceH4/zephyr-7b-beta" in repos
+
+
 def test_known_templates_file_is_well_formed() -> None:
     known = template_check.known_templates()
     assert len(known) >= 10
