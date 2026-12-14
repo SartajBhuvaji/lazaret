@@ -5,6 +5,12 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- An end-to-end test with the real Hub and the real sandbox: a tiny public GGUF model goes
+  through `request`, sign-off, `promote` to a `file://` bucket and `verify`, driven
+  through the CLI. It runs with the other sandbox tests in CI.
+
 ## [0.38.0] - 2026-12-14
 
 ### Security

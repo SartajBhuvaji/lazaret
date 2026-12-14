@@ -669,6 +669,11 @@ make check      # lint, types, tests
 make build      # wheel and sdist into dist/
 ```
 
+`tox -e sandbox` runs the tests that start real containers under gVisor, as CI does. They
+include an end-to-end test (`tests/test_e2e_real.py`) that takes a tiny public GGUF model
+through every step with the CLI: request, sign-off, promote to a `file://` bucket with a
+key made for the test, and `verify`, which must then fail once a promoted byte changes.
+
 See [CONTRIBUTING.md](CONTRIBUTING.md) for branches, PR labels and releases, and
 [SECURITY.md](SECURITY.md) to report a bypass.
 
