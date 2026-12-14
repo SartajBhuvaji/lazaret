@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-14
+
 ### Changed
 
 - `lazaret verify` fails a manifest that leaves out any step, not only one with a step
