@@ -512,17 +512,33 @@ person deciding (`--by`, or `LAZARET_APPROVER`) must be listed in
   write the run folder and holds the state key.
 - Approvals and their reasons go into the manifest when the model is promoted.
 
+### Web UI
+
+`lazaret ui --by you@example.com` serves a page at http://127.0.0.1:8321/ to follow runs,
+start new ones from a Hugging Face URL, read each step's checks, see a changed chat
+template side by side with the base model's, and approve or reject. It uses the same code
+as `approve` and `reject`, so the same rules apply. Without `--by` the page is read only.
+
+- It listens on a loopback address only and checks the Host header. Anyone who can open
+  the page acts as the `--by` person, so do not forward the port.
+- Each change needs a token the server makes at start, so other sites cannot act through
+  your browser.
+- Model names, file names and templates come from the Hub and are shown as text only.
+- It needs nothing beyond the base install. Runs started from the page are
+  `lazaret request` processes; their errors are kept in `runs/ui-requests/`.
+
 ## Layout
 
 | Path | Contents |
 | --- | --- |
-| `src/lazaret_ml/` | `cli.py` (commands), `config.py`, `runs.py` (run state) |
+| `src/lazaret_ml/` | `cli.py` (commands), `config.py`, `runs.py` (run state), `decisions.py` (approve, reject) |
 | `src/lazaret_ml/hub/` | Hugging Face Hub client, model references |
 | `src/lazaret_ml/steps/` | the pipeline steps: `resolve`, `download`, `scan` (with `scanners`), `template_check`, `weight_diff`, `rebuild`, `promote` |
 | `src/lazaret_ml/formats/` | strict readers and writers: safetensors `headers`, `tensors` (and PyTorch checkpoints), `gguf_file`, `gguf_meta` |
 | `src/lazaret_ml/sandbox/` | `docker.py` (containers under gVisor), `monitor.py`, `proxy.py` (egress proxy) |
 | `src/lazaret_ml/worker/` | code that runs inside the sandbox: `main.py` (jobs), `rebuild`, `templates`, `weightdiff` |
 | `src/lazaret_ml/trust/` | `bucket.py` (trusted bucket), `manifest.py` (CycloneDX ML-BOM), `provenance.py` (SLSA), `verify.py` |
+| `src/lazaret_ml/ui/` | `server.py` (`lazaret ui`) and the page in `static/` |
 | `src/lazaret_ml/bench/` | `corpus.py` (synthetic attack corpus), `harness.py` (benchmark) |
 | `src/lazaret_ml/data/` | `known_templates.json`, `worker-requirements.txt` (image packages, hash-locked) |
 | `scripts/` | `setup-wsl-sandbox.sh`, `gvisor-trace.json` (what gVisor reports), `known-templates.py` |

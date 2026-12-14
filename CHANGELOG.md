@@ -5,6 +5,17 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `lazaret ui`: an optional local web page to follow runs, start them, read their
+  checks, compare a changed chat template with the base model's, and approve or reject.
+  It listens on loopback only and needs a per-start token for every change.
+- The template step also saves the base model's templates, for the side-by-side view.
+
+### Changed
+
+- `approve` and `reject` moved into `decisions.py` so the CLI and the UI share them.
+
 ## [0.27.5] - 2026-12-14
 
 ### Changed

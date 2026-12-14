@@ -1,0 +1,472 @@
+"""``lazaret ui``: a local web page on top of the same code as the CLI.
+
+It shows runs as they progress, starts new ones (as ``lazaret request`` subprocesses),
+and records approvals and rejections through :mod:`lazaret_ml.decisions`, so the rules
+are the CLI's. It is a single-operator tool on this machine:
+
+- It listens on a loopback address only. Anyone who can load the page can act as the
+  approver it was started for, so it is never exposed to a network.
+- The Host header must name that address, which stops DNS rebinding.
+- Every POST needs the token the server made at start (sent in a header the page reads
+  from itself), a JSON body, and a matching Origin, so other sites cannot act through
+  the browser.
+- Pages carry a strict Content-Security-Policy, cannot be framed, and the page script
+  only ever puts run data into the page as text: model names, file names, check details
+  and chat templates come from the Hub and are untrusted.
+"""
+
+from __future__ import annotations
+
+import difflib
+import hmac
+import ipaddress
+import json
+import re
+import secrets
+import subprocess
+import sys
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.resources import files as package_files
+from pathlib import Path
+from typing import Any
+
+from lazaret_ml import decisions
+from lazaret_ml.config import Settings
+from lazaret_ml.hub.source import SourceError, parse_model_ref
+from lazaret_ml.runs import RUN_FILE, Mode, RunState, RunStateError, RunStore, Status
+from lazaret_ml.steps.template_check import BASE_DIR
+
+TOKEN_HEADER = "X-Lazaret-Token"  # noqa: S105 - a header name, not a secret
+MAX_BODY = 64 * 1024
+DRAIN_LIMIT = 1024 * 1024
+MAX_TEMPLATE = 200_000
+MAX_DIFF_ROWS = 600
+SHA256 = re.compile(r"[0-9a-f]{64}")
+STEP_NAMES = {
+    "resolve": "Resolve and pin",
+    "download": "Download",
+    "scan": "Static scans",
+    "template": "Template check",
+    "weight-diff": "Weight diff",
+    "gpu-test": "GPU test",
+    "rebuild": "Rebuild",
+    "promote": "Sign and promote",
+}
+STATIC = {
+    "/static/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/static/app.css": ("app.css", "text/css; charset=utf-8"),
+}
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    ),
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+
+
+class UiError(Exception):
+    """A request the UI refuses, with the HTTP status to send."""
+
+    def __init__(self, status: HTTPStatus, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def loopback(host: str) -> bool:
+    """Whether a host to listen on is a loopback address."""
+    if host == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.version == 4 and address.is_loopback
+
+
+@dataclass
+class Request:
+    """A run started from the page, as a ``lazaret request`` subprocess."""
+
+    id: int
+    model: str
+    revision: str | None
+    started_at: datetime
+    process: subprocess.Popen[bytes]
+    log: Path
+
+    def summary(self) -> dict[str, Any]:
+        code = self.process.poll()
+        tail: list[str] = []
+        if code not in (None, 0):
+            text = self.log.read_text(encoding="utf-8", errors="replace")
+            tail = [line[:300] for line in text.splitlines()[-5:]]
+        return {
+            "id": self.id,
+            "model": self.model,
+            "revision": self.revision,
+            "started_at": self.started_at.isoformat(),
+            "running": code is None,
+            "exit_code": code,
+            "error": tail,
+        }
+
+
+Spawner = Callable[[list[str], Path], "subprocess.Popen[bytes]"]
+
+
+def spawn(command: list[str], log: Path) -> subprocess.Popen[bytes]:
+    """Start a command with its stderr in ``log`` and no shell."""
+    with log.open("ab") as handle:
+        return subprocess.Popen(  # noqa: S603 - fixed argv, the model ref is validated
+            command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=handle
+        )
+
+
+@dataclass
+class UiApp:
+    """What the HTTP handler calls. Kept apart from HTTP so it can be tested directly."""
+
+    settings: Settings
+    config_path: Path
+    env_file: Path
+    approver: str | None
+    token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    spawner: Spawner = spawn
+    now: Callable[[], datetime] = lambda: datetime.now(UTC)
+    requests: list[Request] = field(default_factory=list)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def store(self) -> RunStore:
+        try:
+            return decisions.open_store(self.settings)
+        except RunStateError as exc:
+            raise UiError(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc)) from exc
+
+    # Reading
+
+    def runs(self) -> dict[str, Any]:
+        store = self.store()
+        found: list[dict[str, Any]] = []
+        if store.root.is_dir():
+            for folder in sorted(store.root.iterdir(), reverse=True):
+                if not (folder / RUN_FILE).is_file():
+                    continue
+                try:
+                    run = store.load(folder.name)
+                except RunStateError as exc:
+                    found.append({"run_id": folder.name, "error": str(exc)})
+                    continue
+                found.append(self.summary(run))
+        with self.lock:
+            requests = [r.summary() for r in reversed(self.requests)]
+        return {"runs": found, "requests": requests, "approver": self.approver}
+
+    def summary(self, run: RunState) -> dict[str, Any]:
+        report = decisions.run_report(run, self.settings.config.approvals)
+        kind, headline = state(run, report["blockers"])
+        return {
+            "run_id": run.run_id,
+            "model": run.source.repo_id,
+            "commit": run.source.commit,
+            "mode": run.mode.value,
+            "created_at": run.created_at.isoformat(),
+            "updated_at": run.updated_at.isoformat(),
+            "state": kind,
+            "headline": headline,
+            "steps": {step.id: step.status.value for step in run.steps},
+        }
+
+    def run(self, run_id: str) -> dict[str, Any]:
+        store = self.store()
+        try:
+            run = store.load(run_id)
+        except RunStateError as exc:
+            raise UiError(HTTPStatus.NOT_FOUND, str(exc)) from exc
+        approvals = self.settings.config.approvals
+        report = decisions.run_report(run, approvals)
+        kind, headline = state(run, report["blockers"])
+        report["state"] = kind
+        report["headline"] = headline
+        report["step_names"] = STEP_NAMES
+        report["warnings"] = [
+            {"step": step_id, "check": check.name, "detail": check.detail}
+            for step_id, check in run.warnings()
+        ]
+        report["approvals_required"] = approvals.required
+        report["approvals_counted"] = run.counted_approvers(approvals.approvers)
+        report["approver"] = self.approver
+        report["now"] = self.now().isoformat()
+        report["template_views"] = template_views(run, store.path(run_id).parent / "templates")
+        return report
+
+    # Acting
+
+    def request(self, body: dict[str, Any]) -> dict[str, Any]:
+        model = str(body.get("model") or "").strip()
+        revision = str(body.get("revision") or "").strip() or None
+        try:
+            ref = parse_model_ref(model, revision)
+        except SourceError as exc:
+            raise UiError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
+        store = self.store()
+        logs = store.root / "ui-requests"
+        logs.mkdir(parents=True, exist_ok=True)
+        command = [
+            sys.executable,
+            "-m",
+            "lazaret_ml",
+            "--config",
+            str(self.config_path),
+            "--env-file",
+            str(self.env_file),
+            "request",
+            ref.repo_id,
+            "--revision",
+            ref.revision,
+            "--json",
+        ]
+        with self.lock:
+            number = len(self.requests) + 1
+            log = logs / f"{self.now():%Y%m%dT%H%M%SZ}-{number}.log"
+            process = self.spawner(command, log)
+            item = Request(number, ref.repo_id, revision, self.now(), process, log)
+            self.requests.append(item)
+        return item.summary()
+
+    def decide(self, run_id: str, action: str, body: dict[str, Any]) -> dict[str, Any]:
+        if not self.approver:
+            raise UiError(
+                HTTPStatus.FORBIDDEN,
+                "start `lazaret ui` with --by or LAZARET_APPROVER to approve or reject",
+            )
+        reason = str(body.get("reason") or "")
+        store = self.store()
+        approvals = self.settings.config.approvals
+        try:
+            if action == "approve":
+                decisions.approve(store, approvals, run_id, self.approver, reason)
+            else:
+                decisions.reject(store, approvals, run_id, self.approver, reason)
+        except decisions.DecisionError as exc:
+            raise UiError(HTTPStatus.CONFLICT, str(exc)) from exc
+        return self.run(run_id)
+
+
+def state(run: RunState, blockers: list[str]) -> tuple[str, str]:
+    """A short state for the run and a headline that says where it is and why."""
+    if run.rejected is not None:
+        return "rejected", f"Rejected by {run.rejected.by}"
+    if run.promoted is not None:
+        return "promoted", "Promoted to the trusted bucket"
+    running = [s for s in run.steps if s.status is Status.RUNNING]
+    if running:
+        return "running", f"Running: {STEP_NAMES[running[0].id].lower()}"
+    if run.stopped is not None:
+        return "failed", f"Stopped: {run.stopped}"
+    failed = any(
+        s.status is Status.FAILED or any(c.status is Status.FAILED for c in s.checks)
+        for s in run.steps
+    )
+    if failed:
+        return "failed", "A check failed, so this model can't be promoted"
+    if run.mode is Mode.TESTING:
+        return "testing", "Testing, not promotable"
+    if any("need sign-off" in b for b in blockers):
+        count = len(run.warnings())
+        return "review", f"Waiting on review: {count} warning(s) need sign-off"
+    if not blockers:
+        return "ready", "Nothing blocks promotion"
+    pending = [s for s in run.steps if s.status is Status.PENDING and s.id != "promote"]
+    if pending:
+        return "waiting", f"Waiting to run: {STEP_NAMES[pending[0].id].lower()}"
+    return "blocked", blockers[0]
+
+
+def _read_template(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return text[:MAX_TEMPLATE]
+
+
+def display_lines(text: str) -> list[str]:
+    """A template split into lines for display: at its own newlines and before each tag."""
+    lines: list[str] = []
+    for line in text.splitlines():
+        parts = re.split(r"(?=\{%|\{\{)", line)
+        lines.extend(part for part in parts if part)
+    return lines
+
+
+def side_by_side(left: str, right: str) -> list[dict[str, str]]:
+    """Rows of a side-by-side diff: same, changed, added (right only) or removed."""
+    a, b = display_lines(left), display_lines(right)
+    rows: list[dict[str, str]] = []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if op == "equal":
+            rows += [{"tag": "same", "left": x, "right": x} for x in a[i1:i2]]
+        elif op == "replace":
+            for k in range(max(i2 - i1, j2 - j1)):
+                rows.append(
+                    {
+                        "tag": "changed",
+                        "left": a[i1 + k] if i1 + k < i2 else "",
+                        "right": b[j1 + k] if j1 + k < j2 else "",
+                    }
+                )
+        elif op == "delete":
+            rows += [{"tag": "removed", "left": x, "right": ""} for x in a[i1:i2]]
+        else:
+            rows += [{"tag": "added", "left": "", "right": x} for x in b[j1:j2]]
+    return rows[:MAX_DIFF_ROWS]
+
+
+def template_views(run: RunState, folder: Path) -> list[dict[str, Any]]:
+    """Each template the run found, its text, and a diff against the base model's."""
+    bases: dict[str, str] = {}
+    base_dir = folder / BASE_DIR
+    if base_dir.is_dir():
+        for path in sorted(base_dir.glob("*.jinja")):
+            text = _read_template(path)
+            if SHA256.fullmatch(path.stem) and text is not None:
+                bases[path.stem] = text
+    views: list[dict[str, Any]] = []
+    for record in run.templates:
+        text = (
+            _read_template(folder / f"{record.sha256}.jinja")
+            if SHA256.fullmatch(record.sha256)
+            else None
+        )
+        view: dict[str, Any] = {
+            "name": record.name,
+            "sources": record.sources,
+            "sha256": record.sha256,
+            "verdict": record.verdict,
+            "detail": record.detail,
+            "text": text,
+            "base_sha256": None,
+            "diff": None,
+        }
+        if text is not None and bases and record.sha256 not in bases:
+            base_sha, base_text = next(iter(bases.items()))
+            view["base_sha256"] = base_sha
+            view["diff"] = side_by_side(base_text, text)
+        views.append(view)
+    return views
+
+
+class Handler(BaseHTTPRequestHandler):
+    """HTTP for one :class:`UiApp`. Set ``app`` and ``allowed_hosts`` on a subclass."""
+
+    app: UiApp
+    allowed_hosts: frozenset[str]
+    server_version = "lazaret-ui"
+    sys_version = ""
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: ANN401
+        return  # requests are not logged: paths can hold run ids, nothing more is needed
+
+    def _send(self, status: HTTPStatus, body: bytes, content_type: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in SECURITY_HEADERS.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, status: HTTPStatus, data: object) -> None:
+        self._send(status, json.dumps(data).encode(), "application/json")
+
+    def _host_ok(self) -> bool:
+        return (self.headers.get("Host") or "").lower() in self.allowed_hosts
+
+    def do_GET(self) -> None:
+        if not self._host_ok():
+            self._json(HTTPStatus.MISDIRECTED_REQUEST, {"error": "unexpected Host header"})
+            return
+        path = self.path.split("?", 1)[0]
+        try:
+            if path == "/":
+                page = (package_files("lazaret_ml.ui") / "static" / "index.html").read_text(
+                    encoding="utf-8"
+                )
+                page = page.replace("__TOKEN__", self.app.token)
+                self._send(HTTPStatus.OK, page.encode(), "text/html; charset=utf-8")
+            elif path in STATIC:
+                name, kind = STATIC[path]
+                data = (package_files("lazaret_ml.ui") / "static" / name).read_bytes()
+                self._send(HTTPStatus.OK, data, kind)
+            elif path == "/api/runs":
+                self._json(HTTPStatus.OK, self.app.runs())
+            elif path.startswith("/api/runs/"):
+                self._json(HTTPStatus.OK, self.app.run(path.removeprefix("/api/runs/")))
+            else:
+                self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+        except UiError as exc:
+            self._json(exc.status, {"error": str(exc)})
+
+    def do_POST(self) -> None:
+        try:
+            body = self._checked_body()
+            path = self.path.split("?", 1)[0]
+            match = re.fullmatch(r"/api/runs/([^/]+)/(approve|reject)", path)
+            if path == "/api/requests":
+                self._json(HTTPStatus.ACCEPTED, self.app.request(body))
+            elif match:
+                self._json(HTTPStatus.OK, self.app.decide(match[1], match[2], body))
+            else:
+                self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+        except UiError as exc:
+            self._json(exc.status, {"error": str(exc)})
+
+    def _checked_body(self) -> dict[str, Any]:
+        if not self._host_ok():
+            raise UiError(HTTPStatus.MISDIRECTED_REQUEST, "unexpected Host header")
+        origin = self.headers.get("Origin")
+        if origin is not None and origin.lower().removeprefix("http://") not in self.allowed_hosts:
+            raise UiError(HTTPStatus.FORBIDDEN, "unexpected Origin")
+        token = self.headers.get(TOKEN_HEADER) or ""
+        if not hmac.compare_digest(token.encode(), self.app.token.encode()):
+            raise UiError(HTTPStatus.FORBIDDEN, "missing or wrong token")
+        if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
+            raise UiError(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "send JSON")
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError as exc:
+            raise UiError(HTTPStatus.BAD_REQUEST, "bad Content-Length") from exc
+        if length < 0 or length > MAX_BODY:
+            self.close_connection = True
+            if 0 < length <= DRAIN_LIMIT:
+                self.rfile.read(length)  # so the client sees the answer, not a reset
+            raise UiError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "request too large")
+        try:
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except ValueError as exc:
+            raise UiError(HTTPStatus.BAD_REQUEST, "body is not JSON") from exc
+        if not isinstance(body, dict):
+            raise UiError(HTTPStatus.BAD_REQUEST, "body must be a JSON object")
+        return body
+
+
+def make_server(app: UiApp, host: str, port: int) -> ThreadingHTTPServer:
+    """A server for ``app`` on an IPv4 loopback address. Port 0 picks a free one."""
+    if not loopback(host):
+        raise ValueError(f"{host} is not an IPv4 loopback address; the UI only listens locally")
+    server = ThreadingHTTPServer((host, port), Handler)
+    bound = server.server_address[1]
+    names = {host, "localhost", "127.0.0.1"}
+    hosts = frozenset(f"{name}:{bound}".lower() for name in names)
+    server.RequestHandlerClass = type(
+        "BoundHandler", (Handler,), {"app": app, "allowed_hosts": hosts}
+    )
+    return server

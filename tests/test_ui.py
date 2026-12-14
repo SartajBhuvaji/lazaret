@@ -1,0 +1,253 @@
+"""The local web UI: what it shows, what it lets through, and what it refuses."""
+
+import json
+import subprocess
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from lazaret_ml.config import SECRET_NAMES, load_settings
+from lazaret_ml.runs import Mode, Status, TemplateRecord
+from lazaret_ml.steps.template_check import BASE_DIR
+from lazaret_ml.ui.server import TOKEN_HEADER, UiApp, loopback, make_server, side_by_side, state
+from test_decisions import CONFIG, KEY, saved, store
+
+
+class FakeProcess:
+    def poll(self) -> int | None:
+        return None
+
+
+@pytest.fixture
+def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    for name in [*SECRET_NAMES, "LAZARET_APPROVER"]:
+        monkeypatch.delenv(name, raising=False)
+    path = tmp_path / "lazaret.yaml"
+    path.write_text(CONFIG, encoding="utf-8")
+    (tmp_path / ".env").write_text(f"LAZARET_STATE_KEY={KEY}\n", encoding="utf-8")
+    return path
+
+
+def make_app(config: Path, approver: str | None = "ana@example.com") -> UiApp:
+    settings = load_settings(config, config.parent / ".env")
+    commands: list[list[str]] = []
+
+    def spawner(command: list[str], log: Path) -> Any:
+        commands.append(command)
+        log.write_text("", encoding="utf-8")
+        return FakeProcess()
+
+    app = UiApp(settings, config, config.parent / ".env", approver, spawner=spawner)
+    app.commands = commands  # type: ignore[attr-defined]
+    return app
+
+
+class Served:
+    def __init__(self, app: UiApp) -> None:
+        self.app = app
+        self.server = make_server(app, "127.0.0.1", 0)
+        self.port = self.server.server_address[1]
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.client = httpx.Client(base_url=self.base, timeout=10)
+
+    def post(self, path: str, body: object, **headers: str) -> httpx.Response:
+        sent = {"Content-Type": "application/json", TOKEN_HEADER: self.app.token, **headers}
+        return self.client.post(path, content=json.dumps(body), headers=sent)
+
+    def close(self) -> None:
+        self.client.close()
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def served(config: Path) -> Iterator[Served]:
+    s = Served(make_app(config))
+    yield s
+    s.close()
+
+
+def test_page_has_the_token_and_strict_headers(served: Served) -> None:
+    page = served.client.get("/")
+    assert page.status_code == 200
+    assert served.app.token in page.text
+    assert "__TOKEN__" not in page.text
+    policy = page.headers["content-security-policy"]
+    assert "script-src 'self'" in policy and "frame-ancestors 'none'" in policy
+    assert "unsafe-inline" not in policy
+    assert page.headers["x-frame-options"] == "DENY"
+    assert served.client.get("/static/app.js").headers["content-type"].startswith("text/javascript")
+
+
+def test_page_script_never_writes_html() -> None:
+    script = (Path(__file__).parents[1] / "src/lazaret_ml/ui/static/app.js").read_text("utf-8")
+    for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
+        assert sink not in script
+
+
+def test_lists_runs_and_shows_one(config: Path, served: Served) -> None:
+    run = saved(config)
+    listing = served.client.get("/api/runs").json()
+    assert [r["run_id"] for r in listing["runs"]] == [run.run_id]
+    assert listing["runs"][0]["state"] == "review"
+    assert listing["approver"] == "ana@example.com"
+    detail = served.client.get(f"/api/runs/{run.run_id}").json()
+    assert detail["promotable"] is False
+    assert detail["state"] == "review"
+    assert detail["warnings"] == [{"step": "scan", "check": "modelaudit", "detail": "odd global"}]
+    assert served.client.get("/api/runs/not-a-run").status_code == 404
+
+
+def test_secrets_never_reach_the_page(config: Path, served: Served) -> None:
+    run = saved(config)
+    for path in ("/", "/api/runs", f"/api/runs/{run.run_id}"):
+        assert KEY not in served.client.get(path).text
+
+
+def test_approve_and_reject_go_through_the_cli_rules(config: Path, served: Served) -> None:
+    run = saved(config)
+    assert served.post(f"/api/runs/{run.run_id}/approve", {"reason": " "}).status_code == 409
+    approved = served.post(f"/api/runs/{run.run_id}/approve", {"reason": "checked the global"})
+    assert approved.status_code == 200, approved.text
+    body = approved.json()
+    assert body["promotable"] is True
+    assert body["approvals"][0]["by"] == "ana@example.com"
+    again = served.post(f"/api/runs/{run.run_id}/approve", {"reason": "twice"})
+    assert again.status_code == 409
+    assert "already signed off" in again.json()["error"]
+
+    rejected = served.post(f"/api/runs/{run.run_id}/reject", {"reason": "changed my mind"})
+    assert rejected.status_code == 200
+    assert store(config).load(run.run_id).rejected is not None
+    after = served.post(f"/api/runs/{run.run_id}/approve", {"reason": "too late"})
+    assert "was rejected" in after.json()["error"]
+
+
+def test_approval_never_clears_testing_mode(config: Path, served: Served) -> None:
+    run = saved(config, mode=Mode.TESTING)
+    body = served.post(f"/api/runs/{run.run_id}/approve", {"reason": "fine"}).json()
+    assert body["promotable"] is False
+    assert "run is in testing mode" in body["blockers"]
+
+
+def test_read_only_without_an_approver(config: Path) -> None:
+    run = saved(config)
+    s = Served(make_app(config, approver=None))
+    try:
+        response = s.post(f"/api/runs/{run.run_id}/approve", {"reason": "ok"})
+        assert response.status_code == 403
+        assert store(config).load(run.run_id).approvals == []
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {TOKEN_HEADER: "wrong"},
+        {TOKEN_HEADER: ""},
+        {"Origin": "http://evil.example"},
+        {"Host": "evil.example"},
+        {"Content-Type": "text/plain"},
+    ],
+)
+def test_posts_need_token_origin_host_and_json(
+    config: Path, served: Served, headers: dict[str, str]
+) -> None:
+    run = saved(config)
+    response = served.post(f"/api/runs/{run.run_id}/approve", {"reason": "ok"}, **headers)
+    assert response.status_code in {403, 415, 421}
+    assert store(config).load(run.run_id).approvals == []
+
+
+def test_dns_rebinding_host_is_refused_on_reads(served: Served) -> None:
+    response = served.client.get("/api/runs", headers={"Host": "evil.example"})
+    assert response.status_code == 421
+
+
+def test_body_too_large_is_refused(served: Served) -> None:
+    response = served.post("/api/requests", {"model": "a/b", "pad": "x" * 70_000})
+    assert response.status_code == 413
+    assert served.app.commands == []  # type: ignore[attr-defined]
+
+
+def test_request_starts_the_cli_with_a_fixed_command(config: Path, served: Served) -> None:
+    response = served.post(
+        "/api/requests", {"model": "https://huggingface.co/org/model", "revision": "v1"}
+    )
+    assert response.status_code == 202, response.text
+    assert response.json()["running"] is True
+    [command] = served.app.commands  # type: ignore[attr-defined]
+    assert command[1:3] == ["-m", "lazaret_ml"]
+    assert command[-5:] == ["request", "org/model", "--revision", "v1", "--json"]
+    assert served.client.get("/api/runs").json()["requests"][0]["model"] == "org/model"
+
+
+@pytest.mark.parametrize("model", ["", "--testing", "org/model; rm -rf /", "../etc/passwd"])
+def test_request_refuses_a_bad_model(served: Served, model: str) -> None:
+    response = served.post("/api/requests", {"model": model})
+    assert response.status_code == 400
+    assert served.app.commands == []  # type: ignore[attr-defined]
+
+
+def test_only_loopback_addresses() -> None:
+    assert loopback("127.0.0.1") and loopback("localhost")
+    assert not loopback("0.0.0.0")  # noqa: S104 - the case being refused
+    assert not loopback("192.168.1.10")
+    with pytest.raises(ValueError, match="loopback"):
+        make_server(None, "0.0.0.0", 0)  # type: ignore[arg-type]  # noqa: S104
+
+
+def test_headline_follows_the_run(config: Path) -> None:
+    run = saved(config)
+    assert state(run, ["1 warning(s) need sign-off (0/1 approvals)"])[0] == "review"
+    run.step("download").status = Status.RUNNING
+    assert state(run, [])[1] == "Running: download"
+    run.step("download").status = Status.FAILED
+    assert state(run, ["step download is failed"])[0] == "failed"
+
+
+def test_template_diff_against_the_base(config: Path, served: Served) -> None:
+    run = saved(config, warn=False)
+    base = "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}{% endfor %}"
+    mine = "{% for m in messages %}<|im_start|>{{ m.role | lower }}\n{{ m.content }}{% endfor %}"
+    run.templates = [
+        TemplateRecord(
+            name="default",
+            sources=["tokenizer_config.json#default"],
+            sha256="a" * 64,
+            verdict="new",
+        )
+    ]
+    store(config).save(run)
+    folder = store(config).path(run.run_id).parent / "templates"
+    (folder / BASE_DIR).mkdir(parents=True)
+    (folder / f"{'a' * 64}.jinja").write_text(mine, encoding="utf-8")
+    (folder / BASE_DIR / f"{'b' * 64}.jinja").write_text(base, encoding="utf-8")
+    [view] = served.client.get(f"/api/runs/{run.run_id}").json()["template_views"]
+    assert view["text"] == mine
+    assert view["base_sha256"] == "b" * 64
+    changed = [r for r in view["diff"] if r["tag"] != "same"]
+    assert changed == [{"tag": "changed", "left": "{{ m.role }}", "right": "{{ m.role | lower }}"}]
+
+
+def test_side_by_side_marks_added_and_removed_lines() -> None:
+    rows = side_by_side("a\nb\nc", "a\nc\nd")
+    assert {"tag": "removed", "left": "b", "right": ""} in rows
+    assert {"tag": "added", "left": "", "right": "d"} in rows
+
+
+def test_spawn_runs_without_a_shell(tmp_path: Path) -> None:
+    from lazaret_ml.ui.server import spawn
+
+    log = tmp_path / "log.txt"
+    process = spawn(["python", "-c", "import sys; sys.stderr.write('boom')"], log)
+    assert process.wait(timeout=30) == 0
+    assert log.read_text(encoding="utf-8") == "boom"
+    assert isinstance(process, subprocess.Popen)
