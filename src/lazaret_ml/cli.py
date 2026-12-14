@@ -82,6 +82,8 @@ app = typer.Typer(
 
 sandbox_app = typer.Typer(help="Build and check the gVisor sandbox.", no_args_is_help=True)
 app.add_typer(sandbox_app, name="sandbox")
+bench_app = typer.Typer(help="Evaluation corpus and benchmark.", no_args_is_help=True)
+app.add_typer(bench_app, name="bench")
 
 JsonOption = Annotated[bool, typer.Option("--json", help="Print JSON instead of text.")]
 
@@ -583,6 +585,99 @@ def _signer(
 def _reader(location: str, region: str | None, secrets: Secrets, provider: StoreProvider) -> Reader:
     """The bucket reader for `verify`. Tests replace this."""
     return make_reader(location, region, secrets, provider)
+
+
+@bench_app.command("corpus")
+def bench_corpus(
+    target: Annotated[Path, typer.Argument(help="Folder to write the corpus into (replaced).")],
+) -> None:
+    """Write the synthetic evaluation corpus: attack samples and clean controls."""
+    from lazaret_ml.bench import corpus
+
+    written = corpus.write(target)
+    typer.echo(f"Wrote {len(written)} samples to {target}")
+
+
+@bench_app.command("run")
+def bench_run(
+    ctx: typer.Context,
+    corpus_dir: Annotated[Path, typer.Argument(help="A corpus from `lazaret bench corpus`.")],
+    out: Annotated[Path, typer.Option(help="Results file to write.")] = Path("corpus.json"),
+) -> None:
+    """Run the corpus through steps 1, 3, 4 and 7 in the sandbox and score it."""
+    from lazaret_ml.bench import harness
+
+    settings = _settings(ctx, False)
+    sandbox = _sandbox(settings)
+
+    def show(result: dict[str, Any]) -> None:
+        mark = "caught" if result["caught"] else "MISSED"
+        typer.echo(f"{mark:7} {result['outcome']:8} {result['id']} ({result['seconds']}s)")
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="lazaret-bench-") as work:
+            results = harness.run_corpus(
+                corpus_dir, settings.config, settings.secrets, sandbox, Path(work), show
+            )
+    finally:
+        _close_sandbox(sandbox)
+    out.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    summary = results["summary"]
+    typer.echo(
+        f"Lazaret stopped {summary['lazaret_caught']} of {summary['attacks']} attacks; "
+        f"false positives on clean controls: {summary['false_positives'] or 'none'}. "
+        f"Results in {out}"
+    )
+
+
+@bench_app.command("clean")
+def bench_clean(
+    ctx: typer.Context,
+    models: Annotated[list[str], typer.Argument(help="Hub models, as org/name.")],
+    out: Annotated[Path, typer.Option(help="Results file to write.")] = Path("clean.json"),
+) -> None:
+    """Run real models from the Hub through steps 1 to 5 and 7, for false positives and time."""
+    from lazaret_ml.bench import harness
+
+    settings = _settings(ctx, False)
+    hub = _hub(settings)
+    sandbox = _sandbox(settings)
+    rows = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="lazaret-bench-") as work:
+            for model in models:
+                row = harness.run_clean(
+                    model, settings.config, settings.secrets, hub, sandbox, Path(work) / "m"
+                )
+                rows.append(row)
+                typer.echo(f"{row['outcome']:8} {model} ({row['total_seconds']}s)")
+    finally:
+        close = getattr(hub, "close", None)
+        if close is not None:
+            close()
+        _close_sandbox(sandbox)
+    results = {
+        "kind": "clean",
+        "lazaret": __version__,
+        "date": datetime.now(UTC).date().isoformat(),
+        "models": rows,
+    }
+    out.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    typer.echo(f"Results in {out}")
+
+
+@bench_app.command("report")
+def bench_report(
+    corpus_file: Annotated[Path | None, typer.Option("--corpus", help="From `bench run`.")] = None,
+    clean_file: Annotated[Path | None, typer.Option("--clean", help="From `bench clean`.")] = None,
+) -> None:
+    """Print a Markdown report from results files."""
+    from lazaret_ml.bench import harness
+
+    def read(path: Path | None) -> dict[str, Any] | None:
+        return json.loads(path.read_text(encoding="utf-8")) if path else None
+
+    typer.echo(harness.markdown(read(corpus_file), read(clean_file)))
 
 
 def _settings(ctx: typer.Context, json_out: bool) -> Settings:
