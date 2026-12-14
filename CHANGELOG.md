@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-14
+
 ### Added
 
 - Advisory LLM review of a repo's `.py` files in step 1 (`code-review`), using the model
