@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-14
+
 ### Security
 
 - A `get_kernel` call in a model's code that is not pinned with `revision="<commit>"` now
