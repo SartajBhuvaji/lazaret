@@ -274,7 +274,8 @@ def test_manifest_is_valid_cyclonedx_with_the_run_in_it(tmp_path: Path, key: Pat
     }
     assert "training_args.bin" in files
     top = {p["name"]: p["value"] for p in bom["properties"]}
-    assert top["lazaret:warning:scan/author"] == "new org"
+    assert top["lazaret:warning:scan/author"] == "finding: new org"
+    assert top["lazaret:approval:1"].split(" for ")[1].startswith("scan/author: ")
     assert top["lazaret:approval:1"].startswith("ana@example.com at 2026-12-13")
 
 

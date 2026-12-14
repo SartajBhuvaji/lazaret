@@ -122,14 +122,22 @@ def build(run: RunState, files: list[PromotedFile], now: datetime | None = None)
                 _prop(f"check:{step.id}/{check.name}", f"{check.status.value}: {check.detail}")
             )
     for step_id, check in run.warnings():
-        properties.append(_prop(f"warning:{step_id}/{check.name}", check.detail))
+        kind = "routine" if check.routine else "finding"
+        properties.append(_prop(f"warning:{step_id}/{check.name}", f"{kind}: {check.detail}"))
+        for number, item in enumerate(check.items, 1):
+            properties.append(_prop(f"warning:{step_id}/{check.name}:{number}", item))
     properties.append(_prop("warnings_digest", run.warnings_digest()))
     for number, approval in enumerate(run.approvals, 1):
         properties.append(
             _prop(
                 f"approval:{number}",
-                f"{approval.by} at {approval.at.isoformat()} for warnings "
-                f"{approval.warnings_digest[:12] or 'unknown'}: {approval.reason}",
+                f"{approval.by} at {approval.at.isoformat()} for "
+                + (
+                    ", ".join(approval.checks)
+                    if approval.checks
+                    else f"warnings {approval.warnings_digest[:12] or 'unknown'}"
+                )
+                + f": {approval.reason}",
             )
         )
     for template in run.templates:

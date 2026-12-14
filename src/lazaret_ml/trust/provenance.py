@@ -114,6 +114,7 @@ def build(
                             "by": a.by,
                             "at": a.at.isoformat(),
                             "warningsDigest": a.warnings_digest,
+                            "checks": a.checks,
                             "reason": a.reason,
                         }
                         for a in run.approvals
