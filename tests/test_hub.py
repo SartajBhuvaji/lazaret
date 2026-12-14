@@ -326,3 +326,21 @@ def test_fetch_small() -> None:
 def test_fetch_small_errors(response: httpx.Response, message: str) -> None:
     with pytest.raises(HubError, match=message):
         link_client(response, []).fetch_small("org/model", COMMIT, "config.json", 100)
+
+
+@pytest.mark.parametrize(
+    ("card", "tags", "expected"),
+    [
+        ("mit", [], "mit"),
+        (["mit"], ["license:mit"], "mit"),
+        (["mit", "apache-2.0"], [], "mit AND apache-2.0"),
+        (["mit", "mit"], [], "mit"),
+        ([], ["license:apache-2.0"], "apache-2.0"),
+        ([7], ["license:apache-2.0"], "apache-2.0"),
+        ({"name": "mit"}, [], None),
+        ("  ", [], None),
+    ],
+)
+def test_card_licenses(card: object, tags: list[str], expected: str | None) -> None:
+    data = {**MODEL_INFO, "cardData": {"license": card}, "tags": tags}
+    assert client(json_response(data)).model_info("o/m", "main").license == expected
