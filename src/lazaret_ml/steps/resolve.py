@@ -34,6 +34,12 @@ Checks, in order:
   that code (see :mod:`lazaret_ml.review`). Malicious fails, suspicious is a warning,
   benign changes nothing: the remote code still needs sign-off. A review that cannot
   run (no ``review_model`` or ``REVIEW_MODEL_API_KEY``, the API failing) fails.
+- ``base-model`` (when the model card names a base): each base is pinned to a commit and
+  judged by ``policy.trusted_base_orgs`` and ``policy.trusted_bases``. The card is the
+  uploader's own claim, so only a trusted base is used as a reference by the template,
+  tokenizer and weight diff checks; an untrusted one is listed, never compared with, and
+  so never makes a check pass that would otherwise warn. A Hub error other than a missing
+  or unreadable base fails.
 - ``adapter-base`` (PEFT adapters only): each ``adapter_config.json`` names the base
   model the adapter is loaded on, by repo name. That base is pinned to a commit and
   recorded in the run and the manifest, so the adapter is used on the base that was
@@ -54,10 +60,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
-from lazaret_ml.config import Config, Secrets
+from lazaret_ml.config import Config, PolicyConfig, Secrets
 from lazaret_ml.hub.client import LICENSE_JOIN, HubClient, HubError, ModelInfo, RepoFile
 from lazaret_ml.review import Reviewer, ReviewError, make_reviewer
-from lazaret_ml.runs import AdapterBase, Check, PinnedFile, RunState, Status
+from lazaret_ml.runs import AdapterBase, BaseRef, Check, PinnedFile, RunState, Status
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 
@@ -190,11 +196,68 @@ def run_resolve(
     record("remote-code", remote)
     if code:
         record("code-review", _check_code_review(info, code, config, secrets, reviewer))
+    if info.base_models:
+        outcome, run.source.bases = _check_base_models(info, hub, config.policy)
+        record("base-model", outcome)
     adapters = sorted(f.path for f in info.files if PurePosixPath(f.path).name == ADAPTER_CONFIG)
     if adapters:
         outcome, run.source.adapter_bases = _check_adapter_base(info, adapters, hub)
+        for base in run.source.adapter_bases:
+            base.trusted = config.policy.trusts_base(base.repo_id) is not None
         record("adapter-base", outcome)
     step.finish()
+
+
+MAX_BASES = 20
+UNTRUSTED = "not in policy.trusted_base_orgs or policy.trusted_bases"
+
+
+def _check_base_models(
+    info: ModelInfo, hub: HubClient, policy: PolicyConfig
+) -> tuple[_Outcome, list[BaseRef]]:
+    """Pin each base model the card names, and judge it by policy.
+
+    The card is written by whoever uploaded the model, so a base is only trusted when the
+    policy says so, judged on the repo the Hub returns (a redirect cannot dodge it). Only
+    trusted bases are compared with later; the others are listed and never lower a check.
+    """
+    refs: list[BaseRef] = []
+    for named in info.base_models[:MAX_BASES]:
+        ref = BaseRef(named=named)
+        refs.append(ref)
+        if named.lower() == info.repo_id.lower():
+            ref.reason = "the model itself"
+            continue
+        if not _HUB_REPO.fullmatch(named) or ".." in named:
+            ref.reason = "not a Hub repo id"
+            continue
+        try:
+            base = hub.model_info(named, "main")
+        except HubError as exc:
+            if exc.kind == "not_found":
+                ref.reason = "not on the Hub"
+                continue
+            if exc.kind == "unauthorized":
+                ref.reason = "gated or private, not readable"
+                continue
+            return _Outcome(Status.FAILED, f"cannot read the base {named}: {exc}"), []
+        ref.repo_id, ref.commit = base.repo_id, base.commit
+        if base.repo_id.lower() == info.repo_id.lower():
+            ref.reason = "redirects to the model itself"
+            continue
+        why = policy.trusts_base(base.repo_id)
+        ref.trusted, ref.reason = why is not None, why or UNTRUSTED
+    lines = []
+    for ref in refs:
+        where = ref.named
+        if ref.repo_id:
+            moved = f" (now {ref.repo_id})" if ref.repo_id.lower() != ref.named.lower() else ""
+            where = f"{ref.named}{moved} pinned at {ref.commit[:12]}"
+        state = "trusted" if ref.trusted else "not trusted, not compared with"
+        lines.append(f"{where}: {state} ({ref.reason})")
+    if len(info.base_models) > MAX_BASES:
+        lines.append(f"{len(info.base_models) - MAX_BASES} more not read")
+    return _Outcome(Status.PASSED, "; ".join(lines)), refs
 
 
 ADAPTER_CONFIG = "adapter_config.json"
