@@ -23,7 +23,10 @@ read-only, parses the rebuilt files strictly and hashes them again. Checks:
 - ``canonical``: the rebuilt files are canonical. Hidden bytes found in the source (data
   under a zero scale, in padding, or after the last tensor) are a warning: they are
   cleared, but someone put them there.
-- ``activity``: what the monitor saw in both containers.
+- ``load``: every rebuilt ONNX model loads in onnxruntime, in a third container with
+  quarantine read-only. Each is also run once with inputs of zeros; a run that fails is a
+  warning that needs sign-off. Passed when there are no ONNX models.
+- ``activity``: what the monitor saw in every container.
 """
 
 from __future__ import annotations
@@ -42,7 +45,7 @@ from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.steps.download import _Outcome
 from lazaret_ml.steps.scan import _Activity, prove_sandbox
 
-CHECKS = ("sandbox", "rebuild", "tensors", "canonical", "activity")
+CHECKS = ("sandbox", "rebuild", "tensors", "canonical", "load", "activity")
 # Kept in step with lazaret_ml.worker.rebuild, which runs in the worker and needs numpy.
 KINDS = ("safetensors", "gguf", "pytorch-pickle", "onnx")
 # Kept files the rebuild writes again as part of another file: never promoted as they are.
@@ -210,14 +213,61 @@ def run_rebuild(run: RunState, sandbox: Sandbox, quarantine: Path) -> None:
         record("activity", activity.outcome())
         finish_all(Status.FAILED, "not run: the rebuild failed")
         return
+    load = _load(plan, sandbox, quarantine, activity)
     record("rebuild", _rebuild_outcome(plan))
     record("tensors", _tensors_outcome(before, after))
     record("canonical", _canonical_outcome(before, after))
+    record("load", load)
     record("activity", activity.outcome())
     if results["tensors"].status is not Status.FAILED:
         _record_files(run, plan, before, out)
     run.dropped = dict(plan.dropped)
     step.finish()
+
+
+def _load(plan: Plan, sandbox: Sandbox, quarantine: Path, activity: _Activity) -> _Outcome:
+    """Load every rebuilt ONNX model in onnxruntime, in the sandbox, read-only."""
+    targets = [job["target"] for job in plan.jobs if job["kind"] == "onnx"]
+    if not targets:
+        return _Outcome(Status.PASSED, "no ONNX models")
+    try:
+        output = sandbox.run_task(
+            {"task": "onnx-load", "files": targets}, quarantine, egress=False, read_only=True
+        )
+    except SandboxSetupError as exc:
+        return _Outcome(Status.FAILED, f"setup: {exc}")
+    activity.add("load", output.monitor, output.container_id)
+    return _load_outcome(output.result, output.error, targets)
+
+
+def _load_outcome(result: dict[str, Any] | None, error: str | None, targets: list[str]) -> _Outcome:
+    if error or not isinstance(result, dict):
+        return _Outcome(Status.FAILED, f"load test did not finish: {error or 'no result'}")
+    files = result.get("files")
+    if result.get("error") or not isinstance(files, list):
+        return _Outcome(Status.FAILED, f"load test did not finish: {result.get('error')}"[:400])
+    if [f.get("path") if isinstance(f, dict) else None for f in files] != targets:
+        return _Outcome(Status.FAILED, "load test result is malformed")
+    runtime = f"onnxruntime {str(result.get('version', '?'))[:20]}"
+    failed = [
+        f"{f['path']}: {f.get('error') or 'not loaded'}"
+        for f in files
+        if f.get("loaded") is not True
+    ]
+    if failed or result.get("ok") is not True:
+        return _Outcome(
+            Status.FAILED, f"{len(failed)} model(s) did not load in {runtime}: " + _listed(failed)
+        )
+    not_run = [
+        f"{f['path']}: {f.get('run_error') or 'not run'}" for f in files if f.get("ran") is not True
+    ]
+    if not_run:
+        return _Outcome(
+            Status.WARNING,
+            f"{len(files)} model(s) loaded in {runtime}, but a run with inputs of zeros failed: "
+            f"{_listed(not_run)}; needs sign-off",
+        )
+    return _Outcome(Status.PASSED, f"{len(files)} model(s) loaded and ran once in {runtime}")
 
 
 def _parse(

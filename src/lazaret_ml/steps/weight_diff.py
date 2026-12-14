@@ -26,8 +26,8 @@ Checks:
   tensors added beyond the base, shape changes other than a resized vocabulary, and NaN
   or infinite values are warnings.
 - ``activity``: what the monitor saw in the diff container.
-- ``onnx`` (only when ONNX models are kept): they are not compared with the base, nor
-  load-tested yet, so they are a warning that needs sign-off.
+- ``onnx`` (only when ONNX models are kept): they are not compared with the base, so
+  they are a warning that needs sign-off.
 
 These are heuristics: they catch a model that is not what it says, and narrow, local
 edits. They do not rule out a backdoor spread thinly over every layer.
@@ -114,8 +114,7 @@ def run_weight_diff(
             "onnx",
             _Outcome(
                 Status.WARNING,
-                f"{len(onnx)} ONNX model(s) not compared with the base or load-tested yet: "
-                f"{shown}; needs sign-off",
+                f"{len(onnx)} ONNX model(s) not compared with the base: {shown}; needs sign-off",
             ),
         )
     plan = _plan(run, config, hub, quarantine)

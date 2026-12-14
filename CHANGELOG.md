@@ -5,6 +5,14 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Rebuilt ONNX models are loaded in onnxruntime in the sandbox and run once with inputs of
+  zeros, as a new `load` check in the rebuild step. A model that does not load fails; a
+  failed test run is a warning that needs sign-off. onnxruntime is pinned by hash in the
+  worker image, with its built-in telemetry turned off (`ORT_DISABLE_TELEMETRY=1`). The weight diff's ONNX warning now only says the models are not compared
+  with the base.
+
 ## [0.29.0] - 2026-12-14
 
 ### Added

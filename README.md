@@ -283,8 +283,8 @@ against a fixed copy of the ONNX schema, in the sandbox. It fails unknown fields
 domains (they need a native op library), training and sparse features, tensors whose data
 does not match their shape, and external data that leaves the model folder, is not one of
 the pinned files, or overlaps other data. onnxruntime's `com.microsoft` contrib ops are a
-warning that needs sign-off. The weight diff does not compare ONNX models with the base and
-they are not load-tested yet, so a kept ONNX model is a warning that needs sign-off too.
+warning that needs sign-off. The weight diff does not compare ONNX models with the base, so
+a kept ONNX model is a warning that needs sign-off too.
 
 ## Rebuild
 
@@ -315,6 +315,11 @@ Every weight file is written again by Lazaret, in a sandbox, under `quarantine/r
   one new `<model>.onnx_data` next to it, with every tensor of 1 KiB or more packed in order
   and nothing else; smaller tensors go inline. The original data files are dropped, and
   external bytes no tensor used are a warning that needs sign-off.
+- Each rebuilt ONNX model is then loaded in onnxruntime (CPU only, no custom op libraries),
+  in its own container with quarantine read-only, and run once with inputs of zeros (ones
+  for an attention mask). A model that does not load fails the run; one that loads but
+  whose test run fails is a warning that needs sign-off. onnxruntime's built-in telemetry
+  is turned off in the worker image.
 
 Each tensor's name, dtype, shape and SHA256 are recorded while reading the source, then a
 second container with quarantine read-only parses the rebuilt files and hashes them again.

@@ -15,6 +15,7 @@ from lazaret_ml.review import ReviewFinding, ReviewVerdict
 from lazaret_ml.sandbox.docker import ProgramOutput, SandboxSetupError, TaskOutput
 from lazaret_ml.sandbox.monitor import Event, MonitorReport
 from lazaret_ml.steps.scanners import ModelScan
+from lazaret_ml.worker import onnxload
 from lazaret_ml.worker.rebuild import rebuild_one, run_jobs, verify_one
 from lazaret_ml.worker.templates import check_files
 from lazaret_ml.worker.weightdiff import compare
@@ -247,6 +248,7 @@ class FakeSandbox:
     read_only_jobs: list[str] = field(default_factory=list)
     headers_result: dict[str, Any] | None = None
     onnx_result: dict[str, Any] | None = None
+    onnx_load_result: dict[str, Any] | None = None
     templates_result: dict[str, Any] | None = None
     rebuild_result: dict[str, Any] | None = None
     verify_result: dict[str, Any] | None = None
@@ -322,6 +324,13 @@ class FakeSandbox:
             }
             events = [Event("start", "h" * 64, "python")]
             return TaskOutput(result, monitor=MonitorReport(events=events), container_id="h" * 64)
+        if job["task"] == "onnx-load":
+            result = self.onnx_load_result or {
+                "task": "onnx-load",
+                **onnxload.load(quarantine / "rebuilt", job["files"]),
+            }
+            events = [Event("start", "l" * 64, "python")]
+            return TaskOutput(result, monitor=MonitorReport(events=events), container_id="l" * 64)
         if job["task"] == "onnx":
             result = self.onnx_result or {
                 "task": "onnx",
