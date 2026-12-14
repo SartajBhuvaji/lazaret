@@ -28,6 +28,7 @@ from typing import Any
 
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import HubClient, HubError, resolve_url
+from lazaret_ml.paths import linked_part
 from lazaret_ml.runs import Check, PinnedFile, RunState, Status
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError, TaskOutput
 from lazaret_ml.sandbox.monitor import MonitorReport, blind_reason, findings, summary
@@ -343,7 +344,11 @@ def _check_hashes(files: list[PinnedFile], base: Path) -> _Outcome:
     bad = []
     for file in files:
         path = base / file.path
-        if path.is_symlink() or not path.is_file():
+        linked = linked_part(base, file.path)
+        if linked is not None:
+            bad.append(f"{file.path}: {linked} is a link")
+            continue
+        if not path.is_file():
             bad.append(f"{file.path}: missing")
             continue
         size, sha256, blob = hash_file(path, file.size)

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from lazaret_ml.config import Secrets, StorageConfig
+from lazaret_ml.paths import linked_part
 
 # Larger files go up in parts; S3 takes at most 5 GiB in one request.
 SINGLE_PUT_MAX = 256 * 1024 * 1024
@@ -373,9 +374,13 @@ def make_bucket(storage: StorageConfig, secrets: Secrets) -> Bucket:
     return object_store(storage, secrets)
 
 
-def copy_file(source: Path, target: Path) -> str:
-    """Copy a file, returning its sha256. Refuses links."""
-    if source.is_symlink() or not source.is_file():
+def copy_file(base: Path, relative: str, target: Path) -> str:
+    """Copy ``base/relative``, returning its sha256. Refuses links anywhere below ``base``."""
+    source = base / relative
+    linked = linked_part(base, relative)
+    if linked is not None:
+        raise BucketError(f"{linked} is a link")
+    if not source.is_file():
         raise BucketError(f"{source.name} is not a regular file")
     digest = hashlib.sha256()
     target.parent.mkdir(parents=True, exist_ok=True)
