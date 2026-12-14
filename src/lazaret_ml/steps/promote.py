@@ -10,6 +10,8 @@ the signing key is used. Checks:
   not weights, plus the rebuilt weights. Each is hashed again while it is copied and
   must match the hash pinned at resolve time or recorded by the rebuild.
 - ``manifest``: the CycloneDX ML-BOM is written into the staged model folder.
+- ``provenance``: an SLSA v1 provenance statement (in-toto v1) is written next to it,
+  so the signature covers it too (see :mod:`lazaret_ml.trust.provenance`).
 - ``signature``: the folder is signed with OpenSSF model-signing and the signature
   checked before anything is uploaded.
 - ``upload``: the bucket is checked (versioning, object lock, write-once policy), and
@@ -38,11 +40,11 @@ from lazaret_ml.config import Config, Secrets, SigningConfig, StorageConfig
 from lazaret_ml.runs import Check, Promotion, RunState, Status
 from lazaret_ml.steps.download import _Outcome
 from lazaret_ml.steps.rebuild import KINDS, REBUILT_DIR
-from lazaret_ml.trust import manifest
+from lazaret_ml.trust import manifest, provenance
 from lazaret_ml.trust.bucket import Bucket, BucketError, copy_file, make_bucket
 from lazaret_ml.trust.verify import signing_hashes
 
-CHECKS = ("gate", "files", "manifest", "signature", "upload")
+CHECKS = ("gate", "files", "manifest", "provenance", "signature", "upload")
 MODEL_DIR = "model"
 MARKER = "promoted.json"
 SIGNATURE = "model.sig"
@@ -114,6 +116,19 @@ def run_promote(
     manifest_sha = _sha256(manifest_path)
     record("manifest", _Outcome(Status.PASSED, f"{manifest.FILE_NAME} ({manifest_sha[:12]})"))
 
+    statement = provenance.build(run, files, config, manifest_sha, now)
+    provenance_path = model_dir / provenance.FILE_NAME
+    provenance_path.write_text(json.dumps(statement, indent=2) + "\n", encoding="utf-8")
+    provenance_sha = _sha256(provenance_path)
+    record(
+        "provenance",
+        _Outcome(
+            Status.PASSED,
+            f"{provenance.FILE_NAME} ({provenance_sha[:12]}), SLSA v1, "
+            f"{len(statement['subject'])} subject(s)",
+        ),
+    )
+
     signature = stage / SIGNATURE
     try:
         how = sign(model_dir, signature, config.signing, secrets)
@@ -128,6 +143,7 @@ def run_promote(
     # on disk after staging is refused by the bucket instead of uploaded with its own hash.
     hashes = {f"{MODEL_DIR}/{f.path}": f.sha256 for f in files}
     hashes[f"{MODEL_DIR}/{manifest.FILE_NAME}"] = manifest_sha
+    hashes[f"{MODEL_DIR}/{provenance.FILE_NAME}"] = provenance_sha
     hashes[SIGNATURE] = _sha256(signature)
     marker = stage / MARKER
     marker.write_text(
@@ -135,10 +151,12 @@ def run_promote(
         + "\n",
         encoding="utf-8",
     )
-    # Model files first, which a later attempt can match; then the manifest and signature,
-    # which differ between attempts; the marker last.
+    # Model files first, which a later attempt can match; then the manifest, provenance and
+    # signature, which differ between attempts; the marker last.
     manifest_key = f"{MODEL_DIR}/{manifest.FILE_NAME}"
-    order = [*sorted(set(hashes) - {manifest_key, SIGNATURE}), manifest_key, SIGNATURE, MARKER]
+    provenance_key = f"{MODEL_DIR}/{provenance.FILE_NAME}"
+    ours = [manifest_key, provenance_key, SIGNATURE]
+    order = [*sorted(set(hashes) - set(ours)), *ours, MARKER]
     hashes[MARKER] = _sha256(marker)
     written = kept = 0
     try:
@@ -206,7 +224,7 @@ def stage_files(
     if not run.rebuilt:
         problems.append("no rebuilt weights to promote")
     for path, source in promoted_files(run):
-        if path == manifest.FILE_NAME or path.startswith(f"{SIGNATURE}"):
+        if path in (manifest.FILE_NAME, provenance.FILE_NAME) or path.startswith(SIGNATURE):
             problems.append(f"{path} would clash with Lazaret's own files")
             continue
         target = model_dir / path

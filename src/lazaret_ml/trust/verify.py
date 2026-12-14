@@ -12,6 +12,9 @@ read-only access, downloads it, and checks:
 - ``manifest``: the signed CycloneDX manifest names this model and commit, says the run
   was in normal mode with no failed, skipped or pending step, and lists exactly the files
   in the model folder with their hashes.
+- ``provenance``: the signed SLSA v1 provenance names this repo and commit as its
+  source, says the run was in normal mode, and lists exactly the promoted files with
+  their hashes, and the manifest's hash.
 
 A check that cannot run (no key configured, an unreadable bucket) is failed. Every check
 that can run does, so all problems show at once.
@@ -30,12 +33,13 @@ from typing import TYPE_CHECKING, Any, Protocol
 from lazaret_ml.config import Secrets
 from lazaret_ml.providers import StoreProvider, read_client
 from lazaret_ml.runs import Check, Status
+from lazaret_ml.trust import provenance
 from lazaret_ml.trust.bucket import BucketError, bucket_and_prefix, file_path
 
 if TYPE_CHECKING:
     from model_signing.hashing import Config as HashingConfig
 
-CHECKS = ("fetch", "marker", "objects", "signature", "manifest")
+CHECKS = ("fetch", "marker", "objects", "signature", "manifest", "provenance")
 MARKER = "promoted.json"
 MODEL_DIR = "model"
 SIGNATURE = "model.sig"
@@ -249,10 +253,23 @@ def verify_promoted(
         k[len(MODEL_DIR) + 1 :]: v for k, v in hashes.items() if k.startswith(f"{MODEL_DIR}/")
     }
     problems = _check_manifest(model_dir / MANIFEST, repo_id, commit, model_files, result.run_id)
-    record(
-        "manifest", problems, f"{len(model_files) - 1} promoted file(s) listed with their hashes"
-    )
+    promoted = len(set(model_files) - {MANIFEST, provenance.FILE_NAME})
+    record("manifest", problems, f"{promoted} promoted file(s) listed with their hashes")
+
+    # provenance
+    problems = _check_provenance(model_dir / provenance.FILE_NAME, repo_id, commit, model_files)
+    record("provenance", problems, f"SLSA v1 from {repo_id}@{commit[:12]}, {promoted} subject(s)")
     return result
+
+
+def _check_provenance(path: Path, repo_id: str, commit: str, files: dict[str, str]) -> list[str]:
+    try:
+        statement = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return [f"no {MODEL_DIR}/{provenance.FILE_NAME} (promoted before Lazaret 0.26.0?)"]
+    except ValueError:
+        return [f"{provenance.FILE_NAME} is not JSON"]
+    return provenance.check(statement, repo_id, commit, files)
 
 
 def _read_marker(path: Path, commit: str, result: Verification) -> tuple[dict[str, str], list[str]]:
@@ -354,7 +371,7 @@ def _check_manifest(
     for name, value in sorted(properties.items()):
         if name.startswith("lazaret:step:") and value != "passed" and value != "warning":
             problems.append(f"{name[len('lazaret:') :]} is {value}")
-    on_disk = {k: v for k, v in files.items() if k != MANIFEST}
+    on_disk = {k: v for k, v in files.items() if k not in (MANIFEST, provenance.FILE_NAME)}
     problems += [f"listed but missing: {k}" for k in sorted(set(listed) - set(on_disk))]
     problems += [f"not in the manifest: {k}" for k in sorted(set(on_disk) - set(listed))]
     problems += [
