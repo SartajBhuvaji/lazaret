@@ -70,6 +70,19 @@ def test_monitor_sees_the_selftest_probes(sandbox: DockerSandbox, tmp_path: Path
     assert "python opened /etc/lazaret-selftest for writing" in found
 
 
+
+def test_unnamed_temp_file_is_not_a_finding(sandbox: DockerSandbox, tmp_path: Path) -> None:
+    """Python's tempfile opens /tmp itself with O_TMPFILE; that is not a forbidden write."""
+    code = "import tempfile\nwith tempfile.TemporaryFile() as f:\n    f.write(b'x')\nprint('ok')"
+    output = sandbox.run_program(["python", "-I", "-c", code], tmp_path)
+    assert output.error is None
+    assert output.monitor is not None
+    events = output.monitor.for_container(output.container_id)
+    assert blind_reason(output.monitor, events) is None
+    assert any(e.kind == "open" and e.detail.get("path") in ("/tmp", "/tmp/") for e in events)
+    assert findings(events) == []
+
+
 def test_selftest_passes_through_the_proxy(sandbox: DockerSandbox, tmp_path: Path) -> None:
     output = sandbox.run_task({"task": "selftest"}, tmp_path, egress=True)
     assert output.result is not None

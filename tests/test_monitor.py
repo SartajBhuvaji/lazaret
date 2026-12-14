@@ -357,3 +357,19 @@ def test_may_fork_allows_copies_but_not_programs() -> None:
     assert findings(events[:2], may_fork=True) == []
     assert findings(events[:2]) == ["created 2 new process(es)"]
     assert findings(events, may_fork=True) == ["started a program: /bin/sh (sh -c id)"]
+
+
+@pytest.mark.parametrize(
+    ("path", "flags", "found"),
+    [
+        ("/tmp", 0o20200002, False),  # noqa: S108 - O_TMPFILE | O_RDWR, as tempfile does
+        ("/tmp/", 0o20200002, False),  # noqa: S108
+        ("/tmp", 0o102, True),  # noqa: S108 - O_CREAT on the directory itself
+        ("/tmp", 0o200002, True),  # noqa: S108 - O_DIRECTORY without O_TMPFILE
+        ("/etc", 0o20200002, True),  # an unnamed file anywhere else
+        ("/tmpx", 0o20200002, True),  # noqa: S108
+    ],
+)
+def test_unnamed_temp_files_only_in_tmp(path: str, flags: int, found: bool) -> None:
+    event = Event("open", CID, "modelaudit", {"path": path, "flags": flags})
+    assert bool(findings([event])) is found

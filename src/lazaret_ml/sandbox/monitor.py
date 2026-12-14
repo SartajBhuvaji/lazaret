@@ -48,11 +48,16 @@ SYSCALL_BIND = 24
 CLONE_THREAD = 0x10000
 AF_UNIX, AF_INET, AF_INET6 = 1, 2, 10
 O_ACCMODE, O_CREAT, O_TRUNC = 0o3, 0o100, 0o1000
+# An unnamed temporary file, opened on its directory (includes O_DIRECTORY).
+O_TMPFILE = 0o20200000
 SOCKET_FAMILIES = {1: "unix", 2: "inet", 10: "inet6", 16: "netlink", 17: "packet"}
 
 # Where a worker may write, and files it has no reason to read.
 WRITABLE = ("/quarantine/", "/tmp/")  # noqa: S108 - paths inside the container
 WRITABLE_FILES = frozenset({"/dev/null"})
+# Directories where an unnamed temporary file (O_TMPFILE) may be made, as Python's
+# tempfile does. Nothing is created under a name, and the file goes when it is closed.
+TMPFILE_DIRS = frozenset({"/tmp", "/tmp/"})  # noqa: S108 - paths inside the container
 # Python's multiprocessing locks are POSIX semaphores: glibc writes /dev/shm/sem.XXXXXX
 # and links it to /dev/shm/sem.mp-<random>. /dev/shm is private to each container.
 # Nothing else under it may be written.
@@ -428,7 +433,10 @@ def findings(
             path, flags = str(detail.get("path", "")), int(detail.get("flags", 0))
             writes = flags & O_ACCMODE or flags & (O_CREAT | O_TRUNC)
             allowed = (
-                path in WRITABLE_FILES or path.startswith(WRITABLE) or SEMAPHORE.fullmatch(path)
+                path in WRITABLE_FILES
+                or path.startswith(WRITABLE)
+                or SEMAPHORE.fullmatch(path)
+                or (path in TMPFILE_DIRS and flags & O_TMPFILE == O_TMPFILE)
             )
             if writes and not allowed:
                 found.append(f"{event.process} opened {path} for writing")
