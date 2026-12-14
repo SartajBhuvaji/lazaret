@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.22.1] - 2026-12-14
+
 ### Fixed
 
 - A model card license written as a list (`license: [mit]`) was read as no license, so
