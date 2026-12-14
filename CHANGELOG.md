@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-14
+
 ### Added
 
 - Rebuilt ONNX models are loaded in onnxruntime in the sandbox and run once with inputs of
