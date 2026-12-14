@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-14
+
 ### Added
 
 - `lazaret rescan <promoted folder>` verifies a promoted model, then runs the scan step
