@@ -270,6 +270,7 @@ def test_dockerfile_pins_the_base_image() -> None:
     assert "USER 65534:65534" in text
     assert "--require-hashes" in text
     assert "PROMPTFOO_DISABLE_TELEMETRY=1" in text
+    assert "ORT_DISABLE_TELEMETRY=1" in text
     assert "PYTHONDONTWRITEBYTECODE=1" in text
 
 
