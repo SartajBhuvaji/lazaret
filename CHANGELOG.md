@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.31.1] - 2026-12-14
+
 ### Fixed
 
 - The benchmark corpus gives its zip entries a fixed date, so building it twice gives the
