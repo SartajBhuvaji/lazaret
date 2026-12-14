@@ -299,7 +299,8 @@ padding or after the last tensor) are cleared, and are a warning that needs sign
 
 ## Promote
 
-The last step writes a CycloneDX 1.6 ML-BOM (`lazaret.cdx.json`), signs the model folder
+The last step writes a CycloneDX 1.6 ML-BOM (`lazaret.cdx.json`) and SLSA provenance
+(`lazaret.intoto.json`, see [Provenance](#provenance)), signs the model folder
 with OpenSSF model-signing, and uploads it to the trusted bucket at
 `<trusted_bucket>/<org>/<model>/<commit>/model/`, with the signature at `.../<commit>/model.sig`
 and a marker, `.../<commit>/promoted.json`, written last. A commit folder without the
@@ -326,7 +327,7 @@ It is the only step with bucket credentials or the signing key, and it needs
   problem, since the signature could not be checked.
 - Every object is written once (`If-None-Match: *`) with the SHA-256 taken when it was
   staged, so the bucket refuses bytes that changed after staging. Model files go first,
-  then the manifest, the signature and the marker. If an upload stops partway, run
+  then the manifest, the provenance, the signature and the marker. If an upload stops partway, run
   `lazaret promote` again: objects already there are kept when their hashes match, and the
   run fails if any differs.
 - S3 uploads need versioning. With `require_object_lock`, they also need object lock with a
@@ -343,6 +344,26 @@ It is the only step with bucket credentials or the signing key, and it needs
    "Action": ["s3:DeleteObject", "s3:DeleteObjectVersion"],
    "Resource": "arn:aws:s3:::your-bucket/models/*"}
   ```
+
+### Provenance
+
+`model/lazaret.intoto.json` is an [in-toto v1 Statement](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md)
+with an [SLSA v1 provenance](https://slsa.dev/spec/v1.0/provenance) predicate:
+
+- `subject`: every promoted file, with its SHA-256. The manifest and the provenance itself
+  are not subjects.
+- `buildType` is this section's URL, and `builder.id` is the Lazaret repository with the
+  Lazaret version.
+- `externalParameters`: the repo, the revision asked for, and the run mode.
+- `internalParameters`: the pinned commit, every step and check result, the warnings
+  digest and each approval, scanner versions, the sandbox provider and the review model.
+- `resolvedDependencies`: the Hub repo at the pinned commit, each source file used with
+  its SHA-256 (or git blob id), pinned PEFT base models, and the GPU test's serving image.
+- `runDetails`: the run id, when the run started and finished, and the manifest's hash
+  as a byproduct.
+
+It sits in the model folder, so the model signature covers it. It is not a separate DSSE
+envelope.
 
 ### Object stores
 
@@ -382,6 +403,9 @@ is `storage.provider` and `storage.region` from `lazaret.yaml`, or `--provider` 
 - The signed manifest names this model and commit, was written by a normal-mode run with
   no failed, skipped or pending step, and lists exactly the files in `model/` with their
   hashes.
+- The signed provenance names this repo and commit as its source, was written by a
+  normal-mode run, and lists exactly the promoted files with their hashes, plus the
+  manifest's hash. Models promoted before 0.26.0 have no provenance and fail this check.
 
 It exits 1 unless every check passes. With `--to`, the verified copy is kept there, and
 removed if anything fails.
