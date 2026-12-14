@@ -151,6 +151,31 @@ def test_a_testing_mode_manifest_fails(tmp_path: Path, key: Path, promoted: Path
     assert found["signature"][0] is Status.FAILED  # and the signature covers the manifest
 
 
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("drop", "step:gpu-test is not in the manifest"),
+        ("skipped", "step:gpu-test is skipped"),
+        ("pending", "step:gpu-test is pending"),
+    ],
+)
+def test_every_step_must_be_in_the_manifest_and_done(
+    tmp_path: Path, key: Path, promoted: Path, change: str, message: str
+) -> None:
+    manifest = writable(promoted / "model" / "lazaret.cdx.json")
+    bom = json.loads(manifest.read_text())
+    props = bom["properties"]
+    index = next(i for i, p in enumerate(props) if p["name"] == "lazaret:step:gpu-test")
+    if change == "drop":
+        del props[index]
+    else:
+        props[index]["value"] = change
+    manifest.write_text(json.dumps(bom))
+    status, detail = checks(run_verify(promoted, tmp_path / "out", public(key)))["manifest"]
+    assert status is Status.FAILED
+    assert message in detail
+
+
 def test_a_promoted_model_shows_its_provenance(tmp_path: Path, key: Path, promoted: Path) -> None:
     status, detail = checks(run_verify(promoted, tmp_path / "out", public(key)))["provenance"]
     assert status is Status.PASSED

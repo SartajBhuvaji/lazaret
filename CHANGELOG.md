@@ -5,6 +5,19 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `lazaret verify` fails a manifest that leaves out any step, not only one with a step
+  that failed, was skipped or is pending.
+
+### Documentation
+
+- The README says what `verify` proves and what it does not: the manifest and provenance
+  are Lazaret's own account, signed with the same key or identity as the model (about
+  SLSA Build Level 1), and verify runs no check again.
+- Approvals are documented as unauthenticated names, and the evaluation as written by the
+  same author as the defences.
+
 ## [0.35.0] - 2026-12-14
 
 ### Security

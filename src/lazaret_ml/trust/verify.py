@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from lazaret_ml.config import Secrets
 from lazaret_ml.providers import StoreProvider, read_client
-from lazaret_ml.runs import Check, Status
+from lazaret_ml.runs import STEP_IDS, Check, Status
 from lazaret_ml.trust import provenance
 from lazaret_ml.trust.bucket import BucketError, bucket_and_prefix, file_path
 
@@ -368,9 +368,16 @@ def _check_manifest(
         problems.append(
             f"manifest is from run {properties.get('lazaret:run_id')}, the marker from {run_id}"
         )
-    for name, value in sorted(properties.items()):
-        if name.startswith("lazaret:step:") and value != "passed" and value != "warning":
-            problems.append(f"{name[len('lazaret:') :]} is {value}")
+    # Every step but promote (which writes the manifest) must be there and have passed,
+    # or have warned; a manifest that leaves a step out is not taken as a pass.
+    for step_id in STEP_IDS:
+        if step_id == "promote":
+            continue
+        value = properties.get(f"lazaret:step:{step_id}")
+        if value is None:
+            problems.append(f"step:{step_id} is not in the manifest")
+        elif value not in ("passed", "warning"):
+            problems.append(f"step:{step_id} is {value}")
     on_disk = {k: v for k, v in files.items() if k not in (MANIFEST, provenance.FILE_NAME)}
     problems += [f"listed but missing: {k}" for k in sorted(set(listed) - set(on_disk))]
     problems += [f"not in the manifest: {k}" for k in sorted(set(on_disk) - set(listed))]
