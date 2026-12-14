@@ -92,6 +92,20 @@ class PolicyConfig(_Strict):
     allowed_licenses: list[str] = Field(min_length=1)
     # Accounts, namespaces and repos younger than this get a warning.
     recent_days: int = Field(default=30, ge=0)
+    # Base models trusted as a reference (the template, tokenizer and weight diff compare
+    # with them): any repo of these Hub users or orgs, or these exact repos. A base the
+    # model card names that is in neither is pinned and listed but never compared with.
+    trusted_base_orgs: list[str] = Field(default_factory=list)
+    trusted_bases: list[str] = Field(default_factory=list)
+
+    def trusts_base(self, repo_id: str) -> str | None:
+        """Why ``repo_id`` is a trusted base, or None."""
+        owner = repo_id.split("/", 1)[0].lower()
+        if repo_id.lower() in {b.lower() for b in self.trusted_bases}:
+            return "in policy.trusted_bases"
+        if owner in {o.lower() for o in self.trusted_base_orgs}:
+            return f"{repo_id.split('/', 1)[0]} is in policy.trusted_base_orgs"
+        return None
 
 
 class ApprovalsConfig(_Strict):

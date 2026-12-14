@@ -23,6 +23,11 @@ policy:
   allowed_licenses: [apache-2.0, mit, llama3, gemma]
   # Accounts, namespaces and repos younger than this many days get a warning.
   recent_days: 30
+  # Base models trusted as a reference by the template, tokenizer and weight diff checks:
+  # any repo of these Hub users or orgs, or these exact repos (for example ones you have
+  # promoted). A base the model card names that is in neither is never compared with.
+  trusted_base_orgs: [meta-llama, mistralai, Qwen, google, microsoft, HuggingFaceTB]
+  trusted_bases: []
 
 scan:
   # Also download and scan other runtimes' copies of the weights (ONNX, Keras, ...).

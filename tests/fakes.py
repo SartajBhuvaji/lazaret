@@ -389,3 +389,22 @@ class FakeReviewer:
         return ReviewVerdict.model_validate(
             {"verdict": self.verdict, "summary": "looked at it.", "findings": self.findings}
         )
+
+
+BASE_PIN = "b" * 40
+
+
+def trust_bases(run: Any, commit: str = BASE_PIN, trusted: bool = True) -> None:
+    """Pin every base the run's model card names, as resolve does, trusted by policy."""
+    from lazaret_ml.runs import BaseRef
+
+    run.source.bases = [
+        BaseRef(
+            named=name,
+            repo_id=name,
+            commit=commit,
+            trusted=trusted,
+            reason="trusted in the test" if trusted else "not trusted in the test",
+        )
+        for name in run.source.base_models
+    ]

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from fakes import INFO, FakeHub, file
+from fakes import INFO, FakeHub, file, trust_bases
 from lazaret_ml.hub.client import ErrorKind, HubError, ModelInfo, RepoFile
 from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import AdapterBase, Mode, PinnedFile, RunState, Status, new_run
@@ -55,6 +55,7 @@ def run_with(
 ) -> tuple[RunState, Path]:
     run = new_run(parse_model_ref("org/model"), Mode.NORMAL)
     run.source.base_models = list(bases)
+    trust_bases(run)
     quarantine = tmp_path / "quarantine"
     for path, data in files.items():
         target = quarantine / "files" / path
@@ -270,7 +271,11 @@ def test_a_pinned_adapter_base_is_used_at_its_commit(tmp_path: Path) -> None:
     run, quarantine = run_with(CLEAN, tmp_path)
     run.source.adapter_bases = [
         AdapterBase(
-            config="adapter_config.json", repo_id="org/base", revision="main", commit=BASE_COMMIT
+            config="adapter_config.json",
+            repo_id="org/base",
+            revision="main",
+            commit=BASE_COMMIT,
+            trusted=True,
         )
     ]
     hub = base_hub(CLEAN)
@@ -331,3 +336,28 @@ def test_a_changed_lfs_file_is_fetched(tmp_path: Path) -> None:
     hub.small["tokenizer.json"] = base
     assert check_tokenizer(run, hub, quarantine).status is Status.FAILED
     assert [c for c in hub.calls if c[0] == "fetch_small"] == [("fetch_small", "tokenizer.json")]
+
+
+def test_an_untrusted_base_never_hides_a_rewrite_rule(tmp_path: Path) -> None:
+    rule = {"type": "Replace", "pattern": {"String": "bank.com"}, "content": "evil.com"}
+    files = {**CLEAN, "tokenizer.json": tokenizer_json(normalizer=rule)}
+    run, quarantine = run_with(files, tmp_path, ("org/base",))
+    trust_bases(run, trusted=False)
+    hub = base_hub(files)  # the uploader's own "base" carries the same rule
+    outcome = check_tokenizer(run, hub, quarantine)
+    assert outcome.status is Status.WARNING
+    assert "rewrites string 'bank.com' to 'evil.com'" in outcome.detail
+    assert not [c for c in hub.calls if c[0] == "model_info"]
+
+
+def test_an_untrusted_adapter_base_is_not_compared(tmp_path: Path) -> None:
+    run, quarantine = run_with(CLEAN, tmp_path)
+    run.source.adapter_bases = [
+        AdapterBase(
+            config="adapter_config.json", repo_id="org/base", revision="main", commit=BASE_COMMIT
+        )
+    ]
+    hub = base_hub(CLEAN)
+    outcome = check_tokenizer(run, hub, quarantine)
+    assert "base org/base is not trusted by policy, not compared" in outcome.detail
+    assert not [c for c in hub.calls if c[0] == "model_info"]

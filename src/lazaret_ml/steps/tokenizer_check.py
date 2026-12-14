@@ -6,8 +6,10 @@ sees it, or a decoder rule that rewrites its answers. The tokenizer files are JS
 text), read here as data with a size cap; nothing is run. ``tokenizer.model``
 (SentencePiece) is binary and only compared byte for byte.
 
-Each folder with tokenizer files is read and, when the model card names a base model
-(or a PEFT adapter's pinned base), compared with the base's tokenizer in the same folder:
+Each folder with tokenizer files is read and, when the model has a trusted base (one the
+model card or a PEFT adapter names, pinned at resolve and trusted by policy), compared
+with the base's tokenizer in the same folder. An untrusted base is never compared with:
+the uploader chose it, so it could carry the same changes.
 
 - Fails: a token both have under different ids. A fine-tune may add tokens; it never
   moves existing ones, since the embedding rows would no longer match.
@@ -316,17 +318,14 @@ def judge(tok: Tokenizer, base: Tokenizer | None, base_name: str = "") -> Findin
 
 
 def _base_candidates(run: RunState) -> list[tuple[str, str]]:
-    """(repo, revision) for each base to compare with: pinned adapter bases first."""
-    found = [(b.repo_id, b.commit) for b in run.source.adapter_bases]
-    found += [(repo, "main") for repo in run.source.base_models]
-    seen: set[str] = set()
-    out = []
-    for repo, revision in found:
-        if repo.lower() in seen or repo.lower() == run.source.repo_id.lower():
-            continue
-        seen.add(repo.lower())
-        out.append((repo, revision))
-    return out
+    """(repo, commit) for each trusted base to compare with: pinned adapter bases first."""
+    return run.source.trusted_bases()
+
+
+def _untrusted(run: RunState) -> list[str]:
+    names = [b.repo_id for b in run.source.adapter_bases if not b.trusted]
+    names += [b.repo_id or b.named for b in run.source.bases if not b.trusted]
+    return sorted(set(names))
 
 
 def _base_files(
@@ -362,6 +361,7 @@ def _base_tokenizers(
     found: dict[str, list[tuple[str, Tokenizer]]] = defaultdict(list)
     setup: list[str] = []
     notes: list[str] = []
+    notes += [f"base {name} is not trusted by policy, not compared" for name in _untrusted(run)]
     for repo, revision in _base_candidates(run):
         try:
             info = hub.model_info(repo, revision)

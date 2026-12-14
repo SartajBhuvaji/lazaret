@@ -5,6 +5,17 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- A base model named in the model card is no longer trusted just because the card names
+  it. Step 1's new `base-model` check pins each base to a commit and trusts it only if
+  `policy.trusted_base_orgs` or `policy.trusted_bases` allows it, judged on the repo the
+  Hub returns. The template, tokenizer and weight diff checks compare only with trusted
+  bases, at the pinned commit (before, they read the base at `main`). An untrusted base is
+  never compared with, so a base the uploader controls can no longer make a template,
+  tokenizer rule or weight change pass. The manifest records each base, its commit and
+  whether it was trusted. The same policy applies to PEFT adapter bases.
+
 ## [0.30.0] - 2026-12-14
 
 ### Added

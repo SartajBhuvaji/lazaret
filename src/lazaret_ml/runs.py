@@ -126,6 +126,17 @@ class Rejection(_Model):
     reason: str
 
 
+class BaseRef(_Model):
+    """A base model the model card names, pinned at resolve time and judged by policy.
+    Only a trusted base is ever used as a reference."""
+
+    named: str  # as the model card names it
+    repo_id: str = ""  # as the Hub returned it (after any redirect); empty if not found
+    commit: str = ""
+    trusted: bool = False
+    reason: str = ""  # why it is trusted, or why not
+
+
 class AdapterBase(_Model):
     """The base model a PEFT adapter names, pinned to a commit at resolve time."""
 
@@ -133,6 +144,7 @@ class AdapterBase(_Model):
     repo_id: str
     revision: str  # what the adapter (or the model card) asked for
     commit: str
+    trusted: bool = False  # by policy; only a trusted base is compared with
 
 
 class Source(_Model):
@@ -144,6 +156,23 @@ class Source(_Model):
     private: bool = False
     base_models: list[str] = Field(default_factory=list)
     adapter_bases: list[AdapterBase] = Field(default_factory=list)
+    bases: list[BaseRef] = Field(default_factory=list)
+
+    def trusted_bases(self) -> list[tuple[str, str]]:
+        """(repo, commit) of every trusted base, pinned adapter bases first, no repeats
+        and never the model itself."""
+        found = [(b.repo_id, b.commit) for b in self.adapter_bases if b.trusted]
+        found += [(b.repo_id, b.commit) for b in self.bases if b.trusted]
+        seen: set[str] = set()
+        out = []
+        for repo, commit in found:
+            if not repo or not commit or repo.lower() in seen:
+                continue
+            if repo.lower() == self.repo_id.lower():
+                continue
+            seen.add(repo.lower())
+            out.append((repo, commit))
+        return out
 
 
 class PinnedFile(_Model):

@@ -150,11 +150,25 @@ cannot tamper with.
 A payload can still wait, or check where it is before acting, so a pass here is evidence,
 not proof; the static scanners and the rebuild (which never runs a pickle) still apply.
 
+## Base models
+
+The template, tokenizer and weight diff checks compare a model with its base model, and
+something that matches the base is let through more easily. But the model card's
+`base_model` is written by whoever uploaded the model, who could name a "base" of their
+own with the same changes. So step 1's `base-model` check pins each named base to a
+commit and trusts it only if `policy.trusted_base_orgs` lists its owner or
+`policy.trusted_bases` lists the repo, judged on the repo the Hub returns, so a redirect
+does not count. The later checks read only trusted bases, at the pinned commit. An
+untrusted base is listed in the run and the manifest (`lazaret:base_model_pinned`) and
+never compared with, so it can only leave a check as strict as having no base at all: a
+template is judged on its own, and the weight diff is "not applicable", which needs
+sign-off. The same policy decides whether a PEFT adapter's base is compared with.
+
 ## Chat templates
 
 Every chat template in the model (`tokenizer_config.json`, `chat_template.jinja`,
 `chat_template.json`, `additional_chat_templates/`, GGUF metadata) is checked in the sandbox.
-A template passes if it is the base model's template (from the model card's `base_model`), a
+A template passes if it is a trusted base model's template (see Base models above), a
 known family's template once whitespace is ignored, or on the approved list in
 `templates.allowlist`. The known templates (`src/lazaret_ml/data/known_templates.json`) are
 built by `scripts/known-templates.py` from pinned official repos of DeepSeek, Falcon, Gemma,
@@ -173,8 +187,8 @@ the Jinja sandbox blocked, fails the run in every case. Template texts are saved
 
 The `tokenizer` check (step 4) reads the tokenizer files (`tokenizer.json`,
 `tokenizer_config.json`, `special_tokens_map.json`, `added_tokens.json`, `vocab.json`,
-`merges.txt`, `vocab.txt`) as data, and compares them with the base model's tokenizer
-when the card names a base (or a PEFT adapter's pinned base). Changing a tokenizer changes
+`merges.txt`, `vocab.txt`) as data, and compares them with the tokenizer of a trusted
+base model, the card's or a PEFT adapter's. Changing a tokenizer changes
 what the model reads and writes without touching a weight.
 
 | Fails on | Warns on | Notes |
@@ -206,8 +220,8 @@ through Lazaret as well: the adapter's checks do not cover the base's own files.
 
 ## Weight diff
 
-For a fine-tune, step 5 compares the weights with the base model its card names. It pins
-the base to a commit, downloads its top-level safetensors into quarantine `base/` with the
+For a fine-tune, step 5 compares the weights with the base model its card names, if that
+base is trusted. It uses the base's commit pinned at step 1, downloads its top-level safetensors into quarantine `base/` with the
 same sandboxed download as step 2, and compares every tensor the two share in a second
 container with quarantine read-only. Then `base/` is deleted.
 
@@ -223,7 +237,7 @@ container with quarantine read-only. Then `base/` is deleted.
   resized vocabulary, and NaN or infinite values are warnings too.
 - When the diff cannot apply, the step records "not applicable" and why, as a warning that
   needs sign-off. That covers: no base model named, several (a merge), a base that is
-  missing or unreadable, GGUF or pickle weights, PEFT adapters, pre-quantised weights, and
+  missing, unreadable or not trusted by policy, GGUF or pickle weights, PEFT adapters, pre-quantised weights, and
   bases over `weight_diff.max_base_gb` (80 by default). Leaving `base_model` out of a card
   therefore does not skip the diff quietly.
 
