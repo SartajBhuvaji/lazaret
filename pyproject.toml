@@ -41,11 +41,14 @@ promote = [
     # model-signing imports OpenSSL but does not declare it.
     "pyopenssl>=24",
 ]
+# The advisory LLM review of remote code (review_model: anthropic/<model>).
+review = ["anthropic>=2.20"]
 # Machines for the GPU test (step 6). Lambda needs nothing extra.
 digitalocean = ["pydo>=0.49"]
 aws = ["boto3>=1.36"]
 dev = [
     "lazaret-ml[promote]",
+    "lazaret-ml[review]",
     "cyclonedx-python-lib[json-validation]>=11",
     "ruff>=0.14",
     "mypy>=1.13",
