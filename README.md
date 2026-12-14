@@ -154,8 +154,10 @@ not proof; the static scanners and the rebuild (which never runs a pickle) still
 Every chat template in the model (`tokenizer_config.json`, `chat_template.jinja`,
 `chat_template.json`, `additional_chat_templates/`, GGUF metadata) is checked in the sandbox.
 A template passes if it is the base model's template (from the model card's `base_model`), a
-known family's template once whitespace is ignored (`src/lazaret_ml/known_templates.json`,
-built by `scripts/known-templates.py`), or on the approved list in `templates.allowlist`.
+known family's template once whitespace is ignored, or on the approved list in
+`templates.allowlist`. The known templates (`src/lazaret_ml/data/known_templates.json`) are
+built by `scripts/known-templates.py` from pinned official repos of DeepSeek, Falcon, Gemma,
+Granite, Hermes, Llama, Mistral, OLMo, Phi, Qwen, SmolLM, StableLM, Yi and Zephyr models.
 Anything else is a warning that needs sign-off.
 
 Every template is also linted and test-rendered. The lint uses gguf-radar's template analyser

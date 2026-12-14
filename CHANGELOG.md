@@ -5,6 +5,12 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- More known chat templates: Zephyr (including TinyLlama), StableLM, Yi and Hermes, plus
+  more sizes and versions of the Qwen, Llama, Mistral, Gemma, Phi, OLMo, Granite and
+  Falcon models already listed. TinyLlama's template no longer needs approval.
+
 ## [0.27.3] - 2026-12-14
 
 ### Changed
