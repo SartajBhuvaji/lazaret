@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.38.1] - 2026-12-14
+
 ### Added
 
 - An end-to-end test with the real Hub and the real sandbox: a tiny public GGUF model goes
