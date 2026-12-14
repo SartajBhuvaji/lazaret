@@ -5,6 +5,15 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- SLSA v1 provenance (an in-toto v1 Statement) written at promote as
+  `model/lazaret.intoto.json` and covered by the model signature. It lists the promoted
+  files as subjects, the Hub commit, source files, adapter bases and GPU serving image as
+  dependencies, and the run's checks and approvals.
+- `lazaret verify` checks the provenance against the folder. A model promoted without
+  one fails verify.
+
 ## [0.25.0] - 2026-12-14
 
 ### Added

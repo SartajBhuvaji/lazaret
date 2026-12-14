@@ -138,6 +138,7 @@ def test_an_added_file_fails(tmp_path: Path, key: Path, promoted: Path) -> None:
     assert found["objects"] == (Status.FAILED, "not listed in the marker: model/extra.py")
     assert found["signature"][0] is Status.FAILED
     assert found["manifest"] == (Status.FAILED, "not in the manifest: extra.py")
+    assert found["provenance"] == (Status.FAILED, "not a subject: extra.py")
 
 
 def test_a_testing_mode_manifest_fails(tmp_path: Path, key: Path, promoted: Path) -> None:
@@ -148,6 +149,29 @@ def test_a_testing_mode_manifest_fails(tmp_path: Path, key: Path, promoted: Path
     assert status is Status.FAILED
     assert "run mode is testing, not normal" in detail
     assert found["signature"][0] is Status.FAILED  # and the signature covers the manifest
+
+
+def test_a_promoted_model_shows_its_provenance(tmp_path: Path, key: Path, promoted: Path) -> None:
+    status, detail = checks(run_verify(promoted, tmp_path / "out", public(key)))["provenance"]
+    assert status is Status.PASSED
+    assert detail.startswith("SLSA v1 from org/model@")
+
+
+def test_missing_provenance_fails(tmp_path: Path, key: Path, promoted: Path) -> None:
+    writable(promoted / "model" / "lazaret.intoto.json").unlink()
+    found = checks(run_verify(promoted, tmp_path / "out", public(key)))
+    status, detail = found["provenance"]
+    assert status is Status.FAILED
+    assert detail.startswith("no model/lazaret.intoto.json")
+    assert found["signature"][0] is Status.FAILED
+
+
+def test_rewritten_provenance_fails(tmp_path: Path, key: Path, promoted: Path) -> None:
+    path = writable(promoted / "model" / "lazaret.intoto.json")
+    path.write_text(path.read_text().replace('"normal"', '"testing"'))
+    found = checks(run_verify(promoted, tmp_path / "out", public(key)))
+    assert "run mode is testing, not normal" in found["provenance"][1]
+    assert found["signature"][0] is Status.FAILED  # and the signature covers it
 
 
 def test_git_files_are_covered_by_the_signature(tmp_path: Path, key: Path) -> None:

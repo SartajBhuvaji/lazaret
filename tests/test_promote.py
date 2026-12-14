@@ -28,6 +28,7 @@ from lazaret_ml.runs import (
 )
 from lazaret_ml.steps.promote import CHECKS, MARKER, SigningError, promoted_files, run_promote, sign
 from lazaret_ml.trust import bucket as bucket_module
+from lazaret_ml.trust import provenance
 from lazaret_ml.trust.bucket import (
     WRITE_ONCE_POLICY,
     BucketError,
@@ -161,6 +162,7 @@ def test_promotes_a_clean_run(tmp_path: Path, key: Path) -> None:
         "model/README.md",
         "model/config.json",
         "model/lazaret.cdx.json",
+        "model/lazaret.intoto.json",
         "model/model.safetensors",
         MARKER,
     ]
@@ -172,11 +174,57 @@ def test_promotes_a_clean_run(tmp_path: Path, key: Path) -> None:
         "model/README.md",
         "model/config.json",
         "model/lazaret.cdx.json",
+        "model/lazaret.intoto.json",
         "model/model.safetensors",
     }
     assert (out / "model" / "model.safetensors").read_bytes() == WEIGHTS
     assert run.promoted is not None
     assert run.promoted.location == target(tmp_path).resolve().as_uri() + "/"
+
+
+def test_provenance_is_slsa_v1_for_the_promoted_files(tmp_path: Path, key: Path) -> None:
+    run = passed_run(tmp_path)
+    run.step("scan").checks.append(Check(name="author", status=Status.WARNING, detail="new org"))
+    run.sign_off("ana@example.com", "known lab", datetime(2026, 12, 13, tzinfo=UTC))
+    promote(tmp_path, run, config_for(tmp_path, key, approvers=["ana@example.com"]))
+    model = target(tmp_path) / "model"
+    statement = json.loads((model / "lazaret.intoto.json").read_text())
+    assert statement["_type"] == "https://in-toto.io/Statement/v1"
+    assert statement["predicateType"] == "https://slsa.dev/provenance/v1"
+    subjects = {s["name"]: s["digest"]["sha256"] for s in statement["subject"]}
+    assert subjects == {
+        "README.md": sha((model / "README.md").read_bytes()),
+        "config.json": sha((model / "config.json").read_bytes()),
+        "model.safetensors": sha(WEIGHTS),
+    }
+    build = statement["predicate"]["buildDefinition"]
+    assert build["externalParameters"]["repo"] == "org/model"
+    assert build["externalParameters"]["mode"] == "normal"
+    source = build["resolvedDependencies"][0]
+    assert source == {
+        "name": "source",
+        "uri": f"git+https://huggingface.co/org/model@{COMMIT}",
+        "digest": {"gitCommit": COMMIT},
+    }
+    names = [d["name"] for d in build["resolvedDependencies"]]
+    assert "config.json" in names
+    assert build["internalParameters"]["approvals"][0]["by"] == "ana@example.com"
+    assert build["internalParameters"]["checks"]["scan/author"] == "warning: new org"
+    details = statement["predicate"]["runDetails"]
+    assert details["metadata"]["invocationId"] == run.run_id
+    manifest_sha = sha((model / "lazaret.cdx.json").read_bytes())
+    assert details["byproducts"] == [
+        {"name": "lazaret.cdx.json", "digest": {"sha256": manifest_sha}}
+    ]
+    assert checks(run)["provenance"][0] is Status.PASSED
+
+
+def test_provenance_passes_the_verify_check(tmp_path: Path, key: Path) -> None:
+    promote(tmp_path, passed_run(tmp_path), config_for(tmp_path, key))
+    model = target(tmp_path) / "model"
+    files = {p.name: sha(p.read_bytes()) for p in model.iterdir()}
+    statement = json.loads((model / "lazaret.intoto.json").read_text())
+    assert provenance.check(statement, "org/model", COMMIT, files) == []
 
 
 def test_signature_verifies_against_the_bucket_copy(tmp_path: Path, key: Path) -> None:
