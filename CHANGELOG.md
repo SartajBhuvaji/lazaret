@@ -5,6 +5,16 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- ONNX models can be kept and promoted: add `onnx` to `policy.allowed_formats`. Kept
+  `.onnx` files and their external data are checked by Lazaret's strict ONNX parser in the
+  sandbox (under the `headers` check) and by ModelAudit, and the rebuild writes each model
+  again with doc strings dropped and its external data packed into one new file. Tensor
+  hashes must match before and after. Kept ONNX models are a warning that needs sign-off,
+  since they are not diffed against the base or load-tested yet. Without the setting,
+  ONNX stays left out as before.
+
 ## [0.28.1] - 2026-12-14
 
 ### Added

@@ -99,7 +99,7 @@ end to end with nothing after them, and a shard index that matches the shards.
 
 | Check | Fails on | Warns on |
 | --- | --- | --- |
-| `headers` | any malformed safetensors header or shard index | |
+| `headers` | any malformed safetensors header or shard index; for ONNX, see below | ONNX contrib ops, unused initializers or external bytes, unread external data |
 | `modelscan` | critical or high findings | medium findings |
 | `modelaudit` | critical findings | warnings |
 | `gguf-radar` | malicious verdicts | suspicious or incomplete verdicts |
@@ -107,7 +107,8 @@ end to end with nothing after them, and a shard index that matches the shards.
 | `coverage` | a weight file not read by every check its format needs | a left-out file that was not scanned |
 
 Pickle files need ModelScan, ModelAudit and fickling, safetensors need the header check and ModelAudit,
-and GGUF needs gguf-radar and ModelAudit. A scanner that errors, times out or prints
+and GGUF needs gguf-radar and ModelAudit. ONNX models need the header check and ModelAudit,
+and their external data files the header check. A scanner that errors, times out or prints
 something unreadable fails. Left-out files in other runtimes' formats are scanned by
 ModelAudit, and a finding in one fails the run. TensorBoard training logs
 (`events.out.tfevents.*`) are left out and listed too, but never downloaded or scanned,
@@ -273,6 +274,18 @@ Which provider and GPU were used, and for how long, are written to
 The Lambda module follows Lambda's API documentation but has not been run against a real
 Lambda account yet.
 
+### ONNX
+
+ONNX models are left out like other runtimes' copies unless `onnx` is in
+`policy.allowed_formats`. Then `.onnx` files and their external data (`.onnx_data`,
+`.onnx.data`) are kept and go through every step. Lazaret reads them with its own parser,
+against a fixed copy of the ONNX schema, in the sandbox. It fails unknown fields, custom op
+domains (they need a native op library), training and sparse features, tensors whose data
+does not match their shape, and external data that leaves the model folder, is not one of
+the pinned files, or overlaps other data. onnxruntime's `com.microsoft` contrib ops are a
+warning that needs sign-off. The weight diff does not compare ONNX models with the base and
+they are not load-tested yet, so a kept ONNX model is a warning that needs sign-off too.
+
 ## Rebuild
 
 Every weight file is written again by Lazaret, in a sandbox, under `quarantine/rebuilt/`:
@@ -298,6 +311,10 @@ Every weight file is written again by Lazaret, in a sandbox, under `quarantine/r
   infinite block scale fails, and NaNs in float tensors are set to one plain NaN so their
   payload bits carry nothing. This covers the float, integer, legacy, K, IQ and TQ types;
   others (MXFP4, for now) fail.
+- ONNX models are written again with doc strings dropped. A model with external data gets
+  one new `<model>.onnx_data` next to it, with every tensor of 1 KiB or more packed in order
+  and nothing else; smaller tensors go inline. The original data files are dropped, and
+  external bytes no tensor used are a warning that needs sign-off.
 
 Each tensor's name, dtype, shape and SHA256 are recorded while reading the source, then a
 second container with quarantine read-only parses the rebuilt files and hashes them again.
