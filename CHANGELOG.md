@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-14
+
 ### Changed
 
 - Approvals are per warning. `lazaret approve` takes `--check step/check` (repeatable) for
