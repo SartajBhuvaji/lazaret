@@ -169,6 +169,21 @@ class ModelScan:
         return report
 
 
+# PyTorch's own tensor rebuild function, which every PyTorch checkpoint calls. ModelAudit
+# 0.3 warns that it cannot prove importing it is inert: that is about torch, not the file,
+# and ModelScan and fickling still read the pickle. Only this warning becomes a note.
+TORCH_REBUILD = frozenset({"torch._utils._rebuild_tensor_v2"})
+
+
+def _torch_rebuild_only(issue: dict[str, Any]) -> bool:
+    details = issue.get("details")
+    return (
+        isinstance(details, dict)
+        and details.get("import_reference") in TORCH_REBUILD
+        and details.get("source_backed_import_initialization_untrusted") is True
+    )
+
+
 class ModelAudit:
     """promptfoo/modelaudit: most formats, including ONNX, TF Lite, Flax, GGUF, safetensors."""
 
@@ -216,6 +231,8 @@ class ModelAudit:
                     report.scanned.add(_relative(asset.get("path")))
             for issue in data.get("issues", [])[:MAX_FINDINGS]:
                 level = self.levels.get(str(issue.get("severity")).lower(), "fail")
+                if level == "warn" and _torch_rebuild_only(issue):
+                    level = "info"
                 report.findings.append(
                     Finding(
                         self.name,
