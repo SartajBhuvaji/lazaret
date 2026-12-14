@@ -5,6 +5,13 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The README and the example config recommend a throwaway cloud machine
+  (`sandbox.provider: digitalocean` or `aws`) for models you do not trust yet, since a local
+  gVisor sandbox still shares this machine's kernel. `lazaret request` prints a note when
+  a model was checked on this machine.
+
 ## [0.39.0] - 2026-12-14
 
 ### Security

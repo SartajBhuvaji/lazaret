@@ -49,6 +49,13 @@ that only reaches Hugging Face; every other step has no network. Each sandboxed 
 with a self-test, and if Docker or gVisor is missing the check fails. Nothing falls back to
 running on the host.
 
+By default (`sandbox.provider: local`) the sandbox runs on this machine. gVisor keeps the
+model's system calls away from this machine's kernel, but it still runs on that kernel, so
+a gVisor escape would land here. For models you do not trust yet, run the sandbox on a
+throwaway cloud machine instead (see [On a remote machine](#on-a-remote-machine)): an
+escape then lands on a machine with no secrets that is destroyed when the command ends.
+`lazaret request` prints a note when it checked a model on this machine.
+
 gVisor must be release-20261130.0 or later, and both runtimes must be registered with
 `--directfs=false`; otherwise the sandbox check fails. A chain of four gVisor bugs that
 escapes to host root in the default configuration was published in December 2026,
