@@ -111,7 +111,10 @@ and GGUF needs gguf-radar and ModelAudit. A scanner that errors, times out or pr
 something unreadable fails. Left-out files in other runtimes' formats are scanned by
 ModelAudit, and a finding in one fails the run. TensorBoard training logs
 (`events.out.tfevents.*`) are left out and listed too, but never downloaded or scanned,
-since nothing loads them as a model.
+since nothing loads them as a model. The Trainer's `training_args.bin` is left out and
+never promoted, but it is a pickle, so it is downloaded and needs ModelScan, ModelAudit
+and fickling like any kept pickle. A threat in it fails the run; a warning on it (it
+pickles training library classes) is a note.
 
 fickling decompiles each pickle (every `.pkl` in a PyTorch zip, or the five pickles of a
 legacy PyTorch file) and runs its analyses with its ML allowlist. It flags an import as
