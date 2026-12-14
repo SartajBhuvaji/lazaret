@@ -68,6 +68,21 @@ extensions (`cpp_extension`, `load_inline`, `torch.ops.load_library`), Triton or
 kernels, and `ctypes`. Compiled kernel files (`.so`, `.cu`, `.ptx`, `.cubin`, ...) fail
 resolve. Kernels that the serving stack itself ships are out of scope.
 
+### Code review
+
+When a repo has `.py` files, resolve also sends their text, from the pinned commit, to the
+model named by `review_model` for a security review. It is advice only: a malicious verdict
+fails the run and a suspicious one is a warning, but a benign verdict changes nothing, so the
+remote code still needs sign-off. The prompt tells the model the code is untrusted data, and
+text in the code addressed to a reviewer counts as suspicious. A review that cannot run fails
+the check (the run carries on, but cannot be promoted): no `review_model` or
+`REVIEW_MODEL_API_KEY`, an API error, the model declining, an answer that does not parse, or
+more code than the review takes.
+
+The supported provider is `anthropic` (`review_model: anthropic/claude-opus-5-5`), which
+needs the `review` extra: `pip install "lazaret-ml[review]"`. The request asks for a JSON
+verdict and, if the model declines, lets the API retry on a fallback model.
+
 ## Static scans
 
 Each scanner runs as its own container's program, with no network and quarantine mounted

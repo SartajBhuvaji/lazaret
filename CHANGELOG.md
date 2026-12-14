@@ -5,6 +5,14 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Advisory LLM review of a repo's `.py` files in step 1 (`code-review`), using the model
+  in `review_model` (`anthropic/<model>`, with the new `review` extra). A malicious
+  verdict fails the run and a suspicious one is a warning; a benign one never clears the
+  remote-code sign-off. A review that cannot run, such as a missing
+  `REVIEW_MODEL_API_KEY`, fails the check.
+
 ## [0.23.0] - 2026-12-14
 
 ### Added
