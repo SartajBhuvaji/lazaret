@@ -10,6 +10,7 @@ from typing import Any
 
 from lazaret_ml.config import Config
 from lazaret_ml.hub.client import Account, HubError, ModelInfo, RepoFile
+from lazaret_ml.review import ReviewFinding, ReviewVerdict
 from lazaret_ml.sandbox.docker import ProgramOutput, SandboxSetupError, TaskOutput
 from lazaret_ml.sandbox.monitor import Event, MonitorReport
 from lazaret_ml.steps.scanners import ModelScan
@@ -352,4 +353,21 @@ class FakeSandbox:
             monitor=self.download_report,
             container_id=DOWNLOAD_CID,
             proxy_address=PROXY,
+        )
+
+
+class FakeReviewer:
+    """A code reviewer that returns a fixed verdict and keeps what it was sent."""
+
+    name = "fake/reviewer"
+
+    def __init__(self, verdict: str = "benign", findings: list[ReviewFinding] | None = None):
+        self.verdict = verdict
+        self.findings = findings or []
+        self.seen: list[tuple[str, str, dict[str, str]]] = []
+
+    def review(self, repo_id: str, commit: str, files: dict[str, str]) -> ReviewVerdict:
+        self.seen.append((repo_id, commit, dict(files)))
+        return ReviewVerdict.model_validate(
+            {"verdict": self.verdict, "summary": "looked at it.", "findings": self.findings}
         )

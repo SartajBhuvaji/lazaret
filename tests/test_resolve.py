@@ -7,10 +7,11 @@ from datetime import timedelta
 
 import pytest
 
-from fakes import ACCOUNT, COMMIT, CONFIG, INFO, NOW, FakeHub, file, sha256_of
+from fakes import ACCOUNT, COMMIT, CONFIG, INFO, NOW, FakeHub, FakeReviewer, file, sha256_of
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import Account, HubError, ModelInfo
 from lazaret_ml.hub.source import parse_model_ref
+from lazaret_ml.review import KEY_NAME, Reviewer, ReviewFinding
 from lazaret_ml.runs import Mode, RunState, Status, new_run
 from lazaret_ml.steps.resolve import (
     MAX_CODE_FILES,
@@ -31,9 +32,10 @@ def resolve(
     revision: str | None = None,
     secrets: Secrets | None = None,
     config: Config = CONFIG,
+    reviewer: Reviewer | None = None,
 ) -> RunState:
     run = new_run(parse_model_ref(ref, revision), Mode.NORMAL)
-    run_resolve(run, config, secrets or Secrets(), hub or FakeHub(), now=NOW)
+    run_resolve(run, config, secrets or Secrets(), hub or FakeHub(), now=NOW, reviewer=reviewer)
     return run
 
 
@@ -304,12 +306,99 @@ PLAIN_CODE = {"modeling_custom.py": b"import torch\n\nclass Model(torch.nn.Modul
 
 def test_python_file_is_a_remote_code_warning() -> None:
     info = replace(INFO, files=(*INFO.files, file("modeling_custom.py")))
-    run = resolve(FakeHub(info=info, small=dict(PLAIN_CODE)))
+    run = resolve(FakeHub(info=info, small=dict(PLAIN_CODE)), reviewer=FakeReviewer())
     status, detail = check(run, "remote-code")
     assert status is Status.WARNING
     assert detail == "remote code needs human sign-off: modeling_custom.py"
     assert run.stopped is None
     assert run.step("resolve").status is Status.WARNING
+
+
+CODE_INFO = replace(INFO, files=(*INFO.files, file("modeling_custom.py")))
+
+
+def test_code_review_without_a_key_is_a_setup_failure() -> None:
+    config = CONFIG.model_copy(update={"review_model": "anthropic/claude-opus-5-5"})
+    run = resolve(FakeHub(info=CODE_INFO, small=dict(PLAIN_CODE)), config=config)
+    status, detail = check(run, "code-review")
+    assert status is Status.FAILED
+    assert detail == f"setup: the code review could not run: {KEY_NAME} is not set"
+    # The run carries on so every result shows; promotion is refused on the failure.
+    assert run.stopped is None
+    assert run.step("resolve").status is Status.FAILED
+
+
+def test_code_review_without_a_model_is_a_setup_failure() -> None:
+    run = resolve(FakeHub(info=CODE_INFO, small=dict(PLAIN_CODE)), secrets=Secrets({KEY_NAME: "k"}))
+    assert check(run, "code-review") == (
+        Status.FAILED,
+        "setup: the code review could not run: no review_model is set in the config",
+    )
+    assert run.stopped is None
+
+
+def test_code_review_with_an_unknown_provider_fails() -> None:
+    config = CONFIG.model_copy(update={"review_model": "someone/model"})
+    run = resolve(
+        FakeHub(info=CODE_INFO, small=dict(PLAIN_CODE)),
+        config=config,
+        secrets=Secrets({KEY_NAME: "k"}),
+    )
+    status, detail = check(run, "code-review")
+    assert status is Status.FAILED
+    assert "provider 'someone' is not supported" in detail
+
+
+def test_code_review_gets_the_code_at_the_pinned_commit() -> None:
+    reviewer = FakeReviewer()
+    resolve(FakeHub(info=CODE_INFO, small=dict(PLAIN_CODE)), reviewer=reviewer)
+    assert reviewer.seen == [
+        ("org/model", COMMIT, {"modeling_custom.py": PLAIN_CODE["modeling_custom.py"].decode()})
+    ]
+
+
+def test_benign_review_does_not_clear_the_remote_code_warning() -> None:
+    run = resolve(FakeHub(info=CODE_INFO, small=dict(PLAIN_CODE)), reviewer=FakeReviewer())
+    status, detail = check(run, "code-review")
+    assert status is Status.PASSED
+    assert detail.startswith("fake/reviewer (advice only): benign. looked at it.")
+    assert detail.endswith("The remote code still needs sign-off.")
+    assert check(run, "remote-code")[0] is Status.WARNING
+    assert run.step("resolve").status is Status.WARNING
+
+
+def test_suspicious_review_is_a_warning() -> None:
+    finding = ReviewFinding(path="modeling_custom.py", severity="medium", issue="reads HF_TOKEN")
+    reviewer = FakeReviewer("suspicious", [finding])
+    run = resolve(FakeHub(info=CODE_INFO, small=dict(PLAIN_CODE)), reviewer=reviewer)
+    status, detail = check(run, "code-review")
+    assert status is Status.WARNING
+    assert "suspicious" in detail
+    assert "Findings: modeling_custom.py (medium): reads HF_TOKEN" in detail
+
+
+def test_malicious_review_fails_the_run() -> None:
+    reviewer = FakeReviewer("malicious")
+    run = resolve(FakeHub(info=CODE_INFO, small=dict(PLAIN_CODE)), reviewer=reviewer)
+    assert check(run, "code-review")[0] is Status.FAILED
+    assert run.step("resolve").status is Status.FAILED
+
+
+def test_no_python_files_means_no_code_review() -> None:
+    reviewer = FakeReviewer()
+    run = resolve(reviewer=reviewer)
+    assert "code-review" not in [c.name for c in run.step("resolve").checks]
+    assert reviewer.seen == []
+
+
+def test_code_too_large_for_the_review_fails() -> None:
+    big = {"modeling_custom.py": b"x = 1\n" * 110_000}
+    reviewer = FakeReviewer()
+    run = resolve(FakeHub(info=CODE_INFO, small=big), reviewer=reviewer)
+    status, detail = check(run, "code-review")
+    assert status is Status.FAILED
+    assert "more than the review takes" in detail
+    assert reviewer.seen == []
 
 
 def test_auto_map_is_a_remote_code_warning() -> None:

@@ -275,6 +275,19 @@ def test_failed_check_is_refused(tmp_path: Path, key: Path) -> None:
     assert not (tmp_path / "bucket").exists()
 
 
+def test_review_setup_failure_is_refused(tmp_path: Path, key: Path) -> None:
+    run = passed_run(tmp_path)
+    detail = "setup: the code review could not run: REVIEW_MODEL_API_KEY is not set"
+    run.step("resolve").checks.append(
+        Check(name="code-review", status=Status.FAILED, detail=detail)
+    )
+    run.step("resolve").status = Status.FAILED
+    promote(tmp_path, run, config_for(tmp_path, key))
+    assert run.step("promote").status is Status.FAILED
+    assert run.promoted is None
+    assert not (tmp_path / "bucket").exists()
+
+
 def test_waiting_run_stays_pending(tmp_path: Path, key: Path) -> None:
     run = passed_run(tmp_path)
     run.step("gpu-test").status = Status.PENDING
