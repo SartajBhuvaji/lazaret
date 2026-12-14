@@ -26,6 +26,8 @@ Checks:
   tensors added beyond the base, shape changes other than a resized vocabulary, and NaN
   or infinite values are warnings.
 - ``activity``: what the monitor saw in the diff container.
+- ``onnx`` (only when ONNX models are kept): they are not compared with the base, nor
+  load-tested yet, so they are a warning that needs sign-off.
 
 These are heuristics: they catch a model that is not what it says, and narrow, local
 edits. They do not rule out a backdoor spread thinly over every layer.
@@ -103,6 +105,19 @@ def run_weight_diff(
                 record(name, _Outcome(Status.FAILED, f"not run: {reason}"))
         step.finish()
 
+    onnx = [f.path for f in run.files if f.kind == "onnx" and f.downloaded and not f.left_out]
+    if onnx:
+        shown = ", ".join(onnx[:SHOWN]) + (
+            f" (+{len(onnx) - SHOWN} more)" if len(onnx) > SHOWN else ""
+        )
+        record(
+            "onnx",
+            _Outcome(
+                Status.WARNING,
+                f"{len(onnx)} ONNX model(s) not compared with the base or load-tested yet: "
+                f"{shown}; needs sign-off",
+            ),
+        )
     plan = _plan(run, config, hub, quarantine)
     if isinstance(plan, _Outcome):
         record("base", plan)
@@ -198,7 +213,9 @@ def _plan(run: RunState, config: Config, hub: HubClient, quarantine: Path) -> _B
         if f.kind == "safetensors" and f.downloaded and not f.left_out and "/" not in f.path
     )
     if not candidate:
-        return not_applicable("no top-level safetensors weights (GGUF and pickle are not diffed)")
+        return not_applicable(
+            "no top-level safetensors weights (GGUF, pickle and ONNX are not diffed)"
+        )
     method = _quantised(quarantine / "files" / "config.json")
     if method is not None:
         return not_applicable(f"pre-quantised weights ({method}) are not diffed yet")

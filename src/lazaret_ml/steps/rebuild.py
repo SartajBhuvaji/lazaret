@@ -9,6 +9,10 @@ Every kept weight file is written again by Lazaret, under quarantine ``rebuilt/`
   the safetensors copy is the one promoted.
 - Safetensors files are written again, sorted and packed.
 - GGUF files are written in canonical form (see :mod:`lazaret_ml.formats.gguf_file`).
+- ONNX models are written again with doc strings dropped. A model that keeps its data
+  outside the file gets one new external data file, ``<model>.onnx_data`` next to it,
+  with every tensor packed in order and nothing else. The original data files are
+  dropped (see :mod:`lazaret_ml.formats.onnx_file`).
 
 One container rebuilds and hashes the tensors it reads; a second, with quarantine
 read-only, parses the rebuilt files strictly and hashes them again. Checks:
@@ -40,7 +44,10 @@ from lazaret_ml.steps.scan import _Activity, prove_sandbox
 
 CHECKS = ("sandbox", "rebuild", "tensors", "canonical", "activity")
 # Kept in step with lazaret_ml.worker.rebuild, which runs in the worker and needs numpy.
-KINDS = ("safetensors", "gguf", "pytorch-pickle")
+KINDS = ("safetensors", "gguf", "pytorch-pickle", "onnx")
+# Kept files the rebuild writes again as part of another file: never promoted as they are.
+REPLACED_KINDS = ("onnx-data",)
+ONNX_DATA = "external data, written again by the rebuild of the model that reads it"
 REBUILT_DIR = "rebuilt"
 SHOWN = 5
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -53,7 +60,7 @@ CHUNK = 1024 * 1024
 
 @dataclass
 class Plan:
-    jobs: list[dict[str, str]] = field(default_factory=list)
+    jobs: list[dict[str, Any]] = field(default_factory=list)
     dropped: dict[str, str] = field(default_factory=dict)
     indexes: dict[str, str] = field(default_factory=dict)  # new index -> folder
     problems: list[str] = field(default_factory=list)
@@ -82,6 +89,7 @@ def make_plan(run: RunState) -> Plan:
     plan = Plan()
     kept = [f for f in run.files if f.downloaded and not f.left_out]
     weights = [f for f in kept if f.kind in KINDS]
+    onnx_data = sorted(f.path for f in kept if f.kind in REPLACED_KINDS)
     with_safetensors = {_folder(f.path) for f in weights if f.kind == "safetensors"}
     converted: set[str] = set()
     targets: dict[str, str] = {}
@@ -96,7 +104,19 @@ def make_plan(run: RunState) -> Plan:
         targets[target] = file.path
         if file.kind == "pytorch-pickle":
             converted.add(_folder(file.path))
-        plan.jobs.append({"kind": file.kind, "source": file.path, "target": target})
+        job: dict[str, Any] = {"kind": file.kind, "source": file.path, "target": target}
+        if file.kind == "onnx":
+            data = f"{target}_data"
+            if data in targets:
+                plan.problems.append(f"{file.path} and {targets[data]} would both write {data}")
+                continue
+            targets[data] = file.path
+            job["data"] = data
+            job["external"] = onnx_data
+        plan.jobs.append(job)
+    for file in kept:
+        if file.kind in REPLACED_KINDS:
+            plan.dropped[file.path] = ONNX_DATA
     for file in kept:
         if PurePosixPath(file.path).name != PICKLE_INDEX:
             continue
@@ -176,7 +196,10 @@ def run_rebuild(run: RunState, sandbox: Sandbox, quarantine: Path) -> None:
         return
 
     after, problem = _parse(checked.result, checked.error, plan.jobs, "verify")
-    extra = _unexpected(out, {job["target"] for job in plan.jobs})
+    written = {job["target"] for job in plan.jobs} | {
+        job["data"] for job in plan.jobs if before.get(job["target"], {}).get("data_written")
+    }
+    extra = _unexpected(out, written)
     errors = [f"{r['source']}: {r['error']}" for r in before.values() if not r["ok"]]
     if extra:
         errors.append(f"rebuilt/ holds files nobody planned: {', '.join(extra[:SHOWN])}")
@@ -198,7 +221,7 @@ def run_rebuild(run: RunState, sandbox: Sandbox, quarantine: Path) -> None:
 
 
 def _parse(
-    result: dict[str, Any] | None, error: str | None, jobs: list[dict[str, str]], what: str
+    result: dict[str, Any] | None, error: str | None, jobs: list[dict[str, Any]], what: str
 ) -> tuple[dict[str, dict[str, Any]], str | None]:
     """Results by target, checked for shape. Returns a problem if malformed."""
     if error or not isinstance(result, dict):
@@ -255,6 +278,7 @@ def _rebuild_outcome(plan: Plan) -> _Outcome:
         "pytorch-pickle": "pickle to safetensors",
         "safetensors": "safetensors",
         "gguf": "GGUF",
+        "onnx": "ONNX",
     }
     detail = ", ".join(f"{n} {labels[k]}" for k, n in sorted(counts.items()))
     notes = [f"{len(plan.jobs)} file(s) rebuilt: {detail}"]
@@ -319,6 +343,10 @@ def _canonical_outcome(
             hidden.append(f"{cleanup['hidden_padding']} non-zero byte(s) in padding")
         if cleanup.get("trailing_nonzero"):
             hidden.append(f"{cleanup['trailing']} byte(s) after the last tensor")
+        if cleanup.get("hidden_bytes"):
+            hidden.append(f"{cleanup['hidden_bytes']} external data byte(s) no tensor used")
+        if cleanup.get("doc_strings"):
+            notes.append(f"{target}: {cleanup['doc_strings']} doc string(s) dropped")
         dropped = cleanup.get("dropped_metadata")
         if isinstance(dropped, dict) and dropped.get("count"):
             names = ", ".join(str(k) for k in dropped.get("keys", []))
@@ -367,13 +395,24 @@ def _record_files(run: RunState, plan: Plan, before: dict[str, dict[str, Any]], 
             RebuiltFile(
                 path=job["target"],
                 source=job["source"],
-                format="gguf" if job["kind"] == "gguf" else "safetensors",
+                format=job["kind"] if job["kind"] in {"gguf", "onnx"} else "safetensors",
                 size=path.stat().st_size,
                 sha256=_sha256(path),
                 tensors=len(hashes),
                 tensor_digest=_digest(hashes.items()),
             )
         )
+        if before[job["target"]].get("data_written"):
+            data = out / job["data"]
+            run.rebuilt.append(
+                RebuiltFile(
+                    path=job["data"],
+                    source="",
+                    format="onnx-data",
+                    size=data.stat().st_size,
+                    sha256=_sha256(data),
+                )
+            )
     for index, folder in sorted(plan.indexes.items()):
         weight_map, total = {}, 0
         for job in plan.jobs:

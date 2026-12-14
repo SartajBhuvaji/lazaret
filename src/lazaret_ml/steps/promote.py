@@ -39,7 +39,7 @@ from pathlib import Path
 from lazaret_ml.config import Config, Secrets, SigningConfig, StorageConfig
 from lazaret_ml.runs import Check, Promotion, RunState, Status
 from lazaret_ml.steps.download import _Outcome
-from lazaret_ml.steps.rebuild import KINDS, REBUILT_DIR
+from lazaret_ml.steps.rebuild import KINDS, REBUILT_DIR, REPLACED_KINDS
 from lazaret_ml.trust import manifest, provenance
 from lazaret_ml.trust.bucket import Bucket, BucketError, copy_file, make_bucket
 from lazaret_ml.trust.verify import signing_hashes
@@ -206,7 +206,9 @@ def promoted_files(run: RunState) -> list[tuple[str, str]]:
     """(path in the model folder, where it is under quarantine) for the promoted set."""
     chosen: dict[str, str] = {}
     for file in run.files:
-        if not file.downloaded or file.left_out or file.kind in KINDS or file.path in run.dropped:
+        if not file.downloaded or file.left_out or file.path in run.dropped:
+            continue
+        if file.kind in KINDS or file.kind in REPLACED_KINDS:
             continue
         chosen[file.path] = f"files/{file.path}"
     for rebuilt in run.rebuilt:

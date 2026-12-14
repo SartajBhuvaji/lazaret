@@ -33,6 +33,8 @@ repeated numbers packed. The rebuild uses it to write models Lazaret has checked
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import math
 import mmap
 import posixpath
@@ -481,6 +483,7 @@ class Tensor:
     raw: Span | None = None
     external: tuple[str, int, int] | None = None  # repo path, offset, length
     typed: str | None = None  # the typed field holding the data
+    proto: Message = field(default_factory=dict, repr=False, compare=False)  # the TensorProto
 
     @property
     def key(self) -> str:
@@ -665,7 +668,9 @@ class _Checker:
                 self.report.error(f"{label}: has the wrong number of strings for its shape")
             else:
                 self.report.tensors.append(
-                    Tensor(where, name, data_type, tuple(dims), 0, typed="string_data")
+                    Tensor(
+                        where, name, data_type, tuple(dims), 0, typed="string_data", proto=tensor
+                    )
                 )
             return
         nbytes = math.ceil(count * DTYPE_BITS[data_type] / 8)
@@ -677,7 +682,7 @@ class _Checker:
                 self.report.error(f"{label}: large tensor not stored as raw or external data")
                 return
             self.report.tensors.append(
-                Tensor(where, name, data_type, tuple(dims), 0, typed=typed[0])
+                Tensor(where, name, data_type, tuple(dims), 0, typed=typed[0], proto=tensor)
             )
             return
         if raw is not None:
@@ -686,19 +691,21 @@ class _Checker:
                     f"{label}: raw data is {raw.length} bytes, its shape needs {nbytes}"
                 )
                 return
-            self.report.tensors.append(Tensor(where, name, data_type, tuple(dims), nbytes, raw=raw))
+            self.report.tensors.append(
+                Tensor(where, name, data_type, tuple(dims), nbytes, raw=raw, proto=tensor)
+            )
             return
         if external:
             ref = self._external(external, label, nbytes)
             if ref is not None:
                 self.report.tensors.append(
-                    Tensor(where, name, data_type, tuple(dims), nbytes, external=ref)
+                    Tensor(where, name, data_type, tuple(dims), nbytes, external=ref, proto=tensor)
                 )
             return
         if count:
             self.report.error(f"{label}: tensor has no data")
         else:
-            self.report.tensors.append(Tensor(where, name, data_type, tuple(dims), 0))
+            self.report.tensors.append(Tensor(where, name, data_type, tuple(dims), 0, proto=tensor))
 
     def _external(
         self, entries: list[Message], label: str, nbytes: int
@@ -838,3 +845,155 @@ def encode(name: str, msg: Message, data: Callable[[Span], bytes] | None = None)
                 body = encode(kind, value, data)
             out += _key(number, 2) + _varint_bytes(len(body)) + body
     return bytes(out)
+
+
+# Hashing, scanning and rebuilding (all in the worker)
+
+DATA_THRESHOLD = 1024  # tensors at least this big go to external data, if the model uses it
+
+
+def tensor_bytes(model: Model, tensor: Tensor, root: Path) -> bytes:
+    """A tensor's data: raw or external bytes, or its typed field written canonically.
+    ``root`` is the folder external data paths are relative to."""
+    if tensor.raw is not None:
+        return model.data(tensor.raw)
+    if tensor.external is not None:
+        path, offset, length = tensor.external
+        with (root / path).open("rb") as handle:
+            handle.seek(offset)
+            data = handle.read(length)
+        if len(data) != length:
+            raise OnnxError(f"{path}: external data is shorter than recorded")
+        return data
+    if tensor.typed is not None:
+        return encode("TensorProto", {tensor.typed: tensor.proto[tensor.typed]})
+    return b""
+
+
+def hash_entry(tensor: Tensor, data: bytes) -> list[Any]:
+    """[dtype, shape, sha256], the form the rebuild compares before and after."""
+    return [f"onnx-{tensor.data_type}", list(tensor.dims), hashlib.sha256(data).hexdigest()]
+
+
+def _sizes(root: Path, paths: list[str]) -> dict[str, int]:
+    base = root.resolve()
+    sizes = {}
+    for rel in paths:
+        path = (root / rel).resolve()
+        if base not in path.parents:
+            raise OnnxError(f"{rel[:100]} leaves its folder")
+        sizes[rel] = path.stat().st_size
+    return sizes
+
+
+def validate(root: Path, paths: list[str]) -> dict[str, Any]:
+    """Check every ``.onnx`` file among ``paths``; external data may only be one of
+    ``paths``. Data files no model reads are reported."""
+    sizes = _sizes(root, paths)
+    files: list[dict[str, Any]] = []
+    used: set[str] = set()
+    for rel in (p for p in paths if p.endswith(".onnx")):
+        item: dict[str, Any] = {"path": rel, "ok": False, "errors": [], "warnings": []}
+        item.update(tensors=0, external=[])
+        files.append(item)
+        try:
+            model = parse(root / rel)
+        except (OnnxError, OSError, ValueError) as exc:
+            item["errors"] = [str(exc)[:300]]
+            continue
+        try:
+            report = inspect(model, rel, sizes)
+        finally:
+            model.close()
+        external = sorted({t.external[0] for t in report.tensors if t.external})
+        used.update(external)
+        item.update(
+            ok=not report.errors,
+            errors=[e[:300] for e in report.errors],
+            warnings=[w[:300] for w in report.warnings],
+            tensors=len(report.tensors),
+            external=external,
+        )
+    unused = sorted(p for p in paths if p.endswith(EXTERNAL_SUFFIXES) and p not in used)
+    return {"files": files, "unused_data": unused, "ok": all(f["ok"] for f in files)}
+
+
+def _strip_docs(value: Any) -> int:  # noqa: ANN401 - walks any decoded message
+    count = 0
+    if isinstance(value, dict):
+        if value.pop("doc_string", None) is not None:
+            count += 1
+        for item in value.values():
+            count += _strip_docs(item)
+    elif isinstance(value, list):
+        for item in value:
+            count += _strip_docs(item)
+    return count
+
+
+def write_canonical(
+    model: Model, rel: str, root: Path, files: Mapping[str, int], dst: Path, data_dst: Path
+) -> tuple[dict[str, list[Any]], dict[str, int]]:
+    """Write ``model`` (repo path ``rel`` under ``root``) again in canonical form.
+
+    Doc strings are dropped. If the model keeps data outside the file, every tensor of at
+    least :data:`DATA_THRESHOLD` bytes goes into one new file, ``data_dst``, packed in the
+    order the model lists them; smaller ones go inline. Returns the hash of every tensor
+    read and what was cleaned up."""
+    report = inspect(model, rel, files)
+    if report.errors:
+        raise OnnxError(report.errors[0])
+    external = any(t.external for t in report.tensors)
+    hashes: dict[str, list[Any]] = {}
+    offset = 0
+    with data_dst.open("wb") if external else contextlib.nullcontext() as out:
+        for tensor in report.tensors:
+            data = tensor_bytes(model, tensor, root)
+            hashes[tensor.key] = hash_entry(tensor, data)
+            if tensor.raw is None and tensor.external is None:
+                continue  # typed fields and empty tensors are written as they are
+            proto = tensor.proto
+            for key in ("raw_data", "external_data", "data_location"):
+                proto.pop(key, None)
+            if out is not None and len(data) >= DATA_THRESHOLD:
+                out.write(data)
+                proto["data_location"] = EXTERNAL
+                proto["external_data"] = [
+                    {"key": "location", "value": data_dst.name},
+                    {"key": "offset", "value": str(offset)},
+                    {"key": "length", "value": str(len(data))},
+                ]
+                offset += len(data)
+            else:
+                proto["raw_data"] = data
+    docs = _strip_docs(model.proto)
+    body = encode("ModelProto", model.proto, model.data)
+    if len(body) > MAX_FILE_BYTES:
+        raise OnnxError("the rebuilt model is larger than protobuf allows")
+    dst.write_bytes(body)
+    cleanup = {
+        "doc_strings": docs,
+        "hidden_bytes": sum(report.hidden.values()),
+        "unused_initializers": len(report.unused),
+    }
+    return hashes, cleanup
+
+
+def verify_canonical(
+    path: Path, rel: str, root: Path, files: Mapping[str, int]
+) -> tuple[dict[str, list[Any]], list[str]]:
+    """Read a rebuilt model back strictly. Returns its tensor hashes and any way it is
+    not canonical."""
+    model = parse(path)
+    try:
+        report = inspect(model, rel, files)
+        problems = list(report.errors)
+        if report.hidden:
+            problems.append("external data holds bytes no tensor uses")
+        docs = _strip_docs(model.proto)
+        if docs:
+            problems.append(f"{docs} doc string(s) left in")
+        hashes = {t.key: hash_entry(t, tensor_bytes(model, t, root)) for t in report.tensors}
+    finally:
+        model.close()
+    return hashes, problems
