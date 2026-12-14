@@ -2,7 +2,8 @@
 
 Two benchmarks, both run with `lazaret bench`. The tables below are printed by
 `lazaret bench report` from the results files in [results/](results/); nothing in them
-is typed by hand.
+is typed by hand. The latest run is in `results/`; the first run, before four fixes for
+false positives, is in `results/v0.27.0/`.
 
 ## What is measured
 
@@ -30,7 +31,7 @@ the false positives a reviewer would see on ordinary models, and the cost of a r
 
 ## Results
 
-Corpus v1, Lazaret 0.26.0 (bench-corpus branch, run from source), 2026-12-14: Lazaret stopped 19 of 19 attack samples. Clean controls with a false positive: 1 of 3.
+Corpus v1, Lazaret 0.27.4 (run from source), 2026-12-14: Lazaret stopped 19 of 19 attack samples. Clean controls with a false positive: 0 of 3.
 
 | Attack class | Samples | Lazaret | modelscan | modelaudit | gguf-radar | fickling |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -45,7 +46,26 @@ Corpus v1, Lazaret 0.26.0 (bench-corpus branch, run from source), 2026-12-14: La
 
 A scanner's cell is the samples it caught out of those it was given; errors are crashes or unreadable files, which Lazaret fails but which are not detections; n/a means it was given none of them.
 
-Clean models, Lazaret 0.26.0 (bench-corpus branch, run from source), 2026-12-14:
+Clean models, Lazaret 0.27.4 (run from source), 2026-12-14:
+
+| Model | Outcome | Failed | Warnings | Tensors unchanged | Size (MB) | Time (s) |
+| --- | --- | --- | --- | --- | --- | --- |
+| HuggingFaceTB/SmolLM2-135M-Instruct | passed | none | none | yes | 1970 | 502.1 |
+| Qwen/Qwen2.5-0.5B-Instruct | passed | none | none | yes | 1000 | 920.9 |
+| sentence-transformers/all-MiniLM-L6-v2 | flagged | none | resolve/remote-code, scan/modelaudit, weight-diff/base | yes | 977 | 274.4 |
+| google-bert/bert-base-uncased | flagged | none | weight-diff/base | yes | 3454 | 1061.8 |
+| google/flan-t5-small | blocked | scan/modelaudit | weight-diff/base | not run | 1367 | 182.5 |
+| TinyLlama/TinyLlama-1.1B-Chat-v1.0 | flagged | none | weight-diff/base | yes | 2202 | 262.1 |
+
+## Before the noise fixes
+
+The first run (Lazaret 0.27.0) flagged or blocked five of the six clean models. Four fixes
+followed: unnamed temporary files in /tmp are allowed (0.27.1), ModelAudit's warning on
+`torch._utils._rebuild_tensor_v2` is a note (0.27.2), `training_args.bin` is left out but
+still scanned (0.27.3), and more known chat templates (0.27.4). The corpus result did not
+change apart from the clean control `clean-torch-zip`, which is no longer flagged.
+
+Clean models, Lazaret 0.27.0 (run from source, before the noise fixes), 2026-12-14:
 
 | Model | Outcome | Failed | Warnings | Tensors unchanged | Size (MB) | Time (s) |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -58,35 +78,29 @@ Clean models, Lazaret 0.26.0 (bench-corpus branch, run from source), 2026-12-14:
 
 ## Reading the results
 
-- Every attack sample was stopped. Most classes are stopped by more than one check.
-  Chat templates, remote code and namespace reuse are caught only by Lazaret's own
-  checks; no scanner looks at them.
-- The one clean control that was flagged, `clean-torch-zip`, is a ModelAudit warning on
-  `torch._utils._rebuild_tensor_v2`, which every PyTorch checkpoint uses.
+- Every attack sample was stopped, before and after the fixes. Chat templates, remote
+  code and namespace reuse are caught only by Lazaret's own checks; no scanner looks at
+  them.
 - On the clean models, every rebuilt model had the same tensors as the original.
-- Warnings on the clean models, and their causes:
-  - `weight-diff/base`: the model card names no base model, or the base has no
-    safetensors weights. This needs sign-off by design.
-  - `scan/modelaudit` on bert-base-uncased and all-MiniLM-L6-v2: the same
-    `_rebuild_tensor_v2` warning as on the clean control.
-  - `scan/modelaudit` and `scan/fickling` on SmolLM2: the training arguments pickle
-    `training_args.bin` imports training libraries. The file is not promoted.
+- What still needs sign-off on the clean models:
+  - `weight-diff/base` on four models: the model card names no base model, or the base
+    has no safetensors weights. This needs sign-off by design.
   - `resolve/remote-code` on all-MiniLM-L6-v2: a training script, `train_script.py`, is
     in the repo. A person should still look at it.
-  - `template/match` on TinyLlama: its chat template is not in the known templates list.
-- flan-t5-small was blocked for two reasons:
-  - ModelAudit reads the Flax `flax_model.msgpack` (a left-out copy) as a pickle and
-    reports an opaque `copyreg` extension.
-  - The scan activity check saw ModelAudit open `/tmp` itself for writing. This is
-    Python creating an unnamed temporary file, and the rule should allow it.
-- Scanning is the slowest step for four of the six models. Repos with many copies of
-  the weights in other formats take longest, because left-out files are downloaded and
-  scanned too: bert-base-uncased downloads 3454 MB in all.
+  - `scan/modelaudit` on all-MiniLM-L6-v2: ModelAudit does not know the `__torch__`
+    globals in `rust_model.ot`, a left-out copy for another runtime.
+- flan-t5-small is still blocked: ModelAudit reads the Flax `flax_model.msgpack` (a
+  left-out copy) as a pickle and reports an opaque `copyreg` extension. A scanner's
+  finding is not overridden, so this stays a failure until ModelAudit changes.
+- Scanning or downloading takes most of the time. Repos with many copies of the weights
+  in other formats take longest, because left-out files are downloaded and scanned too:
+  bert-base-uncased downloads 3454 MB in all.
 
 ## Limits
 
-- The corpus is synthetic and small. It shows that each defence works on a clear case
-  of its attack class, not how well Lazaret does against real attacks in the wild.
+- The corpus is synthetic and small (1 to 5 samples per class), and it was written by
+  the same people who wrote the defences. It shows that each defence works on a clear
+  case of its attack class, not how well Lazaret does against real or adaptive attacks.
   Real published samples are not included.
 - Step 2 is replaced by a local copy in the corpus run, so the download sandbox is
   only exercised by the clean models.
