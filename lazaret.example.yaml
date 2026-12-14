@@ -71,8 +71,8 @@ templates:
 sandbox:
   # Leave unset to use the image this release published to ghcr.io (pinned by digest;
   # `lazaret sandbox pull`), or from a source checkout the local build
-  # (`lazaret sandbox build`). Set it to use your own build.
-  # image: lazaret-worker:0.16.0
+  # (`lazaret sandbox build`). Set it only to an image pinned by digest.
+  # image: ghcr.io/you/lazaret-worker@sha256:<digest>
   memory_gb: 4
   cpus: 2
   timeout_minutes: 120
