@@ -60,7 +60,9 @@ def check(tmp_path: Path, files: dict[str, bytes]) -> dict[str, dict[str, object
 def errors(tmp_path: Path, name: str, data: bytes) -> list[str]:
     report = check(tmp_path, {name: data})[name]
     assert report["ok"] is (report["errors"] == [])
-    return list(report["errors"])  # type: ignore[call-overload]
+    found = report["errors"]
+    assert isinstance(found, list)
+    return [str(e) for e in found]
 
 
 def test_clean_files_pass(tmp_path: Path) -> None:
