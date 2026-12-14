@@ -78,6 +78,8 @@ sandbox:
   timeout_minutes: 120
   # local (this machine's Docker and gVisor), or a fresh machine on digitalocean or aws
   # for each command, destroyed when it ends. A remote sandbox needs a pinned image.
+  # Prefer a remote one for models you do not trust yet: a gVisor escape then lands on
+  # a throwaway machine with no secrets, not this one.
   provider: local
   max_minutes: 240      # a remote machine shuts itself down after this
   digitalocean:

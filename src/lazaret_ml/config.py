@@ -246,6 +246,7 @@ class SandboxConfig(_Strict):
     monitor_config: Path = Path("/etc/lazaret/gvisor-trace.json")
     # Where the sandbox runs: local (this machine's Docker and gVisor), or a fresh
     # machine on digitalocean or aws, created for one command and destroyed after it.
+    # A remote machine is the safer choice for untrusted models: a gVisor escape lands there.
     provider: Literal["local", "digitalocean", "aws"] = "local"
     # A remote machine shuts itself down after this.
     max_minutes: int = Field(default=240, ge=30)

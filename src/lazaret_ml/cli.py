@@ -62,6 +62,11 @@ from lazaret_ml.trust.verify import (
 )
 
 TESTING_WARNING = "Testing, not promotable"
+LOCAL_SANDBOX_NOTE = (
+    "Note: the model was checked on this machine. gVisor sandboxes it, but shares this "
+    "machine's kernel; for models you do not trust yet, set sandbox.provider to a cloud "
+    "provider so the checks run on a throwaway machine."
+)
 
 STATUS_COLORS = {
     Status.PASSED: typer.colors.GREEN,
@@ -203,6 +208,8 @@ def request(
         _close_sandbox(sandbox)
 
     _report(run, settings, json_out)
+    if not json_out and settings.config.sandbox.provider == "local":
+        typer.echo(LOCAL_SANDBOX_NOTE, err=True)
     if not json_out and settings.config.gpu_test.provider == "none":
         typer.echo(
             "The GPU test has not run: set gpu_test.provider, then run "

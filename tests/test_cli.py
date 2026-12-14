@@ -193,6 +193,24 @@ def test_request_runs_resolve_and_pins_commit(config: Path) -> None:
     assert saved["steps"][0]["checks"] == resolve["checks"]
 
 
+def test_request_notes_a_local_sandbox(config: Path, fake_hub: FakeHub) -> None:
+    result = run(config, "request", "org/model")
+    assert cli.LOCAL_SANDBOX_NOTE in result.stderr
+    assert "sandbox.provider" not in result.stdout
+    data = run(config, "request", "org/model", "--json")
+    assert "sandbox.provider" not in data.output
+
+
+def test_request_on_a_remote_sandbox_has_no_note(
+    config: Path, fake_hub: FakeHub, fake_sandbox: FakeSandbox
+) -> None:
+    text = config.read_text(encoding="utf-8")
+    config.write_text(text + "sandbox:\n  provider: digitalocean\n", encoding="utf-8")
+    result = run(config, "request", "org/model")
+    assert result.exit_code == 0, result.output
+    assert "sandbox.provider" not in result.output
+
+
 def test_request_shows_warnings(config: Path, fake_hub: FakeHub) -> None:
     fake_hub.info = replace(INFO, files=(*INFO.files, file("modeling_custom.py")))
     fake_hub.small["modeling_custom.py"] = b"import torch\n"
