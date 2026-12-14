@@ -194,7 +194,13 @@ Every template is also linted and test-rendered. The lint uses gguf-radar's temp
 plus Lazaret's own rules: no loading other templates, no private attributes, no names that
 reach the OS. The test conversations are rendered in Jinja's sandbox. For a new template, the
 report lists any text the template adds besides the messages and special tokens, such as a
-hidden system prompt, so the approver sees it. A lint finding of a threat, or a render that
+hidden system prompt, so the approver sees it.
+
+The message texts are random on every run, so a template cannot spot the test by a fixed
+string. The conversations differ in length (up to 14 messages), roles, whether a generation
+prompt is asked for and whether tools are given, and `strftime_now` returns the real date,
+so text a template adds only under one of those conditions shows up. This is not proof:
+a template can still behave differently on conditions the test does not try. A lint finding of a threat, or a render that
 the Jinja sandbox blocked, fails the run in every case. Template texts are saved to
 `runs/<id>/templates/` for review.
 
@@ -213,7 +219,13 @@ what the model reads and writes without touching a weight.
 `tokenizer.model` (SentencePiece) is binary, so it is only compared with the base's by
 sha256; on its own, with no `tokenizer.json` next to it, it is a warning. A base whose files
 cannot be read (Hub unreachable, a gated base without `HF_TOKEN`) fails the check.
-Tokenizers inside GGUF files are not checked yet.
+
+GGUF files carry their own vocabulary. The `gguf-tokenizer` check reads it in the sandbox
+and compares it id by id with the trusted base's tokenizer and with the repo's own
+tokenizer files, if there are any. A token under a different id fails. Base tokens missing
+from the GGUF are a warning, and so is a GGUF with no trusted base to compare with. Extra
+tokens past the base's last id, which llama.cpp adds as padding for some models, are a
+note.
 
 ## PEFT adapters
 

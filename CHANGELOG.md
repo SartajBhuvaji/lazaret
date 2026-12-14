@@ -5,6 +5,16 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- Chat template test renders use random message texts on every run instead of fixed
+  markers. They add a long conversation and one with tools, and `strftime_now` gives the
+  real date, so text a template adds only under those conditions shows up for review.
+- New `gguf-tokenizer` check in the template step. It compares each GGUF file's
+  vocabulary id by id with the trusted base's tokenizer and the repo's own tokenizer
+  files. A moved token fails. Missing base tokens, or no trusted base to compare with,
+  are a warning.
+
 ## [0.36.0] - 2026-12-14
 
 ### Changed
