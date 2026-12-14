@@ -265,10 +265,10 @@ def _parse_model_info(data: dict[str, Any]) -> ModelInfo:
         )
 
     card = data.get("cardData") or {}
-    license_ = card.get("license")
-    if license_ is None:
+    licenses = _licenses(card.get("license"))
+    if licenses is None:
         tags = [t for t in data.get("tags", []) if isinstance(t, str) and t.startswith("license:")]
-        license_ = tags[0].removeprefix("license:") if tags else None
+        licenses = _licenses([t.removeprefix("license:") for t in tags])
     config = data.get("config")
 
     return ModelInfo(
@@ -280,7 +280,7 @@ def _parse_model_info(data: dict[str, Any]) -> ModelInfo:
         gated=bool(data.get("gated", False)),
         disabled=bool(data.get("disabled", False)),
         private=bool(data.get("private", False)),
-        license=str(license_) if isinstance(license_, str) else None,
+        license=LICENSE_JOIN.join(licenses) if licenses else None,
         license_name=card.get("license_name")
         if isinstance(card.get("license_name"), str)
         else None,
@@ -288,6 +288,20 @@ def _parse_model_info(data: dict[str, Any]) -> ModelInfo:
         config=config if isinstance(config, dict) else {},
         base_models=_base_models(card.get("base_model")),
     )
+
+
+# A card may list several licenses; they are kept as one string, joined with this.
+LICENSE_JOIN = " AND "
+
+
+def _licenses(value: object) -> list[str] | None:
+    """The license(s) a card or its tags declare: a string or a list of strings."""
+    items = [value] if isinstance(value, str) else value
+    if not isinstance(items, list) or not items:
+        return None
+    if not all(isinstance(item, str) and item.strip() for item in items):
+        return None
+    return list(dict.fromkeys(item.strip() for item in items))
 
 
 _REPO_ID = re.compile(r"[A-Za-z0-9][\w.-]{0,95}/[A-Za-z0-9][\w.-]{0,95}")

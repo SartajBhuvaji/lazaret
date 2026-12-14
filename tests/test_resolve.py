@@ -851,3 +851,15 @@ def test_an_adapter_cannot_name_itself_as_base() -> None:
 def test_models_without_adapters_get_no_adapter_check() -> None:
     run = resolve()
     assert all(c.name != "adapter-base" for c in run.step("resolve").checks)
+
+
+@pytest.mark.parametrize(
+    ("license_", "status"),
+    [("mit AND apache-2.0", Status.PASSED), ("mit AND gpl-3.0", Status.FAILED)],
+)
+def test_every_listed_license_must_be_allowed(license_: str, status: Status) -> None:
+    run = resolve(FakeHub(info=replace(INFO, license=license_)))
+    found, detail = check(run, "license")
+    assert found is status
+    if status is Status.FAILED:
+        assert detail == "license gpl-3.0 is not allowed by policy"
