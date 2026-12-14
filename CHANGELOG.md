@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.27.3] - 2026-12-14
+
 ### Changed
 
 - `training_args.bin` is left out and never promoted, instead of being treated as
