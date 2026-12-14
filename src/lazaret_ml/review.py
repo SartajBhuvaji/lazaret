@@ -11,7 +11,8 @@ a run where it already was.
 A review that cannot run (no model or key set, the SDK missing, the API failing or
 declining, a reply that does not parse) raises :class:`ReviewError`, and the check fails.
 
-Supported providers: ``anthropic`` (needs the ``review`` extra: ``lazaret-ml[review]``).
+Supported providers: ``anthropic`` (needs the ``review`` extra: ``lazaret-ml[review]``)
+and ``openai`` (plain HTTP, no extra).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import json
 import secrets
 from typing import Any, Literal, Protocol
 
+import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 from lazaret_ml.config import Config, Secrets
@@ -29,6 +31,7 @@ MAX_CODE_CHARS = 600_000
 MAX_TOKENS = 16_000
 TIMEOUT_SECONDS = 600.0
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 
 
 class ReviewError(Exception):
@@ -168,6 +171,54 @@ class AnthropicReviewer:
         return parse_verdict(text)
 
 
+class OpenAIReviewer:
+    """An OpenAI model through the Chat Completions API, with a strict JSON schema."""
+
+    def __init__(self, model: str, api_key: str, client: httpx.Client | None = None) -> None:
+        self.name = f"openai/{model}"
+        self._model = model
+        self._key = api_key
+        self._client = client or httpx.Client(timeout=TIMEOUT_SECONDS)
+
+    def review(self, repo_id: str, commit: str, files: dict[str, str]) -> ReviewVerdict:
+        body = {
+            "model": self._model,
+            "max_completion_tokens": MAX_TOKENS,
+            "messages": [
+                {"role": "system", "content": SYSTEM},
+                {"role": "user", "content": prompt(repo_id, commit, files)},
+            ],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "review_verdict", "strict": True, "schema": _schema()},
+            },
+        }
+        try:
+            reply = self._client.post(
+                OPENAI_URL, json=body, headers={"Authorization": f"Bearer {self._key}"}
+            )
+        except httpx.HTTPError as exc:
+            raise ReviewError(f"the review API failed: {type(exc).__name__}") from None
+        if reply.status_code != 200:
+            raise ReviewError(f"the review API failed: HTTP {reply.status_code}")
+        try:
+            choice = reply.json()["choices"][0]
+            message = choice["message"]
+            reason = choice.get("finish_reason")
+        except (ValueError, LookupError, TypeError, AttributeError):
+            raise ReviewError("the review API gave an answer that does not parse") from None
+        if not isinstance(message, dict):
+            raise ReviewError("the review API gave an answer that does not parse")
+        if message.get("refusal"):
+            raise ReviewError("the review model declined to review")
+        if reason == "length":
+            raise ReviewError("the review was cut off at the token limit")
+        text = message.get("content")
+        if not isinstance(text, str) or not text:
+            raise ReviewError("the review model gave no answer")
+        return parse_verdict(text)
+
+
 def parse_verdict(text: str) -> ReviewVerdict:
     try:
         return ReviewVerdict.model_validate(json.loads(text))
@@ -187,4 +238,8 @@ def make_reviewer(config: Config, secret_values: Secrets) -> Reviewer:
         raise ReviewError(f"{KEY_NAME} is not set")
     if provider == "anthropic":
         return AnthropicReviewer(model, key)
-    raise ReviewError(f"review provider {provider!r} is not supported (supported: anthropic)")
+    if provider == "openai":
+        return OpenAIReviewer(model, key)
+    raise ReviewError(
+        f"review provider {provider!r} is not supported (supported: anthropic, openai)"
+    )
