@@ -37,13 +37,13 @@ jobs:
         python-version: ['3.11', '3.12', '3.13']
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -63,13 +63,13 @@ jobs:
       version: ${{ steps.version.outputs.current }}
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0
           persist-credentials: true
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
@@ -169,21 +169,23 @@ jobs:
       image: ${{ steps.push.outputs.image }}
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: v${{ needs.tag.outputs.version }}
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
       - name: Build the image
         env:
           VERSION: ${{ needs.tag.outputs.version }}
+        # The build backend and every package it runs come from the hash lock.
         run: |
-          pip install .
+          pip install --require-hashes -r .github/build-requirements.txt
+          pip install --no-build-isolation --no-deps .
           python - <<'PY'
           import os
           from lazaret_ml import __version__
@@ -212,7 +214,7 @@ jobs:
           case "$pinned" in "${repo}@sha256:"*) ;; *) echo "unexpected digest: $pinned"; exit 1;; esac
           echo "image=${pinned}" >> "$GITHUB_OUTPUT"
 
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
 
       # The signature is stored beside the image, so this still needs the login.
       - name: Sign
@@ -228,13 +230,13 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: v${{ needs.tag.outputs.version }}
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
@@ -246,8 +248,8 @@ jobs:
 
       - name: Build
         run: |
-          pip install build twine
-          python -m build
+          pip install --require-hashes -r .github/build-requirements.txt
+          python -m build --no-isolation
           twine check --strict dist/*
 
       # Refuse to upload anything whose version is not exactly the tag.
@@ -261,7 +263,7 @@ jobs:
           test "$(ls dist | wc -l)" -eq 2
           unzip -p "dist/lazaret_ml-${VERSION}-py3-none-any.whl" lazaret_ml/data/worker-image.txt
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist
           path: dist/
@@ -281,14 +283,14 @@ jobs:
       id-token: write    # OIDC token for trusted publishing; no API token exists
 
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: dist
           path: dist/
 
       # attestations: true uploads a signed provenance record (PEP 740) with each
       # file, tying it to this repo and this workflow.
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           attestations: true
 
@@ -300,7 +302,7 @@ jobs:
       contents: write
 
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: dist
           path: dist/

@@ -18,6 +18,7 @@ from typing import Any
 from lazaret_ml import __version__
 from lazaret_ml.config import Config
 from lazaret_ml.runs import RunState, Status
+from lazaret_ml.sandbox.docker import IMAGE_IN_DESCRIPTION
 from lazaret_ml.trust.manifest import PromotedFile
 
 FILE_NAME = "lazaret.intoto.json"
@@ -27,6 +28,18 @@ BUILD_TYPE = "https://github.com/SartajBhuvaji/lazaret/blob/main/README.md#prove
 BUILDER_ID = "https://github.com/SartajBhuvaji/lazaret"
 HUB = "https://huggingface.co"
 _DIGEST = re.compile(r"@sha256:(?P<hex>[0-9a-f]{64})$")
+
+
+def worker_images(run: RunState) -> list[dict[str, str]]:
+    """The worker images the run's sandboxed steps ran, by name and image id, from what
+    each step's sandbox check recorded."""
+    seen: dict[str, str] = {}
+    for step in run.steps:
+        for check in step.checks:
+            if check.name == "sandbox":
+                for name, image_id in IMAGE_IN_DESCRIPTION.findall(check.detail):
+                    seen.setdefault(image_id, name)
+    return [{"image": name, "id": image_id} for image_id, name in sorted(seen.items())]
 
 
 def _repo_uri(repo_id: str, commit: str) -> str:
@@ -121,6 +134,7 @@ def build(
                     ],
                     "scanners": dict(sorted(run.scanners.items())),
                     "sandboxProvider": config.sandbox.provider,
+                    "workerImages": worker_images(run),
                     "reviewModel": config.review_model,
                 },
                 "resolvedDependencies": dependencies,

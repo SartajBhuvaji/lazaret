@@ -414,7 +414,8 @@ with an [SLSA v1 provenance](https://slsa.dev/spec/v1.0/provenance) predicate:
   Lazaret version.
 - `externalParameters`: the repo, the revision asked for, and the run mode.
 - `internalParameters`: the pinned commit, every step and check result, the warnings
-  digest and each approval, scanner versions, the sandbox provider and the review model.
+  digest and each approval, scanner versions, the sandbox provider, the worker images the
+  sandboxed steps ran (name and image id) and the review model.
 - `resolvedDependencies`: the Hub repo at the pinned commit, each source file used with
   its SHA-256 (or git blob id), pinned PEFT base models, and the GPU test's serving image.
 - `runDetails`: the run id, when the run started and finished, and the manifest's hash
@@ -499,9 +500,15 @@ cosign verify ghcr.io/sartajbhuvaji/lazaret-worker@sha256:<digest> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-From a source checkout there is no published image: run `lazaret sandbox build` instead.
-After building, set `sandbox.image` to the printed tag to use your build over the
-published image.
+From a source checkout there is no published image: run `lazaret sandbox build` instead,
+and leave `sandbox.image` unset to use it. A `sandbox.image` you set must be pinned by
+digest (`name@sha256:...`). Either way, each task checks the image and starts its
+containers from that image id, so a tag moved in between changes nothing, and the full
+id is recorded in every step's sandbox check and in the provenance.
+
+The release workflow pins every GitHub Action to a commit, and builds the worker image
+and the PyPI files from `.github/build-requirements.txt`, which pins the build backend,
+the build tools and Lazaret's own dependencies by hash.
 
 ### On a remote machine
 

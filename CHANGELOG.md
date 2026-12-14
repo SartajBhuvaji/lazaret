@@ -5,6 +5,17 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- `sandbox.image` must be pinned by digest for a local sandbox too. Leave it unset to use
+  the published image or a local `lazaret sandbox build`.
+- Containers start from the image id checked before each task, not from a tag, and the
+  sandbox check records the full id.
+- Provenance lists the worker images the sandboxed steps ran, by name and image id.
+- The release and CI workflows pin every GitHub Action to a commit. The worker image and
+  the PyPI files are built from `.github/build-requirements.txt`, which pins the build
+  backend, the build tools and Lazaret's dependencies by hash, with no build isolation.
+
 ## [0.34.0] - 2026-12-14
 
 ### Changed
