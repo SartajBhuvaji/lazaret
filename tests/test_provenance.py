@@ -86,3 +86,22 @@ def test_not_a_statement_fails() -> None:
         assert provenance.check(junk, "org/m", COMMIT, FILES) == [
             "lazaret.intoto.json is not a Lazaret provenance statement"
         ]
+
+
+def test_worker_images_come_from_the_sandbox_checks() -> None:
+    from lazaret_ml.hub.source import ModelRef
+    from lazaret_ml.runs import Check, Status, StepId, new_run
+
+    one, two = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+    run = new_run(ModelRef("org/m", "main"))
+    used: list[tuple[StepId, str]] = [("download", one), ("scan", one), ("rebuild", two)]
+    for step_id, image_id in used:
+        detail = f"docker + gVisor x (DirectFS off), image lazaret-worker:1 ({image_id}); kernel"
+        run.step(step_id).checks.append(Check(name="sandbox", status=Status.PASSED, detail=detail))
+    run.step("scan").checks.append(
+        Check(name="other", status=Status.PASSED, detail=f"image fake:1 ({'sha256:' + 'c' * 64})")
+    )
+    assert provenance.worker_images(run) == [
+        {"image": "lazaret-worker:1", "id": one},
+        {"image": "lazaret-worker:1", "id": two},
+    ]
