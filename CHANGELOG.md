@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-14
+
 ### Added
 
 - `lazaret bench`: a synthetic attack corpus (19 attacks in eight classes, 3 clean
