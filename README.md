@@ -368,9 +368,9 @@ It is the only step with bucket credentials or the signing key, and it needs
 
 - It refuses a run in testing mode, or with any failed or skipped check. A run still waiting
   on a step or on approvals stays pending; run `lazaret promote <run-id>` later.
-- Warnings need `approvals.required` distinct people from `approvals.approvers`. Each
-  approval covers the warnings as they were when it was given, so a new or changed warning
-  needs a new sign-off.
+- Each warning needs `approvals.required` distinct people from `approvals.approvers`. An
+  approval covers the warnings it names as they were when it was given, so a new or
+  changed warning needs a new sign-off.
 - With `LAZARET_STATE_KEY` set, every save of `run.json` writes an HMAC beside it.
   `lazaret promote` reads the run back and refuses it if the HMAC is missing or does not
   match, so a run edited on disk cannot be promoted. Without the key it fails as a setup
@@ -541,8 +541,9 @@ lazaret config                                    # loaded settings, and which s
 lazaret request https://huggingface.co/org/model  # start a run
 lazaret request org/model --testing --skip gpu-test,weight-diff   # testing mode, never promotable
 lazaret status <run-id>
-lazaret checks <run-id> [--step scan]             # every check, or one step's
-lazaret approve <run-id> --reason "..." --by you@example.com   # sign off the warnings
+lazaret checks <run-id> [--step scan]             # every check, in full, or one step's
+lazaret approve <run-id> --check scan/fickling --reason "..." --by you@example.com
+lazaret approve <run-id> --routine --reason "..." --by you@example.com  # checks that could not apply
 lazaret reject <run-id> --reason "..." --by you@example.com    # never promote this run
 lazaret promote <run-id>                          # once nothing blocks it
 ```
@@ -551,15 +552,22 @@ Every command takes `--json`.
 
 ### Approving and rejecting
 
-`approve` signs off a run's warnings as they are at that moment, and `reject` stops a run
-from ever being promoted; a rejection cannot be undone. Both need a reason, and the
-person deciding (`--by`, or `LAZARET_APPROVER`) must be listed in
-`approvals.approvers`. A run needs `approvals.required` sign-offs from different people.
+`approve` signs off warnings as they are at that moment, and `reject` stops a run from
+ever being promoted; a rejection cannot be undone. Both need a reason, and the person
+deciding (`--by`, or `LAZARET_APPROVER`) must be listed in `approvals.approvers`. Each
+warning needs `approvals.required` sign-offs from different people.
 
+- Warnings are of two kinds. A routine one is a check that could not apply to this model
+  ("not applicable": no base to diff, a GGUF model the GPU test cannot load, ONNX models
+  the diff does not compare, left-out files too large to scan). `--routine` signs off all
+  of those at once. Anything else is a finding, and each one is named with
+  `--check step/check` (repeat it for several).
+- `lazaret checks` shows every line of a detail that `status` shortens, whether each
+  warning is routine, and who has signed it off. Every line also goes into the manifest.
 - An approval covers warnings only. It never clears a failure, a skipped check or
   testing mode.
-- If the warnings change later, for example because a check is run again, earlier
-  approvals stop counting and `status` says so.
+- If a warning changes later, for example because a check is run again, earlier
+  approvals of it stop counting and `status` says so.
 - Both commands read the run back with its MAC checked, so `LAZARET_STATE_KEY` must be
   set. `--by` is a name you give, not a login: who can approve comes down to who can
   write the run folder and holds the state key.
@@ -569,8 +577,9 @@ person deciding (`--by`, or `LAZARET_APPROVER`) must be listed in
 
 `lazaret ui --by you@example.com` serves a page at http://127.0.0.1:8321/ to follow runs,
 start new ones from a Hugging Face URL, read each step's checks, see a changed chat
-template side by side with the base model's, and approve or reject. It uses the same code
-as `approve` and `reject`, so the same rules apply. Without `--by` the page is read only.
+template side by side with the base model's, and approve the warnings you tick or reject
+the run. It uses the same code as `approve` and `reject`, so the same rules apply. Without
+`--by` the page is read only.
 
 - It listens on a loopback address only and checks the Host header. Anyone who can open
   the page acts as the `--by` person, so do not forward the port.

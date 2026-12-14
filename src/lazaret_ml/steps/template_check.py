@@ -30,7 +30,7 @@ from typing import Any
 
 from lazaret_ml.config import Config
 from lazaret_ml.hub.client import HubClient, HubError
-from lazaret_ml.runs import Check, RunState, Status, TemplateRecord
+from lazaret_ml.runs import RunState, Status, TemplateRecord
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.steps.download import _Outcome
 from lazaret_ml.steps.scan import _Activity, prove_read_only_sandbox
@@ -138,7 +138,7 @@ def run_template(
 
     def record(name: str, outcome: _Outcome) -> None:
         results[name] = outcome
-        step.checks.append(Check(name=name, status=outcome.status, detail=outcome.detail))
+        step.checks.append(outcome.check(name))
 
     def finish_all(status: Status, detail: str) -> None:
         for name in CHECKS:
@@ -310,7 +310,7 @@ def _lint_outcome(templates: list[_Template]) -> _Outcome:
     if fails:
         return _Outcome(Status.FAILED, _listed(fails))
     if warns:
-        return _Outcome(Status.WARNING, _listed(warns))
+        return _Outcome(Status.WARNING, _listed(warns), items=warns)
     return _Outcome(Status.PASSED, f"{len(templates)} template(s), nothing found")
 
 
@@ -333,7 +333,7 @@ def _render_outcome(templates: list[_Template]) -> _Outcome:
     if fails:
         return _Outcome(Status.FAILED, _listed(fails))
     if warns:
-        return _Outcome(Status.WARNING, _listed(warns))
+        return _Outcome(Status.WARNING, _listed(warns), items=warns)
     if notes and len(notes) == len(templates):
         return _Outcome(Status.PASSED, _listed(notes))
     return _Outcome(
@@ -348,7 +348,8 @@ def _match_outcome(templates: list[_Template], problems: list[str]) -> _Outcome:
     known = [f"{t.name}: {t.detail}" for t in templates if t.verdict != "new"]
     if new:
         detail = "new template(s), need approval: " + ", ".join(t.label for t in new)
-        return _Outcome(Status.WARNING, _listed([detail, *known, *problems]))
+        lines = [detail, *known, *problems]
+        return _Outcome(Status.WARNING, _listed(lines), items=lines)
     return _Outcome(Status.PASSED, _listed([*known, *problems]))
 
 

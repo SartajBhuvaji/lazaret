@@ -88,8 +88,8 @@ def run_gpu_test(
     step.status = Status.RUNNING
     step.checks = []
 
-    def record(name: str, status: Status, detail: str) -> None:
-        step.checks.append(Check(name=name, status=status, detail=detail))
+    def record(name: str, status: Status, detail: str, routine: bool = False) -> None:
+        step.checks.append(Check(name=name, status=status, detail=detail, routine=routine))
 
     if run.step("rebuild").status not in (Status.PASSED, Status.WARNING):
         for name in CHECKS:
@@ -105,6 +105,7 @@ def run_gpu_test(
             Status.WARNING,
             f"not applicable: {not_applicable}; the GPU test loads Hugging Face safetensors "
             "models with vLLM or SGLang; needs sign-off",
+            routine=True,
         )
         step.finish()
         return

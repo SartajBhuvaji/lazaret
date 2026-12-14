@@ -416,7 +416,9 @@ def test_tokenizer_auto_map_is_a_remote_code_warning() -> None:
 def test_warning_run_needs_sign_off() -> None:
     info = replace(INFO, files=(*INFO.files, file("modeling_custom.py")))
     run = resolve(FakeHub(info=info, small=dict(PLAIN_CODE)))
-    assert "1 warning(s) need sign-off (0/1 approvals)" in run.promotion_blockers(1, ["a@b.c"])
+    assert "1 warning(s) need sign-off: resolve/remote-code (0/1)" in run.promotion_blockers(
+        1, ["a@b.c"]
+    )
 
 
 @pytest.mark.parametrize(

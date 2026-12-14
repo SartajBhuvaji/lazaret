@@ -100,7 +100,17 @@ def test_lists_runs_and_shows_one(config: Path, served: Served) -> None:
     detail = served.client.get(f"/api/runs/{run.run_id}").json()
     assert detail["promotable"] is False
     assert detail["state"] == "review"
-    assert detail["warnings"] == [{"step": "scan", "check": "modelaudit", "detail": "odd global"}]
+    assert detail["warnings"] == [
+        {
+            "step": "scan",
+            "check": "modelaudit",
+            "label": "scan/modelaudit",
+            "detail": "odd global",
+            "items": [],
+            "routine": False,
+            "approvers": [],
+        }
+    ]
     assert served.client.get("/api/runs/not-a-run").status_code == 404
 
 
@@ -113,25 +123,34 @@ def test_secrets_never_reach_the_page(config: Path, served: Served) -> None:
 def test_approve_and_reject_go_through_the_cli_rules(config: Path, served: Served) -> None:
     run = saved(config)
     assert served.post(f"/api/runs/{run.run_id}/approve", {"reason": " "}).status_code == 409
-    approved = served.post(f"/api/runs/{run.run_id}/approve", {"reason": "checked the global"})
+    approved = served.post(
+        f"/api/runs/{run.run_id}/approve",
+        {"reason": "checked the global", "checks": ["scan/modelaudit"]},
+    )
     assert approved.status_code == 200, approved.text
     body = approved.json()
     assert body["promotable"] is True
     assert body["approvals"][0]["by"] == "ana@example.com"
-    again = served.post(f"/api/runs/{run.run_id}/approve", {"reason": "twice"})
+    again = served.post(
+        f"/api/runs/{run.run_id}/approve", {"reason": "twice", "checks": ["scan/modelaudit"]}
+    )
     assert again.status_code == 409
     assert "already signed off" in again.json()["error"]
 
     rejected = served.post(f"/api/runs/{run.run_id}/reject", {"reason": "changed my mind"})
     assert rejected.status_code == 200
     assert store(config).load(run.run_id).rejected is not None
-    after = served.post(f"/api/runs/{run.run_id}/approve", {"reason": "too late"})
+    after = served.post(
+        f"/api/runs/{run.run_id}/approve", {"reason": "too late", "checks": ["scan/modelaudit"]}
+    )
     assert "was rejected" in after.json()["error"]
 
 
 def test_approval_never_clears_testing_mode(config: Path, served: Served) -> None:
     run = saved(config, mode=Mode.TESTING)
-    body = served.post(f"/api/runs/{run.run_id}/approve", {"reason": "fine"}).json()
+    body = served.post(
+        f"/api/runs/{run.run_id}/approve", {"reason": "fine", "checks": ["scan/modelaudit"]}
+    ).json()
     assert body["promotable"] is False
     assert "run is in testing mode" in body["blockers"]
 
@@ -140,7 +159,9 @@ def test_read_only_without_an_approver(config: Path) -> None:
     run = saved(config)
     s = Served(make_app(config, approver=None))
     try:
-        response = s.post(f"/api/runs/{run.run_id}/approve", {"reason": "ok"})
+        response = s.post(
+            f"/api/runs/{run.run_id}/approve", {"reason": "ok", "checks": ["scan/modelaudit"]}
+        )
         assert response.status_code == 403
         assert store(config).load(run.run_id).approvals == []
     finally:
@@ -161,7 +182,11 @@ def test_posts_need_token_origin_host_and_json(
     config: Path, served: Served, headers: dict[str, str]
 ) -> None:
     run = saved(config)
-    response = served.post(f"/api/runs/{run.run_id}/approve", {"reason": "ok"}, **headers)
+    response = served.post(
+        f"/api/runs/{run.run_id}/approve",
+        {"reason": "ok", "checks": ["scan/modelaudit"]},
+        **headers,
+    )
     assert response.status_code in {403, 415, 421}
     assert store(config).load(run.run_id).approvals == []
 
@@ -206,7 +231,7 @@ def test_only_loopback_addresses() -> None:
 
 def test_headline_follows_the_run(config: Path) -> None:
     run = saved(config)
-    assert state(run, ["1 warning(s) need sign-off (0/1 approvals)"])[0] == "review"
+    assert state(run, ["1 warning(s) need sign-off: scan/x (0/1)"])[0] == "review"
     run.step("download").status = Status.RUNNING
     assert state(run, [])[1] == "Running: download"
     run.step("download").status = Status.FAILED

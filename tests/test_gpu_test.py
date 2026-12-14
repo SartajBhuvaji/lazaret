@@ -165,6 +165,7 @@ def test_gguf_is_not_applicable_and_needs_sign_off(tmp_path: Path) -> None:
     assert run.step("gpu-test").status is Status.WARNING
     assert found["machine"][1].startswith("not applicable: GGUF weights")
     assert "needs sign-off" in found["machine"][1]
+    assert run.step("gpu-test").checks[0].routine is True
 
 
 def test_a_file_changed_on_the_machine_fails(tmp_path: Path) -> None:

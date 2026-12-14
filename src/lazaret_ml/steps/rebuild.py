@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from lazaret_ml.runs import Check, RebuiltFile, RunState, Status
+from lazaret_ml.runs import RebuiltFile, RunState, Status
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.steps.download import _Outcome
 from lazaret_ml.steps.scan import _Activity, prove_sandbox
@@ -148,7 +148,7 @@ def run_rebuild(run: RunState, sandbox: Sandbox, quarantine: Path) -> None:
 
     def record(name: str, outcome: _Outcome) -> None:
         results[name] = outcome
-        step.checks.append(Check(name=name, status=outcome.status, detail=outcome.detail))
+        step.checks.append(outcome.check(name))
 
     def finish_all(status: Status, detail: str) -> None:
         for name in CHECKS:
@@ -266,6 +266,8 @@ def _load_outcome(result: dict[str, Any] | None, error: str | None, targets: lis
             Status.WARNING,
             f"{len(files)} model(s) loaded in {runtime}, but a run with inputs of zeros failed: "
             f"{_listed(not_run)}; needs sign-off",
+            items=not_run,
+            routine=True,
         )
     return _Outcome(Status.PASSED, f"{len(files)} model(s) loaded and ran once in {runtime}")
 
@@ -417,7 +419,7 @@ def _canonical_outcome(
                 f"{target}: {cleanup['trailing']} zero byte(s) after the last tensor dropped"
             )
     if warns:
-        return _Outcome(Status.WARNING, _listed(warns + notes))
+        return _Outcome(Status.WARNING, _listed(warns + notes), items=warns + notes)
     head = f"{len(after)} rebuilt file(s) are canonical"
     return _Outcome(Status.PASSED, _listed([head, *notes]))
 

@@ -382,3 +382,16 @@ def test_attention_mask_is_ones() -> None:
     assert feeds is not None and reason == ""
     assert feeds["input_ids"].tolist() == [[0]]
     assert feeds["attention_mask"].tolist() == [[1]]
+
+
+def test_headers_keeps_every_warning_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from lazaret_ml.steps import scan as scan_module
+    from lazaret_ml.steps.download import _Outcome, listed
+
+    lines = [f"onnx/m{n}.onnx: uses contrib ops" for n in range(8)]
+    warned = _Outcome(Status.WARNING, listed(lines), items=lines)
+    monkeypatch.setattr(scan_module, "_safetensors", lambda *a: None)
+    monkeypatch.setattr(scan_module, "_onnx", lambda *a: warned)
+    outcome = _headers([], FakeSandbox(), tmp_path, _Activity(), {})
+    assert outcome.status is Status.WARNING
+    assert outcome.check("headers").items == lines

@@ -57,7 +57,16 @@ def cli(config: Path, *args: str, env: dict[str, str] | None = None):  # type: i
 def test_approve_signs_off_the_warnings(config: Path) -> None:
     run = saved(config)
     result = cli(
-        config, "approve", run.run_id, "--reason", "known lab", "--by", "ana@example.com", "--json"
+        config,
+        "approve",
+        run.run_id,
+        "--check",
+        "scan/modelaudit",
+        "--reason",
+        "known lab",
+        "--by",
+        "ana@example.com",
+        "--json",
     )
     assert result.exit_code == 0, result.output
     data = json.loads(result.stdout)
@@ -66,12 +75,80 @@ def test_approve_signs_off_the_warnings(config: Path) -> None:
     again = store(config).load(run.run_id, require_mac=True)
     assert again.approvals[0].reason == "known lab"
     assert again.approvals[0].warnings_digest == again.warnings_digest()
+    assert again.approvals[0].checks == ["scan/modelaudit"]
+
+
+def routine_run(config: Path) -> RunState:
+    run = passed_run(config.parent / "work")
+    scan = run.step("scan")
+    scan.checks.append(Check(name="modelaudit", status=Status.WARNING, detail="odd global"))
+    scan.status = Status.WARNING
+    diff = run.step("weight-diff")
+    diff.checks.append(
+        Check(name="base", status=Status.WARNING, detail="not applicable: x", routine=True)
+    )
+    diff.status = Status.WARNING
+    store(config).save(run)
+    return run
+
+
+def test_routine_sign_off_leaves_findings_open(config: Path) -> None:
+    run = routine_run(config)
+    by = ["--by", "ana@example.com", "--json"]
+    result = cli(config, "approve", run.run_id, "--routine", "--reason", "no base", *by)
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    assert data["approvals"][0]["checks"] == ["weight-diff/base"]
+    assert data["blockers"] == ["1 warning(s) need sign-off: scan/modelaudit (0/1)"]
+    again = cli(config, "approve", run.run_id, "--routine", "--reason", "again", *by)
+    assert "already signed off" in json.loads(again.stdout)["error"]
+    done = cli(config, "approve", run.run_id, "--check", "scan/modelaudit", "--reason", "lab", *by)
+    assert json.loads(done.stdout)["promotable"] is True
+
+
+@pytest.mark.parametrize(
+    ("args", "error"),
+    [
+        ([], "name the warnings"),
+        (["--check", "scan/nope"], "not a current warning: scan/nope"),
+    ],
+)
+def test_approve_needs_named_current_warnings(config: Path, args: list[str], error: str) -> None:
+    run = saved(config)
+    result = cli(
+        config, "approve", run.run_id, *args, "--reason", "ok", "--by", "ana@example.com", "--json"
+    )
+    assert result.exit_code == 2
+    assert error in json.loads(result.stdout)["error"]
+
+
+def test_routine_only_with_no_routine_warnings(config: Path) -> None:
+    run = saved(config)
+    result = cli(
+        config,
+        "approve",
+        run.run_id,
+        "--routine",
+        "--reason",
+        "ok",
+        "--by",
+        "ana@example.com",
+        "--json",
+    )
+    assert "no routine warnings" in json.loads(result.stdout)["error"]
 
 
 def test_approve_takes_the_approver_from_the_environment(config: Path) -> None:
     run = saved(config)
     result = cli(
-        config, "approve", run.run_id, "--reason", "ok", env={"LAZARET_APPROVER": "Ben@Example.com"}
+        config,
+        "approve",
+        run.run_id,
+        "--check",
+        "scan/modelaudit",
+        "--reason",
+        "ok",
+        env={"LAZARET_APPROVER": "Ben@Example.com"},
     )
     assert result.exit_code == 0, result.output
     assert "Signed off by Ben@Example.com" in result.stdout
@@ -82,11 +159,22 @@ def test_approve_takes_the_approver_from_the_environment(config: Path) -> None:
 def test_approve_needs_a_listed_approver(config: Path) -> None:
     run = saved(config)
     result = cli(
-        config, "approve", run.run_id, "--reason", "ok", "--by", "eve@example.com", "--json"
+        config,
+        "approve",
+        run.run_id,
+        "--check",
+        "scan/modelaudit",
+        "--reason",
+        "ok",
+        "--by",
+        "eve@example.com",
+        "--json",
     )
     assert result.exit_code == 2
     assert "not listed in approvals.approvers" in json.loads(result.stdout)["error"]
-    result = cli(config, "approve", run.run_id, "--reason", "ok", "--json")
+    result = cli(
+        config, "approve", run.run_id, "--check", "scan/modelaudit", "--reason", "ok", "--json"
+    )
     assert "--by or LAZARET_APPROVER" in json.loads(result.stdout)["error"]
     assert store(config).load(run.run_id).approvals == []
 
@@ -94,7 +182,16 @@ def test_approve_needs_a_listed_approver(config: Path) -> None:
 def test_approve_needs_a_reason(config: Path) -> None:
     run = saved(config)
     result = cli(
-        config, "approve", run.run_id, "--reason", "  ", "--by", "ana@example.com", "--json"
+        config,
+        "approve",
+        run.run_id,
+        "--check",
+        "scan/modelaudit",
+        "--reason",
+        "  ",
+        "--by",
+        "ana@example.com",
+        "--json",
     )
     assert result.exit_code == 2 and "give a reason" in json.loads(result.stdout)["error"]
 
@@ -102,7 +199,16 @@ def test_approve_needs_a_reason(config: Path) -> None:
 def test_approve_refuses_a_run_with_nothing_to_sign_off(config: Path) -> None:
     run = saved(config, warn=False)
     result = cli(
-        config, "approve", run.run_id, "--reason", "ok", "--by", "ana@example.com", "--json"
+        config,
+        "approve",
+        run.run_id,
+        "--check",
+        "scan/modelaudit",
+        "--reason",
+        "ok",
+        "--by",
+        "ana@example.com",
+        "--json",
     )
     assert result.exit_code == 2
     assert "no warnings" in json.loads(result.stdout)["error"]
@@ -110,7 +216,17 @@ def test_approve_refuses_a_run_with_nothing_to_sign_off(config: Path) -> None:
 
 def test_approve_once_per_person(config: Path) -> None:
     run = saved(config)
-    args = ["approve", run.run_id, "--reason", "ok", "--by", "ana@example.com", "--json"]
+    args = [
+        "approve",
+        run.run_id,
+        "--check",
+        "scan/modelaudit",
+        "--reason",
+        "ok",
+        "--by",
+        "ana@example.com",
+        "--json",
+    ]
     assert cli(config, *args).exit_code == 0
     result = cli(config, *args)
     assert result.exit_code == 2 and "already signed off" in json.loads(result.stdout)["error"]
@@ -119,7 +235,16 @@ def test_approve_once_per_person(config: Path) -> None:
 def test_an_approval_never_clears_testing_mode(config: Path) -> None:
     run = saved(config, mode=Mode.TESTING)
     result = cli(
-        config, "approve", run.run_id, "--reason", "ok", "--by", "ana@example.com", "--json"
+        config,
+        "approve",
+        run.run_id,
+        "--check",
+        "scan/modelaudit",
+        "--reason",
+        "ok",
+        "--by",
+        "ana@example.com",
+        "--json",
     )
     assert result.exit_code == 0
     data = json.loads(result.stdout)
@@ -132,7 +257,16 @@ def test_decisions_need_authentic_run_state(config: Path) -> None:
     path = store(config).path(run.run_id)
     path.write_text(path.read_text().replace("odd global", "nothing"), encoding="utf-8")
     result = cli(
-        config, "approve", run.run_id, "--reason", "ok", "--by", "ana@example.com", "--json"
+        config,
+        "approve",
+        run.run_id,
+        "--check",
+        "scan/modelaudit",
+        "--reason",
+        "ok",
+        "--by",
+        "ana@example.com",
+        "--json",
     )
     assert result.exit_code == 2
     base = ["--config", str(config), "--env-file", str(config.parent / ".env")]
@@ -159,7 +293,17 @@ def test_reject_is_final(config: Path) -> None:
     assert data["promotable"] is False
     assert "rejected by ben@example.com: looks like typosquat" in data["blockers"]
     for args in (
-        ["approve", run.run_id, "--reason", "fine", "--by", "ana@example.com", "--json"],
+        [
+            "approve",
+            run.run_id,
+            "--check",
+            "scan/modelaudit",
+            "--reason",
+            "fine",
+            "--by",
+            "ana@example.com",
+            "--json",
+        ],
         ["reject", run.run_id, "--reason", "again", "--by", "ana@example.com", "--json"],
     ):
         again = cli(config, *args)
@@ -191,6 +335,9 @@ def test_checks_lists_every_check(config: Path) -> None:
         "name": "modelaudit",
         "status": "warning",
         "detail": "odd global",
+        "items": [],
+        "routine": False,
+        "approvers": [],
     } in rows
     assert {row["step"] for row in rows} == {s.id for s in run.steps if s.checks}
 
@@ -200,8 +347,21 @@ def test_checks_for_one_step(config: Path) -> None:
     result = cli(config, "checks", run.run_id, "--step", "scan")
     assert result.exit_code == 0
     lines = result.stdout.strip().splitlines()
-    assert len(lines) == 2 and all(line.startswith("scan") for line in lines)
+    assert len(lines) == 3 and all(line.startswith("scan") for line in lines[:2])
     assert "odd global" in lines[1]
+    assert lines[2].strip() == "finding; signed off by nobody yet"
+
+
+def test_checks_shows_every_line_of_a_shortened_detail(config: Path) -> None:
+    run = passed_run(config.parent / "work")
+    scan = run.step("scan")
+    lines = [f"f{n}.pkl: odd" for n in range(8)]
+    scan.checks.append(
+        Check(name="fickling", status=Status.WARNING, detail="5 shown (+3 more)", items=lines)
+    )
+    store(config).save(run)
+    result = cli(config, "checks", run.run_id, "--step", "scan")
+    assert all(f"- {line}" in result.stdout for line in lines)
 
 
 def test_checks_refuses_an_unknown_step(config: Path) -> None:

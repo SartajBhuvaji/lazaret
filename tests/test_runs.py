@@ -15,6 +15,7 @@ from lazaret_ml.runs import (
     RunStateError,
     RunStore,
     Status,
+    StepId,
     new_run,
 )
 
@@ -174,7 +175,7 @@ def warned_run(detail: str = "new account") -> RunState:
 
 def test_warning_needs_sign_off() -> None:
     assert warned_run().promotion_blockers(1, APPROVERS) == [
-        "1 warning(s) need sign-off (0/1 approvals)"
+        "1 warning(s) need sign-off: resolve/author (0/1)"
     ]
 
 
@@ -187,7 +188,9 @@ def test_warning_cleared_by_approval() -> None:
 def test_warning_needs_enough_approvals() -> None:
     run = warned_run()
     run.sign_off("you@example.com", "checked", AT)
-    assert run.promotion_blockers(2, APPROVERS) == ["1 warning(s) need sign-off (1/2 approvals)"]
+    assert run.promotion_blockers(2, APPROVERS) == [
+        "1 warning(s) need sign-off: resolve/author (1/2)"
+    ]
 
 
 def test_the_same_person_counts_once() -> None:
@@ -195,10 +198,9 @@ def test_the_same_person_counts_once() -> None:
     run.sign_off("you@example.com", "checked", AT)
     run.sign_off(" You@Example.com ", "checked again", AT)
     assert run.counted_approvers(APPROVERS) == ["you@example.com"]
-    blockers = run.promotion_blockers(2, APPROVERS)
-    assert blockers[0].startswith(
-        "1 warning(s) need sign-off (1/2 approvals); 1 approval(s) not counted"
-    )
+    assert run.promotion_blockers(2, APPROVERS) == [
+        "1 warning(s) need sign-off: resolve/author (1/2)"
+    ]
     run.sign_off("ana@example.com", "agreed", AT)
     assert run.promotion_blockers(2, APPROVERS) == []
 
@@ -225,6 +227,50 @@ def test_approval_is_void_when_the_warnings_change() -> None:
     changed = warned_run("a different finding")
     changed.approvals = list(run.approvals)
     assert changed.counted_approvers(APPROVERS) == []
+
+
+def two_warnings() -> RunState:
+    run = warned_run()
+    run.step("weight-diff").checks.append(
+        Check(name="base", status=Status.WARNING, detail="not applicable: x", routine=True)
+    )
+    return run
+
+
+def test_each_warning_needs_its_own_sign_off() -> None:
+    run = two_warnings()
+    author: tuple[StepId, Check] = ("resolve", run.step("resolve").checks[-1])
+    run.sign_off("you@example.com", "checked the author", AT, warnings=[author])
+    assert run.promotion_blockers(1, APPROVERS) == [
+        "1 warning(s) need sign-off: weight-diff/base (0/1)"
+    ]
+    assert run.counted_approvers(APPROVERS) == []
+    assert run.approvals[0].checks == ["resolve/author"]
+    base: tuple[StepId, Check] = ("weight-diff", run.step("weight-diff").checks[-1])
+    run.sign_off("you@example.com", "no base", AT, warnings=[base])
+    assert run.promotion_blockers(1, APPROVERS) == []
+    assert run.counted_approvers(APPROVERS) == ["you@example.com"]
+
+
+def test_a_changed_warning_needs_a_new_sign_off() -> None:
+    run = two_warnings()
+    run.sign_off("you@example.com", "checked", AT)
+    assert run.promotion_blockers(1, APPROVERS) == []
+    run.step("weight-diff").checks[-1].items = ["one more line"]
+    assert run.promotion_blockers(1, APPROVERS) == [
+        "1 warning(s) need sign-off: weight-diff/base (0/1)"
+    ]
+
+
+def test_legacy_approval_covers_every_warning_while_the_digest_matches() -> None:
+    run = two_warnings()
+    digest = run.warnings_digest()
+    run.approvals.append(
+        Approval(by="you@example.com", at=AT, reason="old", warnings_digest=digest)
+    )
+    assert run.promotion_blockers(1, APPROVERS) == []
+    run.step("resolve").checks[-1].detail = "changed"
+    assert len(run.unsigned(1, APPROVERS)) == 2
 
 
 def test_approval_without_a_digest_does_not_count() -> None:
@@ -311,3 +357,16 @@ def test_saving_without_a_key_drops_a_stale_mac(tmp_path: Path) -> None:
     path = RunStore(tmp_path, KEY).save(run)
     RunStore(tmp_path).save(run)
     assert not (path.parent / MAC_FILE).exists()
+
+
+def test_an_outcome_keeps_every_line_only_when_the_detail_is_shortened() -> None:
+    from lazaret_ml.steps.download import _Outcome, listed
+
+    lines = [f"line {n}" for n in range(7)]
+    shortened = _Outcome(Status.WARNING, listed(lines), items=lines, routine=True).check("x")
+    assert shortened.detail.endswith("line 4 (+2 more)")
+    assert shortened.items == lines and shortened.routine is True
+    whole = _Outcome(Status.WARNING, listed(lines[:3]), items=lines[:3]).check("x")
+    assert whole.items == [] and whole.routine is False
+    cut = _Outcome(Status.WARNING, "a very long line"[:6], items=["a very long line"]).check("x")
+    assert cut.items == ["a very long line"]

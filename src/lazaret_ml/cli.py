@@ -364,7 +364,10 @@ def checks(
     ] = None,
     json_out: JsonOption = False,
 ) -> None:
-    """List a run's checks, with their status and detail."""
+    """List a run's checks, with their status, detail and every line a detail shortens.
+
+    A warning shows whether it is routine (a check that could not apply) and who has
+    signed it off."""
     settings = _settings(ctx, json_out)
     if step is not None and step not in STEP_IDS:
         _fail(f"unknown step {step!r}; steps are {', '.join(STEP_IDS)}", json_out)
@@ -372,8 +375,17 @@ def checks(
         run = _store(settings).load(run_id)
     except RunStateError as exc:
         _fail(str(exc), json_out)
-    rows = [
-        {"step": s.id, "name": c.name, "status": c.status.value, "detail": c.detail}
+    approvers = settings.config.approvals.approvers
+    rows: list[dict[str, Any]] = [
+        {
+            "step": s.id,
+            "name": c.name,
+            "status": c.status.value,
+            "detail": c.detail,
+            "items": c.items,
+            "routine": c.routine,
+            "approvers": run.approvers_of(s.id, c, approvers) if c.status is Status.WARNING else [],
+        }
         for s in run.steps
         if step is None or s.id == step
         for c in s.checks
@@ -389,6 +401,12 @@ def checks(
         typer.echo(f"{row['step']:<12} {row['name']:<14} ", nl=False)
         typer.secho(f"{row['status']:<8}", fg=STATUS_COLORS.get(Status(row["status"])), nl=False)
         typer.echo(f" {row['detail']}")
+        if row["status"] == Status.WARNING.value:
+            kind = "routine" if row["routine"] else "finding"
+            signed = ", ".join(row["approvers"]) or "nobody yet"
+            typer.echo(f"{'':<36}{kind}; signed off by {signed}")
+        for item in row["items"]:
+            typer.echo(f"{'':<36}- {item}")
 
 
 ByOption = Annotated[
@@ -404,28 +422,42 @@ def approve(
     ctx: typer.Context,
     run_id: Annotated[str, typer.Argument(help="Run id from `lazaret request`.")],
     reason: Annotated[str, typer.Option(help="Why the warnings are acceptable.")],
+    check: Annotated[
+        list[str] | None,
+        typer.Option(help="A warning to sign off, as step/check (see `lazaret checks`)."),
+    ] = None,
+    routine: Annotated[
+        bool, typer.Option(help="Sign off every routine warning: checks that could not apply.")
+    ] = False,
     by: ByOption = None,
     json_out: JsonOption = False,
 ) -> None:
-    """Sign off a run's warnings, as they are now.
+    """Sign off warnings, as they are now.
 
-    An approval covers warnings only: it never clears a failure, a skipped check or
-    testing mode. If the warnings change later (a check is run again), it no longer
-    counts and the run needs a new one."""
+    Each suspicious warning is named with --check; --routine covers the checks that could
+    not apply to this model. An approval covers warnings only: it never clears a failure,
+    a skipped check or testing mode. A warning that changes later (a check is run again)
+    needs a new approval."""
     settings = _settings(ctx, json_out)
     who = by or os.environ.get(APPROVER_VARIABLE)
     if not (who or "").strip():
         _fail(f"say who you are with --by or {APPROVER_VARIABLE}", json_out)
     try:
         run, warnings = decisions.approve(
-            _store(settings), settings.config.approvals, run_id, who, reason
+            _store(settings),
+            settings.config.approvals,
+            run_id,
+            who,
+            reason,
+            check or [],
+            routine=routine,
         )
     except (DecisionError, RunStateError) as exc:
         _fail(str(exc), json_out)
     if not json_out:
         typer.echo(f"Signed off by {run.approvals[-1].by}:")
-        for step_id, check in warnings:
-            typer.echo(f"  {step_id}/{check.name}: {check.detail}")
+        for step_id, warned in warnings:
+            typer.echo(f"  {step_id}/{warned.name}: {warned.detail}")
     _report(run, settings, json_out)
 
 
@@ -764,7 +796,8 @@ def _report(run: RunState, settings: Settings, json_out: bool) -> None:
         for check in step.checks:
             typer.echo(f"    {check.name:<12} ", nl=False)
             typer.secho(f"{check.status.value:<8}", fg=STATUS_COLORS.get(check.status), nl=False)
-            typer.echo(f" {check.detail}")
+            routine = " (routine)" if check.routine and check.status is Status.WARNING else ""
+            typer.echo(f" {check.detail}{routine}")
     if run.excluded_files:
         typer.echo("Left out (other formats, training logs and arguments; never promoted):")
         _, not_scanned = files_to_download(run, settings.config)
@@ -783,11 +816,14 @@ def _report(run: RunState, settings: Settings, json_out: bool) -> None:
             else:
                 note = ""
             typer.echo(f"  {path}{note}")
+    digest = run.warnings_digest()
+    current = {check.key(step_id) for step_id, check in run.warnings()}
     for approval in run.approvals:
-        counted = approval.warnings_digest == run.warnings_digest()
-        note = "" if counted else " (not counted: the warnings have changed since)"
+        counted = any(approval.covers_check(key, digest) for key in current)
+        note = "" if counted else " (not counted: those warnings have changed since)"
         when = f"{approval.at:%Y-%m-%d %H:%M} UTC"
-        typer.echo(f"Approved by {approval.by} at {when}{note}: {approval.reason}")
+        what = f" for {', '.join(approval.checks)}" if approval.checks else ""
+        typer.echo(f"Approved by {approval.by} at {when}{what}{note}: {approval.reason}")
     if run.rejected:
         typer.secho(
             f"Rejected by {run.rejected.by} at {run.rejected.at:%Y-%m-%d %H:%M} UTC: "

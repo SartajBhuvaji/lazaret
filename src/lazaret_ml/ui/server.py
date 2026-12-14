@@ -198,7 +198,15 @@ class UiApp:
         report["headline"] = headline
         report["step_names"] = STEP_NAMES
         report["warnings"] = [
-            {"step": step_id, "check": check.name, "detail": check.detail}
+            {
+                "step": step_id,
+                "check": check.name,
+                "label": check.label(step_id),
+                "detail": check.detail,
+                "items": check.items,
+                "routine": check.routine,
+                "approvers": run.approvers_of(step_id, check, approvals.approvers),
+            }
             for step_id, check in run.warnings()
         ]
         report["approvals_required"] = approvals.required
@@ -253,7 +261,18 @@ class UiApp:
         approvals = self.settings.config.approvals
         try:
             if action == "approve":
-                decisions.approve(store, approvals, run_id, self.approver, reason)
+                checks = body.get("checks") or []
+                if not isinstance(checks, list):
+                    raise UiError(HTTPStatus.BAD_REQUEST, "checks must be a list")
+                decisions.approve(
+                    store,
+                    approvals,
+                    run_id,
+                    self.approver,
+                    reason,
+                    [str(c) for c in checks],
+                    routine=body.get("routine") is True,
+                )
             else:
                 decisions.reject(store, approvals, run_id, self.approver, reason)
         except decisions.DecisionError as exc:

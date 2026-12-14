@@ -327,10 +327,20 @@ function decisionCard(data) {
     card.append(el("p", { text: "Promoted. Nothing left to decide." }));
     return card;
   }
-  const counted = data.approvals_counted.length;
+  const me = (data.approver || "").toLowerCase();
+  const boxes = [];
   if (data.warnings.length) {
-    card.append(el("p", { text: `${data.warnings.length} warning(s) need sign-off from ${data.approvals_required} approver(s); ${counted} so far. An approval covers warnings only, never a failure, a skip or testing mode.` }),
-      el("ul", {}, data.warnings.map((w) => el("li", { text: `${w.step}/${w.check}: ${w.detail}` }))));
+    card.append(el("p", { text: `Each warning needs sign-off from ${data.approvals_required} approver(s). Tick the ones you checked. An approval covers warnings only, never a failure, a skip or testing mode.` }),
+      el("ul", { class: "warnings" }, data.warnings.map((w) => {
+        const mine = w.approvers.includes(me);
+        const box = el("input", { type: "checkbox", value: w.label, disabled: !data.approver || mine });
+        if (!mine) boxes.push(box);
+        const kind = w.routine ? "routine: the check could not apply" : "finding";
+        return el("li", {},
+          el("label", {}, box, ` ${w.label} (${kind}; ${w.approvers.length}/${data.approvals_required} signed off): ${w.detail}`),
+          w.items.length ? el("details", {}, el("summary", { text: `All ${w.items.length}` }),
+            el("ul", {}, w.items.map((item) => el("li", { text: item })))) : null);
+      })));
   } else {
     card.append(el("p", { text: "No warnings to sign off. You can still reject the run." }));
   }
@@ -340,12 +350,14 @@ function decisionCard(data) {
   }
   const reason = el("textarea", { id: "reason", rows: 3, placeholder: "What did you check?",
     onfocus: () => { view.typing = true; }, onblur: () => { view.typing = !!reason.value; } });
-  const signedOff = data.approvals_counted.includes(data.approver.toLowerCase());
+  const signedOff = data.warnings.length > 0 && !boxes.length;
   const decide = async (action) => {
     if (!reason.value.trim()) { flash("Give a reason first."); reason.focus(); return; }
+    const checks = boxes.filter((b) => b.checked).map((b) => b.value);
+    if (action === "approve" && !checks.length) { flash("Tick the warnings you are signing off."); return; }
     if (action === "reject" && !confirm("Reject this run? It can never be promoted, and this cannot be undone.")) return;
     try {
-      await api(`/api/runs/${encodeURIComponent(data.run_id)}/${action}`, { reason: reason.value });
+      await api(`/api/runs/${encodeURIComponent(data.run_id)}/${action}`, action === "approve" ? { reason: reason.value, checks } : { reason: reason.value });
       view.typing = false;
       view.seen = null;
       flash(action === "approve" ? `Signed off by ${data.approver}.` : `Rejected by ${data.approver}.`, true);
@@ -356,7 +368,7 @@ function decisionCard(data) {
   };
   card.append(el("label", { for: "reason", text: `Reason (as ${data.approver})` }), reason,
     el("button", { type: "button", class: "approve", disabled: !data.warnings.length || signedOff, onclick: () => decide("approve"),
-      text: signedOff ? "You signed these off" : "Approve warnings" }),
+      text: signedOff ? "You signed these off" : "Approve ticked warnings" }),
     el("button", { type: "button", class: "reject", onclick: () => decide("reject"), text: "Reject model" }));
   return card;
 }

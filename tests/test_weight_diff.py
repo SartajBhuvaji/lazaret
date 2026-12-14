@@ -332,6 +332,7 @@ def test_not_applicable_is_a_warning(
     assert status is Status.WARNING
     assert detail.startswith("not applicable: ") and reason in detail
     assert detail.endswith("; needs sign-off")
+    assert run.step("weight-diff").checks[0].routine is True
     assert run.promotion_blockers(1, ["a@b.c"])[-1].startswith("1 warning(s) need sign-off")
 
 

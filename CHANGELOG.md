@@ -5,6 +5,17 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Approvals are per warning. `lazaret approve` takes `--check step/check` (repeatable) for
+  each warning it signs off, or `--routine` for every check that could not apply to the
+  model ("not applicable"); each warning needs `approvals.required` approvers of its own.
+  Approvals given before this change still count while the run's warnings are unchanged.
+- Warnings are marked routine or finding in `status`, `checks`, the web UI and the
+  manifest. The web UI signs off only the warnings you tick.
+- A check whose detail shows only the first few lines keeps every line. `lazaret checks`
+  prints them, and the manifest lists them.
+
 ## [0.33.0] - 2026-12-14
 
 ### Security
