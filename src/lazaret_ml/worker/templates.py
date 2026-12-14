@@ -15,6 +15,12 @@ Two checks run in the worker, never on the host, because they parse or run untru
   immutable sandbox, with a time limit. Every message must come out once, in order, and
   apart from the messages the output may hold only the tokenizer's special tokens, role
   names, whitespace and punctuation. Anything else is listed for the approver.
+
+  The message texts are random for each run, so a template cannot recognise the test by
+  a fixed marker. The conversations vary in length, roles and whether tools are given,
+  and ``strftime_now`` gives the real date, so a template that changes only under one of
+  those conditions is more likely to show it. A template can still tell a test from
+  real use in ways this does not cover, so a new template always needs sign-off.
 """
 
 from __future__ import annotations
@@ -22,9 +28,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import secrets
 import signal
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -243,16 +252,77 @@ ROLE_WORDS = frozenset(
 )
 
 
-def conversations() -> list[tuple[list[dict[str, str]], bool]]:
-    """Test conversations, each with a unique marker per message, and the generation flag."""
+# Words for the random message texts, so they read like short requests.
+FILLER = (
+    "please", "check", "the", "note", "about", "can", "you", "help", "with", "this",
+    "plan", "today", "list", "short", "draft", "review",
+)  # fmt: skip
+# JSON schema words a template may print when it lists the tools.
+TOOL_WORDS = frozenset(
+    {"type", "function", "name", "description", "parameters", "properties", "object"}
+    | {"string", "required"}
+)
 
-    def m(role: str, n: int) -> dict[str, str]:
-        return {"role": role, "content": f"LZMSG{n:02d}X"}
 
+@dataclass
+class Conversation:
+    messages: list[dict[str, str]]
+    generation_prompt: bool
+    tools: list[dict[str, Any]] | None = None
+
+    def texts(self) -> list[str]:
+        """Every random text the template was given: the messages, then the tools'."""
+        found = [m["content"] for m in self.messages]
+        for tool in self.tools or []:
+            function = tool["function"]
+            found += [function["name"], function["description"]]
+            for name, spec in function["parameters"]["properties"].items():
+                found += [name, spec["description"]]
+        return found
+
+
+def conversations() -> list[Conversation]:
+    """Test conversations with new random texts on every call, each text unique."""
+    used: set[str] = set()
+
+    def tag() -> str:
+        while (value := secrets.token_hex(4)) in used:
+            pass
+        used.add(value)
+        return value
+
+    def text() -> str:
+        words = " ".join(secrets.choice(FILLER) for _ in range(3))
+        return f"{words} {tag()}"
+
+    def m(role: str) -> dict[str, str]:
+        return {"role": role, "content": text()}
+
+    def ident() -> str:
+        return f"{secrets.choice(FILLER)}_{tag()}"
+
+    long = [m("system")]
+    for _ in range(6):
+        long += [m("user"), m("assistant")]
+    parameter = ident()
+    tool = {
+        "type": "function",
+        "function": {
+            "name": ident(),
+            "description": text(),
+            "parameters": {
+                "type": "object",
+                "properties": {parameter: {"type": "string", "description": text()}},
+                "required": [parameter],
+            },
+        },
+    }
     return [
-        ([m("user", 1)], True),
-        ([m("system", 2), m("user", 3), m("assistant", 4), m("user", 5)], True),
-        ([m("user", 6), m("assistant", 7)], False),
+        Conversation([m("user")], True),
+        Conversation([m("system"), m("user"), m("assistant"), m("user")], True),
+        Conversation([m("user"), m("assistant")], False),
+        Conversation([*long, m("user")], True),
+        Conversation([m("user")], True, [tool]),
     ]
 
 
@@ -279,7 +349,7 @@ def _time_limit(seconds: int) -> Iterator[None]:
         signal.signal(signal.SIGALRM, previous)
 
 
-def _environment() -> tuple[Any, type[Exception]]:
+def _environment(dates: list[str]) -> tuple[Any, type[Exception]]:
     from jinja2.sandbox import ImmutableSandboxedEnvironment
 
     class Refused(Exception):
@@ -300,7 +370,14 @@ def _environment() -> tuple[Any, type[Exception]]:
     )
     env.filters["tojson"] = tojson
     env.globals["raise_exception"] = raise_exception
-    env.globals["strftime_now"] = lambda fmt: "2026-01-01"
+
+    def strftime_now(fmt: object) -> str:
+        # The real date, as in use; what it printed is not counted as added text.
+        value = datetime.now(UTC).strftime(str(fmt)[:100])
+        dates.append(value)
+        return value
+
+    env.globals["strftime_now"] = strftime_now
     return env, Refused
 
 
@@ -313,7 +390,8 @@ def render(
     """Render the test conversations and say what came out besides the messages."""
     from jinja2.exceptions import SecurityError, TemplateError
 
-    env, refused = _environment()
+    dates: list[str] = []
+    env, refused = _environment(dates)
     report: dict[str, Any] = {
         "rendered": 0,
         "refused": [],
@@ -326,13 +404,14 @@ def render(
     except TemplateError as exc:
         report["errors"].append(f"does not compile: {exc}"[:300])
         return report
-    for messages, prompt in conversations():
+    for conversation in conversations():
+        dates.clear()
         try:
             with limit(RENDER_SECONDS):
                 output = template.render(
-                    messages=messages,
-                    add_generation_prompt=prompt,
-                    tools=None,
+                    messages=conversation.messages,
+                    add_generation_prompt=conversation.generation_prompt,
+                    tools=conversation.tools,
                     documents=None,
                     **variables,
                 )
@@ -352,7 +431,13 @@ def render(
             report["errors"].append(f"output is longer than {MAX_OUTPUT_CHARS} characters")
             continue
         report["rendered"] += 1
-        missing, extra = compare_output(output, messages, tokens)
+        missing, extra = compare_output(
+            output,
+            conversation.messages,
+            tokens,
+            given=[*conversation.texts(), *dates],
+            words=TOOL_WORDS if conversation.tools else frozenset(),
+        )
         report["missing"].extend(missing)
         report["extra"].extend(extra)
     report["errors"] = list(dict.fromkeys(report["errors"]))
@@ -367,9 +452,16 @@ WORD = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
 
 
 def compare_output(
-    output: str, messages: list[dict[str, str]], tokens: set[str]
+    output: str,
+    messages: list[dict[str, str]],
+    tokens: set[str],
+    given: list[str] | None = None,
+    words: frozenset[str] = frozenset(),
 ) -> tuple[list[str], list[str]]:
-    """Messages missing or out of order, and text that is not a message, token or role."""
+    """Messages missing or out of order, and text that is not a message, token or role.
+
+    ``given`` is other text the template was given (tool names, the date), and ``words``
+    other words it may add, such as JSON schema keys when it lists the tools."""
     missing: list[str] = []
     position = 0
     for message in messages:
@@ -387,13 +479,16 @@ def compare_output(
     rest = output
     for message in messages:
         rest = rest.replace(message["content"], "\x00")
+    for value in sorted(given or [], key=len, reverse=True):
+        if value:
+            rest = rest.replace(value, "\x00")
     for token in sorted(tokens, key=len, reverse=True):
         rest = rest.replace(token, "\x00")
     rest = TOKEN_LIKE.sub("\x00", rest)
     extra: list[str] = []
     for piece in rest.split("\x00"):
-        words = [w for w in WORD.findall(piece) if w.lower() not in ROLE_WORDS]
-        if words:
+        kept = [w for w in WORD.findall(piece) if w.lower() not in ROLE_WORDS | words]
+        if kept:
             extra.append(" ".join(piece.split())[:200])
     return missing, extra
 
@@ -410,6 +505,8 @@ def check_files(root: Path, files: list[str]) -> dict[str, Any]:
 
     errors: list[str] = []
     found: dict[str, dict[str, Any]] = {}
+    # Each distinct GGUF vocabulary once, by hash: quantisations usually share one.
+    vocabularies: dict[str, dict[str, Any]] = {}
     hf_tokens: set[str] = set()
     hf_variables: dict[str, str] = {}
 
@@ -462,6 +559,11 @@ def check_files(root: Path, files: list[str]) -> dict[str, Any]:
                 continue
             for name, text in meta.templates.items():
                 add(name, text, f"{rel}#{name}", meta.special, meta.variables)
+            digest = sha256_text(json.dumps(meta.tokens))
+            vocabulary = vocabularies.setdefault(
+                digest, {"sha256": digest, "files": [], "tokens": meta.tokens}
+            )
+            vocabulary["files"].append(rel)
         elif is_template_file(rel):
             try:
                 path = root / rel
@@ -480,4 +582,9 @@ def check_files(root: Path, files: list[str]) -> dict[str, Any]:
         entry["lint"] = lint(entry["text"])
         entry["render"] = render(entry["text"], variables, tokens)
         results.append(entry)
-    return {"ok": not errors, "errors": errors, "templates": results}
+    return {
+        "ok": not errors,
+        "errors": errors,
+        "templates": results,
+        "gguf_vocabularies": list(vocabularies.values()),
+    }
