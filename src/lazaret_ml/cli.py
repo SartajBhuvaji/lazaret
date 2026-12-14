@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import tempfile
+import webbrowser
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,7 +18,7 @@ from typing import Annotated, Any, NoReturn, cast
 
 import typer
 
-from lazaret_ml import __version__
+from lazaret_ml import __version__, decisions
 from lazaret_ml.config import (
     DEFAULT_CONFIG_PATH,
     DEFAULT_ENV_FILE,
@@ -27,15 +28,13 @@ from lazaret_ml.config import (
     Settings,
     load_settings,
 )
+from lazaret_ml.decisions import DecisionError
 from lazaret_ml.hub.client import HttpHubClient, HubClient
 from lazaret_ml.hub.source import SourceError, parse_model_ref
 from lazaret_ml.providers import StoreProvider
 from lazaret_ml.runs import (
-    MIN_STATE_KEY,
-    STATE_KEY_NAME,
     STEP_IDS,
     Mode,
-    Rejection,
     RunState,
     RunStateError,
     RunStore,
@@ -414,17 +413,17 @@ def approve(
     testing mode. If the warnings change later (a check is run again), it no longer
     counts and the run needs a new one."""
     settings = _settings(ctx, json_out)
-    who = _decider(settings, by, reason, json_out)
-    store, run = _load_for_decision(settings, run_id, json_out)
-    warnings = run.warnings()
-    if not warnings:
-        _fail("this run has no warnings to sign off", json_out)
-    if who.lower() in run.counted_approvers([who]):
-        _fail(f"{who} has already signed off these warnings", json_out)
-    run.sign_off(who, reason.strip())
-    store.save(run)
+    who = by or os.environ.get(APPROVER_VARIABLE)
+    if not (who or "").strip():
+        _fail(f"say who you are with --by or {APPROVER_VARIABLE}", json_out)
+    try:
+        run, warnings = decisions.approve(
+            _store(settings), settings.config.approvals, run_id, who, reason
+        )
+    except (DecisionError, RunStateError) as exc:
+        _fail(str(exc), json_out)
     if not json_out:
-        typer.echo(f"Signed off by {who}:")
+        typer.echo(f"Signed off by {run.approvals[-1].by}:")
         for step_id, check in warnings:
             typer.echo(f"  {step_id}/{check.name}: {check.detail}")
     _report(run, settings, json_out)
@@ -440,40 +439,14 @@ def reject(
 ) -> None:
     """Reject a run: it can never be promoted. This cannot be undone."""
     settings = _settings(ctx, json_out)
-    who = _decider(settings, by, reason, json_out)
-    store, run = _load_for_decision(settings, run_id, json_out)
-    run.rejected = Rejection(by=who, at=datetime.now(UTC), reason=reason.strip())
-    store.save(run)
-    _report(run, settings, json_out)
-
-
-def _decider(settings: Settings, by: str | None, reason: str, json_out: bool) -> str:
-    """The person deciding, who must be listed in approvals.approvers."""
-    who = (by or os.environ.get(APPROVER_VARIABLE) or "").strip()
-    if not who:
+    who = by or os.environ.get(APPROVER_VARIABLE)
+    if not (who or "").strip():
         _fail(f"say who you are with --by or {APPROVER_VARIABLE}", json_out)
-    if not reason.strip():
-        _fail("give a reason", json_out)
-    listed = {a.strip().lower() for a in settings.config.approvals.approvers}
-    if who.lower() not in listed:
-        _fail(f"{who} is not listed in approvals.approvers", json_out)
-    return who
-
-
-def _load_for_decision(
-    settings: Settings, run_id: str, json_out: bool
-) -> tuple[RunStore, RunState]:
-    """A run that can still be decided on, read back with its MAC checked."""
     try:
-        store = _store(settings)
-        run = store.load(run_id, require_mac=True)
-    except RunStateError as exc:
+        run = decisions.reject(_store(settings), settings.config.approvals, run_id, who, reason)
+    except (DecisionError, RunStateError) as exc:
         _fail(str(exc), json_out)
-    if run.promoted is not None:
-        _fail("this run is already promoted", json_out)
-    if run.rejected is not None:
-        _fail(f"this run was rejected by {run.rejected.by}", json_out)
-    return store, run
+    _report(run, settings, json_out)
 
 
 @app.command()
@@ -587,6 +560,49 @@ def _reader(location: str, region: str | None, secrets: Secrets, provider: Store
     return make_reader(location, region, secrets, provider)
 
 
+@app.command()
+def ui(
+    ctx: typer.Context,
+    by: ByOption = None,
+    host: Annotated[str, typer.Option(help="Loopback address to listen on.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help="Port to listen on; 0 picks a free one.")] = 8321,
+    open_browser: Annotated[
+        bool, typer.Option("--open/--no-open", help="Open the page in a browser.")
+    ] = True,
+) -> None:
+    """Serve a local web page to follow runs, start them and approve or reject them.
+
+    It listens on this machine only. Decisions are made as the --by person, who must
+    be listed in approvals.approvers; without --by the page is read only."""
+    from lazaret_ml.ui.server import UiApp, make_server
+
+    settings = _settings(ctx, False)
+    paths = cast(_Paths, ctx.obj)
+    who = (by or os.environ.get(APPROVER_VARIABLE) or "").strip() or None
+    if who is not None:
+        listed = {a.strip().lower() for a in settings.config.approvals.approvers}
+        if who.lower() not in listed:
+            _fail(f"{who} is not listed in approvals.approvers", False)
+    try:
+        _store(settings)
+        server = make_server(
+            UiApp(settings, paths.config.resolve(), paths.env_file.resolve(), who), host, port
+        )
+    except (RunStateError, ValueError, OSError) as exc:
+        _fail(str(exc), False)
+    url = f"http://{host}:{server.server_address[1]}/"
+    typer.echo(f"Lazaret UI at {url} ({'deciding as ' + who if who else 'read only'})")
+    typer.echo("Press Ctrl+C to stop.")
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
 @bench_app.command("corpus")
 def bench_corpus(
     target: Annotated[Path, typer.Argument(help="Folder to write the corpus into (replaced).")],
@@ -689,13 +705,7 @@ def _settings(ctx: typer.Context, json_out: bool) -> Settings:
 
 
 def _store(settings: Settings) -> RunStore:
-    runs_dir = settings.config.runs_dir
-    if not runs_dir.is_absolute():
-        runs_dir = settings.config_path.parent / runs_dir
-    key = settings.secrets.get(STATE_KEY_NAME)
-    if key is not None and len(key) < MIN_STATE_KEY:
-        raise RunStateError(f"{STATE_KEY_NAME} must be at least {MIN_STATE_KEY} characters")
-    return RunStore(runs_dir, key)
+    return decisions.open_store(settings)
 
 
 def _hub(settings: Settings) -> HubClient:
@@ -740,10 +750,7 @@ def _report(run: RunState, settings: Settings, json_out: bool) -> None:
     if run.mode is Mode.TESTING:
         typer.secho(TESTING_WARNING, fg=typer.colors.YELLOW, err=True)
     if json_out:
-        data: dict[str, Any] = run.model_dump(mode="json")
-        data["promotable"] = not blockers
-        data["blockers"] = blockers
-        _print_json(data)
+        _print_json(decisions.run_report(run, approvals))
         return
 
     commit = run.source.commit or "commit not pinned yet"
