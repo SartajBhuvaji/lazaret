@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-14
+
 ### Added
 
 - The `headers` check of the scan step now also checks the data files that are promoted
