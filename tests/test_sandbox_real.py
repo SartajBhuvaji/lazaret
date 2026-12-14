@@ -21,7 +21,7 @@ from lazaret_ml.hub.client import HttpHubClient
 from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
 from lazaret_ml.sandbox.docker import MONITORED_RUNTIME, DockerSandbox
-from lazaret_ml.sandbox.monitor import Monitor, blind_reason, findings
+from lazaret_ml.sandbox.monitor import TMPFILE_DIRS, Monitor, blind_reason, findings
 from lazaret_ml.steps.download import run_download
 from lazaret_ml.steps.rebuild import run_rebuild
 from lazaret_ml.steps.resolve import _pin_files
@@ -79,7 +79,7 @@ def test_unnamed_temp_file_is_not_a_finding(sandbox: DockerSandbox, tmp_path: Pa
     assert output.monitor is not None
     events = output.monitor.for_container(output.container_id)
     assert blind_reason(output.monitor, events) is None
-    assert any(e.kind == "open" and e.detail.get("path") in ("/tmp", "/tmp/") for e in events)
+    assert any(e.kind == "open" and e.detail.get("path") in TMPFILE_DIRS for e in events)
     assert findings(events) == []
 
 
