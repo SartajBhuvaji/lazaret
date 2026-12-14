@@ -255,3 +255,13 @@ def test_clean_report_splits_failures_from_warnings() -> None:
     }
     report = harness.markdown(None, {"lazaret": "1.0", "date": "2026-12-14", "models": [row]})
     assert "| org/m | blocked | scan/activity | weight-diff/base | not run | 2 | 1.5 |" in report
+
+
+def test_corpus_zips_do_not_depend_on_the_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+    import zipfile
+
+    first = corpus._torch_zip(b"x", {"0": b"\0" * 4})
+    later = time.localtime(time.time() + 3600)
+    monkeypatch.setattr(zipfile.time, "localtime", lambda *_: later)  # type: ignore[attr-defined]
+    assert corpus._torch_zip(b"x", {"0": b"\0" * 4}) == first
