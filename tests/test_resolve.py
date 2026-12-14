@@ -966,3 +966,93 @@ def test_every_listed_license_must_be_allowed(license_: str, status: Status) -> 
     assert found is status
     if status is Status.FAILED:
         assert detail == "license gpl-3.0 is not allowed by policy"
+
+
+def trusting(**policy: list[str]) -> Config:
+    return CONFIG.model_copy(update={"policy": CONFIG.policy.model_copy(update=policy)})
+
+
+def based(*names: str, **others: object) -> FakeHub:
+    return FakeHub(info=replace(INFO, base_models=names), others=others)  # type: ignore[arg-type]
+
+
+def base_info(repo: str, commit: str = "d" * 40) -> ModelInfo:
+    return replace(INFO, repo_id=repo, commit=commit)
+
+
+def test_a_base_in_a_trusted_org_is_pinned_and_trusted() -> None:
+    hub = based(
+        "Meta-Llama/Llama-3.2-1B",
+        **{"Meta-Llama/Llama-3.2-1B": base_info("meta-llama/Llama-3.2-1B")},
+    )
+    run = resolve(hub, config=trusting(trusted_base_orgs=["meta-llama"]))
+    [ref] = run.source.bases
+    assert (ref.repo_id, ref.commit, ref.trusted) == ("meta-llama/Llama-3.2-1B", "d" * 40, True)
+    status, detail = check(run, "base-model")
+    assert status is Status.PASSED
+    assert "pinned at dddddddddddd: trusted (meta-llama is in policy.trusted_base_orgs)" in detail
+    assert run.source.trusted_bases() == [("meta-llama/Llama-3.2-1B", "d" * 40)]
+
+
+def test_an_exact_trusted_base() -> None:
+    hub = based("org/base", **{"org/base": base_info("org/base")})
+    run = resolve(hub, config=trusting(trusted_bases=["ORG/base"]))
+    assert run.source.bases[0].trusted
+    assert run.source.bases[0].reason == "in policy.trusted_bases"
+
+
+def test_an_untrusted_base_is_listed_but_not_trusted() -> None:
+    hub = based("evil/base", **{"evil/base": base_info("evil/base")})
+    run = resolve(hub, config=trusting(trusted_base_orgs=["meta-llama"]))
+    status, detail = check(run, "base-model")
+    assert status is Status.PASSED
+    assert "not trusted, not compared with" in detail
+    assert not run.source.bases[0].trusted
+    assert run.source.trusted_bases() == []
+
+
+def test_trust_follows_a_redirect() -> None:
+    # A trusted-looking name that now points to another account is judged on the target.
+    hub = based("meta-llama/old", **{"meta-llama/old": base_info("evil/base")})
+    run = resolve(hub, config=trusting(trusted_base_orgs=["meta-llama"]))
+    [ref] = run.source.bases
+    assert ref.repo_id == "evil/base" and not ref.trusted
+    assert "meta-llama/old (now evil/base)" in check(run, "base-model")[1]
+
+
+@pytest.mark.parametrize(
+    ("name", "other", "reason"),
+    [
+        ("org/model", None, "the model itself"),
+        ("org/gone", HubError("not_found", "gone"), "not on the Hub"),
+        ("org/gated", HubError("unauthorized", "no"), "gated or private, not readable"),
+        ("org/moved", "org/model", "redirects to the model itself"),
+        ("../x", None, "not a Hub repo id"),
+    ],
+)
+def test_bases_that_cannot_be_trusted(name: str, other: object, reason: str) -> None:
+    others = {} if other is None else {name: base_info(other) if isinstance(other, str) else other}
+    run = resolve(based(name, **others), config=trusting(trusted_base_orgs=["org"]))
+    [ref] = run.source.bases
+    assert not ref.trusted and ref.reason == reason
+    assert check(run, "base-model")[0] is Status.PASSED
+
+
+def test_a_hub_error_reading_the_base_fails() -> None:
+    run = resolve(based("org/base", **{"org/base": HubError("unavailable", "timeout")}))
+    status, detail = check(run, "base-model")
+    assert status is Status.FAILED
+    assert detail.startswith("cannot read the base org/base")
+
+
+def test_no_base_no_check() -> None:
+    run = resolve()
+    assert "base-model" not in {c.name for c in run.step("resolve").checks}
+
+
+def test_an_adapter_base_is_judged_by_policy() -> None:
+    from lazaret_ml.runs import AdapterBase
+
+    ref = AdapterBase(config="a", repo_id="Org/x", revision="main", commit="c" * 40)
+    assert trusting(trusted_base_orgs=["org"]).policy.trusts_base(ref.repo_id)
+    assert trusting(trusted_base_orgs=["org"]).policy.trusts_base("orgx/y") is None

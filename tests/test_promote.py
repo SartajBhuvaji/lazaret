@@ -687,4 +687,23 @@ def test_the_manifest_pins_an_adapter_base(tmp_path: Path) -> None:
     ]
     bom = manifest.build(run, [])
     props = {(p["name"], p["value"]) for p in bom["metadata"]["component"]["properties"]}
-    assert ("lazaret:adapter_base", f"org/base@{'b' * 40} (adapter_config.json)") in props
+    assert (
+        "lazaret:adapter_base",
+        f"org/base@{'b' * 40} (adapter_config.json; not trusted)",
+    ) in props
+
+
+def test_the_manifest_lists_pinned_bases_and_trust(tmp_path: Path) -> None:
+    from lazaret_ml.runs import BaseRef
+    from lazaret_ml.trust import manifest
+
+    run = passed_run(tmp_path)
+    run.source.base_models = ["org/base", "evil/base"]
+    run.source.bases = [
+        BaseRef(named="org/base", repo_id="org/base", commit="b" * 40, trusted=True, reason="ok"),
+        BaseRef(named="evil/base", reason="not on the Hub"),
+    ]
+    bom = manifest.build(run, [])
+    props = {(p["name"], p["value"]) for p in bom["metadata"]["component"]["properties"]}
+    assert ("lazaret:base_model_pinned", f"org/base@{'b' * 40} (trusted: ok)") in props
+    assert ("lazaret:base_model_pinned", "evil/base@- (not trusted: not on the Hub)") in props

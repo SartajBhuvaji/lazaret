@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from fakes import COMMIT, CONFIG, FakeHub, FakeSandbox, file
+from fakes import COMMIT, CONFIG, FakeHub, FakeSandbox, file, trust_bases
 from lazaret_ml.config import Config
 from lazaret_ml.hub.client import HubError, ModelInfo
 from lazaret_ml.hub.source import parse_model_ref
@@ -38,6 +38,7 @@ def make_run(files: dict[str, bytes], base_models: list[str] | None = None) -> R
     run = new_run(parse_model_ref("org/model"), Mode.NORMAL, skip=None)
     run.source.commit = COMMIT
     run.source.base_models = base_models or []
+    trust_bases(run)
     run.step("download").status = Status.PASSED
     for path in files:
         kind = "gguf" if path.endswith(".gguf") else "data"
@@ -342,3 +343,25 @@ def test_known_templates_file_is_well_formed() -> None:
         assert len(digest) == 64
         assert {"family", "repo", "commit", "path", "name", "sha256"} <= set(entry)
         assert len(entry["commit"]) == 40
+
+
+def test_an_untrusted_base_does_not_pass_its_template(tmp_path: Path) -> None:
+    files = {"tokenizer_config.json": tokenizer_config(ALWAYS)}
+    hub = base_hub(ALWAYS)  # the uploader's own "base" has the same poisoned template
+    run = make_run(files, ["base/model"])
+    trust_bases(run, trusted=False)
+    run = check(tmp_path, files, run=run, hub=hub)
+    assert run.templates[0].verdict == "new"
+    assert statuses(run)["match"] is Status.WARNING
+    assert statuses(run)["render"] is Status.WARNING
+    assert not [c for c in hub.calls if c[0] == "model_info"]
+
+
+def test_a_trusted_base_is_read_at_its_pinned_commit(tmp_path: Path) -> None:
+    files = {"tokenizer_config.json": tokenizer_config(ALWAYS)}
+    hub = base_hub(ALWAYS)
+    run = make_run(files, ["base/model"])
+    trust_bases(run, commit="c" * 40)
+    check(tmp_path, files, run=run, hub=hub)
+    assert ("model_info", "base/model", "c" * 40) in hub.calls
+    assert ("model_info", "base/model", "main") not in hub.calls

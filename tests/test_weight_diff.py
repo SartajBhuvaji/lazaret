@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from fakes import COMMIT, CONFIG, INFO, FakeHub, FakeSandbox, git_blob
+from fakes import COMMIT, CONFIG, INFO, FakeHub, FakeSandbox, git_blob, trust_bases
 from lazaret_ml.config import Secrets
 from lazaret_ml.hub.client import HubError, RepoFile
 from lazaret_ml.hub.source import parse_model_ref
@@ -228,6 +228,7 @@ def setup(
     run = new_run(parse_model_ref("org/model"))
     run.source.commit = COMMIT
     run.source.base_models = list(base_models)
+    trust_bases(run)
     run.files = [
         PinnedFile(
             path="model.safetensors",
@@ -383,3 +384,29 @@ def test_a_failed_diff_fails(tmp_path: Path) -> None:
     found = diff(tmp_path, run, hub, sandbox)
     assert found["diff"] == (Status.FAILED, "the diff failed: bad header")
     assert run.step("weight-diff").status is Status.FAILED
+
+
+def test_an_untrusted_base_is_not_diffed(tmp_path: Path) -> None:
+    run, hub, sandbox = setup(tmp_path, layers(), layers())
+    trust_bases(run, trusted=False)
+    found = diff(tmp_path, run, hub, sandbox)
+    assert list(found) == ["base"]
+    assert found["base"] == (
+        Status.WARNING,
+        f"not applicable: the named base {BASE} is not trusted in the test; needs sign-off",
+    )
+    assert not [c for c in hub.calls if c[0] == "model_info"]
+
+
+def test_a_base_not_pinned_at_resolve_is_not_diffed(tmp_path: Path) -> None:
+    run, hub, sandbox = setup(tmp_path, layers(), layers())
+    run.source.bases = []
+    assert "not pinned at resolve" in diff(tmp_path, run, hub, sandbox)["base"][1]
+
+
+def test_the_base_is_read_at_its_pinned_commit(tmp_path: Path) -> None:
+    run, hub, sandbox = setup(tmp_path, layers(), layers())
+    trust_bases(run, commit="c" * 40)
+    diff(tmp_path, run, hub, sandbox)
+    assert ("model_info", BASE, "c" * 40) in hub.calls
+    assert ("model_info", BASE, "main") not in hub.calls
