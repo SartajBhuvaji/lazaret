@@ -3,8 +3,9 @@
 Every chat template the model holds is found, linted and test-rendered in the sandbox
 (see :mod:`lazaret_ml.worker.templates`). The host then judges each one:
 
-1. The same text as the base model's template (the model card's ``base_model``, at its
-   current commit): passes.
+1. The same text as a trusted base model's template (the model card's ``base_model`` or
+   an adapter's base, at the commit pinned at resolve, trusted by policy): passes. An
+   untrusted base is never compared with.
 2. The same as a known family's template after whitespace normalising
    (``known_templates.json``): passes and is logged.
 3. A hash on the approved allowlist (``templates.allowlist``): passes.
@@ -102,11 +103,9 @@ def base_templates(
     ``texts``, if given, gets each base template's text by sha256 (shown in the UI)."""
     found: dict[str, str] = {}
     problems: list[str] = []
-    for repo in run.source.base_models:
-        if repo == run.source.repo_id:
-            continue
+    for repo, commit in run.source.trusted_bases():
         try:
-            info = hub.model_info(repo, "main")
+            info = hub.model_info(repo, commit)
             for file in info.files:
                 depth = file.path.count("/") - file.path.startswith(EXTRA_DIR + "/")
                 if depth or not is_template_file(file.path):
@@ -269,7 +268,7 @@ def _judge(
     """Set each template's tier. Returns problems worth showing (base model unreadable)."""
     problems: list[str] = []
     base, base_problems = (
-        base_templates(run, hub, base_texts) if run.source.base_models else ({}, [])
+        base_templates(run, hub, base_texts) if run.source.trusted_bases() else ({}, [])
     )
     if base_problems:
         problems.append("could not read the base model's templates: " + "; ".join(base_problems))

@@ -10,7 +10,8 @@ Checks:
 - ``base``: which base model, pinned to which commit. When the diff cannot apply, this
   is the only check, and it is a warning that needs sign-off, so leaving ``base_model``
   out of a model card does not quietly skip the diff. It cannot apply to: no base model
-  named, several (a merge), the model itself, a missing base, weights that are not
+  named, several (a merge), the model itself, a missing base, a base the policy does not
+  trust (the uploader names it, so it could hold the same edits), weights that are not
   top-level safetensors (GGUF, pickle), PEFT adapters, pre-quantised weights, or a base
   larger than ``weight_diff.max_base_gb``.
 - ``download``: the base was fetched in the sandbox and matches its pinned commit, with
@@ -203,6 +204,13 @@ def _plan(run: RunState, config: Config, hub: HubClient, quarantine: Path) -> _B
     base = bases[0]
     if base == run.source.repo_id:
         return not_applicable("the model card names the model itself as its base")
+    ref = next((b for b in run.source.bases if b.named == base), None)
+    if ref is None or not ref.repo_id:
+        reason = ref.reason if ref is not None else "not pinned at resolve"
+        return not_applicable(f"the named base {base} is {reason}")
+    if not ref.trusted:
+        return not_applicable(f"the named base {base} is {ref.reason}")
+    base = ref.repo_id
     paths = {f.path for f in run.files}
     if "adapter_config.json" in paths:
         return not_applicable("a PEFT adapter; adapters are not diffed yet")
@@ -219,7 +227,7 @@ def _plan(run: RunState, config: Config, hub: HubClient, quarantine: Path) -> _B
     if method is not None:
         return not_applicable(f"pre-quantised weights ({method}) are not diffed yet")
     try:
-        info = hub.model_info(base, "main")
+        info = hub.model_info(base, ref.commit)
     except HubError as exc:
         if exc.kind == "not_found":
             return not_applicable(f"the named base {base} is not on the Hub")

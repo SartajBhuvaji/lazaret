@@ -58,7 +58,19 @@ def build(run: RunState, files: list[PromotedFile], now: datetime | None = None)
             _prop("gated", str(source.gated).lower()),
             *[_prop("base_model", base) for base in source.base_models],
             *[
-                _prop("adapter_base", f"{b.repo_id}@{b.commit} ({b.config})")
+                _prop(
+                    "base_model_pinned",
+                    f"{b.repo_id or b.named}@{b.commit or '-'} "
+                    f"({'trusted' if b.trusted else 'not trusted'}: {b.reason})",
+                )
+                for b in source.bases
+            ],
+            *[
+                _prop(
+                    "adapter_base",
+                    f"{b.repo_id}@{b.commit} ({b.config}; "
+                    f"{'trusted' if b.trusted else 'not trusted'})",
+                )
                 for b in source.adapter_bases
             ],
         ],
