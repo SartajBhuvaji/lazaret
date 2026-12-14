@@ -1,5 +1,6 @@
 """HttpHubClient against recorded-shape responses. No network."""
 
+import hashlib
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -344,3 +345,35 @@ def test_fetch_small_errors(response: httpx.Response, message: str) -> None:
 def test_card_licenses(card: object, tags: list[str], expected: str | None) -> None:
     data = {**MODEL_INFO, "cardData": {"license": card}, "tags": tags}
     assert client(json_response(data)).model_info("o/m", "main").license == expected
+
+
+def cdn_client(
+    body: bytes, seen: list[httpx.Request], cdn: str = "https://cas.hf.co/x"
+) -> HttpHubClient:
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.host == "huggingface.co":
+            return httpx.Response(302, headers={"location": cdn})
+        return httpx.Response(200, content=body)
+
+    return HttpHubClient(token="hf_" + "t" * 30, transport=httpx.MockTransport(handler))
+
+
+def test_fetch_small_follows_lfs_files_to_the_cdn_and_checks_them() -> None:
+    body = b'{"model": {}}'
+    digest = hashlib.sha256(body).hexdigest()
+    seen: list[httpx.Request] = []
+    client = cdn_client(body, seen)
+    assert client.fetch_small("org/model", COMMIT, "tokenizer.json", 100, lfs_sha256=digest) == body
+    assert seen[1].url.host == "cas.hf.co"
+    assert "authorization" not in seen[1].headers  # the token stays on the Hub
+    with pytest.raises(HubError, match="does not match its sha256"):
+        client.fetch_small("org/model", COMMIT, "tokenizer.json", 100, lfs_sha256="0" * 64)
+
+
+def test_fetch_small_refuses_the_cdn_without_a_sha256_or_another_host() -> None:
+    with pytest.raises(HubError, match="redirects away"):
+        cdn_client(b"x", []).fetch_small("org/model", COMMIT, "tokenizer.json", 100)
+    evil = cdn_client(b"x", [], "https://evil.example/x")
+    with pytest.raises(HubError, match="redirects away"):
+        evil.fetch_small("org/model", COMMIT, "tokenizer.json", 100, lfs_sha256="0" * 64)
