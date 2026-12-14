@@ -26,6 +26,8 @@ from lazaret_ml.sandbox.docker import (
 from lazaret_ml.sandbox.monitor import Event, MonitorReport
 from lazaret_ml.sandbox.remote import (
     REMOTE_BASE,
+    RUNSC_DEB_SHA256,
+    RUNSC_RELEASE,
     RemoteSandbox,
     boot_script,
     extract,
@@ -287,8 +289,16 @@ def test_the_boot_script_sets_up_the_monitored_sandbox(tmp_path: Path) -> None:
     trace = (REPO / "src" / "lazaret_ml" / "data" / "gvisor-trace.json").read_text()
     script = boot_script(240, trace)
     assert "shutdown -h +240" in script
-    assert "apt-get install -y -q runsc" in script
-    assert "--runtime=runsc-monitor" in script
+    assert f"pool/{RUNSC_RELEASE}/binary-amd64/runsc.deb" in script
+    assert f'echo "{RUNSC_DEB_SHA256}  /tmp/runsc.deb" | sha256sum -c -' in script
+    assert "apt-get install -y -q /tmp/runsc.deb" in script
+    assert "gvisor.list" not in script  # never the moving apt channel
+    assert "runsc install -download-sidecars=NEVER -- --directfs=false" in script
+    assert (
+        "runsc install -download-sidecars=NEVER --runtime=runsc-monitor -- --directfs=false "
+        "--pod-init-config=" in script
+    )
+    assert script.index("sha256sum -c") < script.index("apt-get install -y -q /tmp/runsc.deb")
     assert json.loads(script.split("<<'LAZARET_EOF'\n")[1].split("\nLAZARET_EOF")[0]) == json.loads(
         trace
     )

@@ -66,6 +66,14 @@ TRACE_CONFIG = "gvisor-trace.json"
 # What the agent imports besides the standard library, pinned to this machine's versions.
 AGENT_PACKAGES = ("pydantic", "python-dotenv", "pyyaml")
 SETUP_SECONDS = 900
+# The gVisor a remote machine installs: one release, checked by hash, never "whatever is
+# current". gVisor's apt index lists only the newest release; its pool keeps them all.
+# Bump on purpose; the sha256 is in gVisor's signed apt index for that release.
+RUNSC_RELEASE = "20261207.4"
+RUNSC_DEB_SHA256 = "a86eeaec925e1e2d642d575c355b0ae5216612c975f6583a1684cf5e77969715"
+RUNSC_DEB_URL = (
+    f"https://storage.googleapis.com/gvisor/releases/pool/{RUNSC_RELEASE}/binary-amd64/runsc.deb"
+)
 PULL_SECONDS = 1800
 
 Renter = Callable[..., AbstractContextManager[RemoteHost]]
@@ -73,30 +81,31 @@ MachineFactory = Callable[[SandboxConfig, Secrets], Machines]
 
 
 def boot_script(max_minutes: int, trace_config: str) -> str:
-    """Docker, gVisor with the monitored runtime, and a Python for the agent."""
+    """Docker, a pinned gVisor with DirectFS off and the monitored runtime, and a Python
+    for the agent."""
     if "LAZARET_EOF" in trace_config:
         raise ValueError("the trace config cannot contain the heredoc marker")
-    keyring = "/usr/share/keyrings/gvisor-archive-keyring.gpg"
     return "\n".join(
         [
             "set -euo pipefail",
             f"shutdown -h +{max_minutes} || true",
             "export DEBIAN_FRONTEND=noninteractive",
             "apt-get update -q",
-            "apt-get install -y -q docker.io python3-venv ca-certificates curl gnupg",
-            f"curl -fsSL https://gvisor.dev/archive.key | gpg --dearmor --yes -o {keyring}",
-            f'echo "deb [arch=$(dpkg --print-architecture) signed-by={keyring}] '
-            'https://storage.googleapis.com/gvisor/releases release main" '
-            "> /etc/apt/sources.list.d/gvisor.list",
-            "apt-get update -q",
-            "apt-get install -y -q runsc",
-            "runsc install",
+            "apt-get install -y -q docker.io python3-venv ca-certificates curl",
+            'test "$(dpkg --print-architecture)" = amd64',
+            f"curl -fsSL -o /tmp/runsc.deb {RUNSC_DEB_URL}",
+            f'echo "{RUNSC_DEB_SHA256}  /tmp/runsc.deb" | sha256sum -c -',
+            "apt-get install -y -q /tmp/runsc.deb",
+            "rm -f /tmp/runsc.deb",
+            f"runsc --version | grep -q 'release-{RUNSC_RELEASE}$'",
+            # The package ships its sidecar binaries; never fetch others by URL.
+            "runsc install -download-sidecars=NEVER -- --directfs=false",
             "install -d -m 0755 /etc/lazaret",
             f"cat > /etc/lazaret/{TRACE_CONFIG} <<'LAZARET_EOF'",
             trace_config.rstrip("\n"),
             "LAZARET_EOF",
             "install -d -m 0750 /var/lib/lazaret",
-            "runsc install --runtime=runsc-monitor -- "
+            "runsc install -download-sidecars=NEVER --runtime=runsc-monitor -- --directfs=false "
             f"--pod-init-config=/etc/lazaret/{TRACE_CONFIG}",
             "systemctl restart docker",
             f"python3 -m venv {VENV}",
