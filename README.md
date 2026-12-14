@@ -523,6 +523,26 @@ every step passed or warned. It does not prove more than that:
 So keep the signing key or identity with the promote step only, and treat `verify` as
 proof that the model is the one your gate passed, not as an independent audit.
 
+### Rescan
+
+Scanners learn about new attacks, so a model promoted last month was only checked
+against what the scanners knew then. To scan it again with today's scanners:
+
+```bash
+lazaret rescan s3://your-bucket/models/org/model/<commit>/ --public-key signing.pub.pem
+```
+
+It runs `verify` first and stops there if that fails. Then it puts the promoted files in a
+new quarantine and runs the scan step on them in the configured sandbox: header checks,
+every scanner, coverage and sandbox activity. Lazaret's own manifest and provenance are
+not scanned. The bucket is never changed.
+
+It exits 1 if the folder does not verify, a check fails, or a check warns that had no
+signed-off warning when the model was promoted (the signed manifest lists those). A
+warning on a check that was already signed off is shown but does not change the exit
+code. Taking a failed model out of use is up to you; promoted files are never replaced.
+Run it from a schedule, for example after updating Lazaret or the worker image.
+
 ## Evaluation
 
 `lazaret bench` runs a synthetic attack corpus and a set of clean models through the

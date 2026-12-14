@@ -5,6 +5,12 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `lazaret rescan <promoted folder>` verifies a promoted model, then runs the scan step
+  on its files again in the sandbox with today's scanners. It exits 1 on a failed check
+  or on a warning that was not signed off at promotion. The bucket is never changed.
+
 ## [0.39.1] - 2026-12-14
 
 ### Changed

@@ -185,6 +185,14 @@ def test_promote_then_verify(requested: tuple[Lazaret, str]) -> None:
     assert {"signature", "manifest", "provenance"} <= set(statuses)
     assert (copy / "model" / WEIGHTS).is_file()
 
+    # Today's scanners, run again on the promoted files in the real sandbox.
+    rescanned = lazaret.json(
+        "rescan", lazaret.folder.as_uri() + "/", "--public-key", str(lazaret.public_key)
+    )
+    assert rescanned["status"] == "passed", rescanned
+    scan = {c["name"]: c["status"] for c in rescanned["checks"]}
+    assert scan["gguf-radar"] == scan["modelaudit"] == scan["coverage"] == "passed", rescanned
+
     # One flipped byte in the promoted weights and verify fails.
     weights = lazaret.folder / "model" / WEIGHTS
     weights.chmod(0o644)
