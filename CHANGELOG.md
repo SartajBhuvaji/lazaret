@@ -5,6 +5,11 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- OpenAI as a code review provider (`review_model: openai/<model>`), through the Chat
+  Completions API with a strict JSON schema. It needs no extra package.
+
 ## [0.24.0] - 2026-12-14
 
 ### Added
