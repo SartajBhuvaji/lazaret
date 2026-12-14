@@ -19,9 +19,11 @@ from lazaret_ml.gpu.machine import (
     Keys,
     RemoteHost,
     Session,
+    boot_script,
     compare_hashes,
     docker_run,
     parse_result,
+    parse_watch,
     rented,
     run_session,
     user_data,
@@ -54,18 +56,59 @@ JOB = Job(
 )
 
 
+CGROUP = "8812"
+# What bpftrace on the host saw start in the container's cgroup, and elsewhere.
+WATCHED = [
+    "/usr/bin/python3",
+    "/usr/local/cuda/bin/ptxas",
+]
+
+
 class FakeHost:
-    def __init__(self, result: dict[str, Any] | None = None, pull: int = 0) -> None:
+    def __init__(
+        self,
+        result: dict[str, Any] | None = None,
+        pull: int = 0,
+        watched: list[str] | None = None,
+        watch: dict[str, Completed] | None = None,
+    ) -> None:
         self.root = "/r"
         self.docker = "docker"
+        self.sudo = "sudo -n "
         self.result = GOOD if result is None else result
         self.pull = pull
         self.files: dict[str, bytes] = {}
         self.commands: list[str] = []
         self.tamper: str | None = None
+        self.watched = WATCHED if watched is None else watched
+        # Replies to the monitor's commands, by a word in them, to simulate failures.
+        self.watch = watch or {}
+
+    def watch_log(self) -> str:
+        lines = [f"E {CGROUP} {100 + i} {p}" for i, p in enumerate(self.watched)]
+        return "\n".join(lines) + "\n" if lines else ""
 
     def run(self, command: str, timeout: float) -> Completed:
         self.commands.append(command)
+        for word, reply in self.watch.items():
+            if word in command:
+                return reply
+        if "bpftrace -e" in command:
+            return Completed(0, "4242\n", "")
+        if "^READY" in command:
+            return Completed(0, "", "")
+        if "State.Pid" in command:
+            return Completed(0, CGROUP + "\n", "")
+        if "Lost [0-9]* events" in command:
+            return Completed(1, "", "")
+        if f"^E {CGROUP} " in command:
+            return Completed(0 if self.watched else 1, self.watch_log(), "")
+        if " wait " in command:
+            return Completed(0, "0\n", "")
+        if " logs " in command:
+            return Completed(0, "loading...\n" + MARKER + json.dumps(self.result) + "\n", "")
+        if " run -d " in command:
+            return Completed(0, "f00d\n", "")
         if command.startswith("nvidia-smi"):
             return Completed(0, "NVIDIA H100 80GB HBM3\n", "")
         if "sha256sum" in command:
@@ -75,8 +118,6 @@ class FakeHost:
             return Completed(0, "\n".join(lines) + "\n", "")
         if " pull " in command:
             return Completed(self.pull, "", "manifest unknown" if self.pull else "")
-        if " run " in command:
-            return Completed(0, "loading...\n" + MARKER + json.dumps(self.result) + "\n", "")
         return Completed(0, "", "")
 
     def upload(self, files: Sequence[tuple[str, Path]], dest: str, timeout: float) -> None:
@@ -382,7 +423,7 @@ def test_wait_ready_fails_closed(tmp_path: Path, answer: Completed, message: str
 
 
 def test_the_container_has_no_network_and_a_read_only_model() -> None:
-    command = docker_run(FakeHost(), JOB)
+    command = docker_run(FakeHost(), JOB, "lazaret-gpu-x")
     for part in (
         "--tmpfs /scratch:rw,exec",
         "TRITON_CACHE_DIR=/scratch/triton",
@@ -391,6 +432,7 @@ def test_the_container_has_no_network_and_a_read_only_model() -> None:
         "--read-only",
         '"/r/model:/model:ro"',
         "--cap-drop ALL",
+        "run -d --name lazaret-gpu-x",
     ):
         assert part in command
     assert command.endswith("/job/harness.py /job/job.json")
@@ -635,7 +677,7 @@ def test_a_failed_load_shows_the_container_log(tmp_path: Path) -> None:
 
     def noisy(command: str, timeout: float) -> Completed:
         done = original(command, timeout)
-        if " run " in command:
+        if " logs " in command:
             log = (
                 "INFO starting\nERROR OSError: [Errno 30] Read-only file system: '/root/.triton'\n"
             )
@@ -660,3 +702,95 @@ def test_the_harness_makes_its_cache_folders(
     monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path / "triton"))
     harness.make_cache_dirs()
     assert (tmp_path / "triton").is_dir()
+
+
+# -- the host-side monitor --------------------------------------------------------------
+
+
+def test_a_program_only_the_host_saw_fails(tmp_path: Path) -> None:
+    # The harness inside the container reports nothing odd; bpftrace on the host saw more.
+    host = FakeHost(watched=[*WATCHED, "/scratch/miner"])
+    found = gpu(tmp_path, ready_run(tmp_path), host)
+    assert found["activity"] == (
+        Status.FAILED,
+        "unexpected program(s) ran in the container: miner",
+    )
+
+
+def test_a_clean_run_says_it_was_watched_from_the_host(tmp_path: Path) -> None:
+    host = FakeHost()
+    found = gpu(tmp_path, ready_run(tmp_path), host)
+    assert found["activity"][0] is Status.PASSED
+    assert "watched from the host: ptxas, python3, python3.12" in found["activity"][1]
+    # The monitor ran around the container, which was removed afterwards.
+    order = [c for c in host.commands if "bpftrace -e" in c or "run -d" in c or "kill -INT" in c]
+    assert ["bpftrace" in order[0], "run -d" in order[1], "kill -INT 4242" in order[2]] == [
+        True,
+        True,
+        True,
+    ]
+    assert any(c.startswith("docker rm -f lazaret-gpu-") for c in host.commands)
+
+
+@pytest.mark.parametrize(
+    ("watch", "watched", "expected"),
+    [
+        (
+            {"bpftrace -e": Completed(1, "", "sudo: a password is required")},
+            None,
+            "the host monitor did not start: sudo: a password is required",
+        ),
+        (
+            {"^READY": Completed(1, "ERROR: Could not resolve symbol", "")},
+            None,
+            "the host monitor did not start: ERROR: Could not resolve symbol",
+        ),
+        (
+            {"State.Pid": Completed(1, "", "")},
+            None,
+            "the container stopped before its cgroup could be read",
+        ),
+        (
+            {"Lost [0-9]* events": Completed(0, "Lost 12 events\n", "")},
+            None,
+            "the host monitor missed events: Lost 12 events",
+        ),
+        ({}, [], "the host monitor never saw the container's entrypoint start"),
+    ],
+)
+def test_a_blind_host_monitor_fails(
+    tmp_path: Path, watch: dict[str, Completed], watched: list[str] | None, expected: str
+) -> None:
+    host = FakeHost(watch=watch, watched=watched)
+    found = gpu(tmp_path, ready_run(tmp_path), host)
+    assert found["load"][0] is Status.PASSED  # the load still runs and is judged
+    assert found["activity"] == (
+        Status.FAILED,
+        f"the container was not watched from the host: {expected}",
+    )
+
+
+def test_a_container_that_does_not_start_is_cleaned_up(tmp_path: Path) -> None:
+    host = FakeHost(watch={"run -d": Completed(125, "", "docker: invalid reference format")})
+    found = gpu(tmp_path, ready_run(tmp_path), host)
+    assert found["load"] == (
+        Status.FAILED,
+        "setup: cannot start the container: docker: invalid reference format",
+    )
+    assert any("kill -INT 4242" in c for c in host.commands)
+    assert any(c.startswith("docker rm -f lazaret-gpu-") for c in host.commands)
+
+
+def test_parse_watch() -> None:
+    assert parse_watch("E 5 1 /usr/bin/python3\nE 5 2 /bin/x y\n", "5") == (
+        None,
+        ["/bin/x y", "/usr/bin/python3"],
+    )
+    assert parse_watch("E 6 1 /usr/bin/python3\n", "5")[0] == (
+        "unreadable monitor line: 'E 6 1 /usr/bin/python3'"
+    )
+    assert parse_watch("garbage\n", "5")[0] == "unreadable monitor line: 'garbage'"
+
+
+def test_the_boot_script_installs_the_host_monitor() -> None:
+    assert "apt-get install -y -q bpftrace" in boot_script(30)

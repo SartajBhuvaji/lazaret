@@ -20,9 +20,13 @@ Checks:
 - ``load``: the engine loaded the model, with remote code off.
 - ``prompts``: every test prompt got an answer. An empty answer is a warning.
 - ``activity``: the container saw only the loopback interface, and ran only the
-  programs a serving stack runs (Python, and the compilers Triton calls). Any other
-  program fails, and so do programs that could not be watched. Its root filesystem and the model are read-only, so it cannot write
-  anywhere but scratch space.
+  programs a serving stack runs (Python, and the compilers Triton calls). What ran is
+  seen twice: by ``bpftrace`` on the host, which records every program started in the
+  container's cgroup and which the model's code cannot reach, and by the harness inside
+  the container. Any other program fails, and so does a monitor that could not watch:
+  bpftrace missing or not root, lost events, or the container's start never seen. Its
+  root filesystem and the model are read-only, so it cannot write anywhere but scratch
+  space.
 - ``teardown``: the machine was destroyed. If not, the check fails and says which.
 
 Which provider and GPU were used, and for how long, go to ``gpu_sessions.jsonl`` in the
@@ -208,7 +212,7 @@ def _judge(session: Session, job: Job, record: Callable[[str, Status, str], None
         not_run("prompts")
         not_run("activity")
     else:
-        _judge_result(result, job, record, session.log)
+        _judge_result(result, job, record, session.log, session)
 
     # teardown
     if session.teardown is None:
@@ -224,6 +228,7 @@ def _judge_result(
     job: Job,
     record: Callable[[str, Status, str], None],
     log: str = "",
+    session: Session | None = None,
 ) -> None:
     engine = str(result.get("engine", job.engine))
     if "load_seconds" not in result:
@@ -260,13 +265,21 @@ def _judge_result(
                 )
 
     interfaces = [str(i) for i in result.get("interfaces", [])]
-    programs = sorted({Path(str(p)).name for p in result.get("programs", [])})
+    session = session or Session(watch_error="no host monitor for this session")
+    seen = [*result.get("programs", []), *(session.host_programs or [])]
+    programs = sorted({Path(str(p)).name for p in seen})
     unexpected = [p for p in programs if not _EXPECTED.fullmatch(p)]
     if interfaces != ["lo"]:
         record(
             "activity",
             Status.FAILED,
             f"the container could see network interfaces: {', '.join(interfaces) or 'none'}",
+        )
+    elif session.watch_error:
+        record(
+            "activity",
+            Status.FAILED,
+            f"the container was not watched from the host: {session.watch_error}",
         )
     elif result.get("watch_error"):
         record(
@@ -284,8 +297,8 @@ def _judge_result(
         record(
             "activity",
             Status.PASSED,
-            "no network (loopback only), read-only root and model; programs: "
-            + (", ".join(programs) or "none seen"),
+            "no network (loopback only), read-only root and model; programs, watched from "
+            "the host: " + (", ".join(programs) or "none seen"),
         )
 
 
