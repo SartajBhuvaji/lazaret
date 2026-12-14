@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-14
+
 ### Security
 
 - Chat template test renders use random message texts on every run instead of fixed
