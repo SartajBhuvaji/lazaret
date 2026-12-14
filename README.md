@@ -410,6 +410,13 @@ is `storage.provider` and `storage.region` from `lazaret.yaml`, or `--provider` 
 It exits 1 unless every check passes. With `--to`, the verified copy is kept there, and
 removed if anything fails.
 
+## Evaluation
+
+`lazaret bench` runs a synthetic attack corpus and a set of clean models through the
+pipeline. In the latest run Lazaret stopped 19 of 19 attack samples, and
+flagged 1 of 3 clean controls. See [docs/evaluation.md](docs/evaluation.md) for the method, the
+per-scanner tables and the limits; the numbers come from [docs/results/](docs/results/).
+
 ## Running the sandbox
 
 This needs Linux. On Windows, use WSL2 with Ubuntu and run Lazaret inside it:
@@ -505,10 +512,12 @@ person deciding (`--by`, or `LAZARET_APPROVER`) must be listed in
 | `src/lazaret_ml/formats/` | strict readers and writers: safetensors `headers`, `tensors` (and PyTorch checkpoints), `gguf_file`, `gguf_meta` |
 | `src/lazaret_ml/sandbox/` | `docker.py` (containers under gVisor), `monitor.py`, `proxy.py` (egress proxy) |
 | `src/lazaret_ml/worker/` | code that runs inside the sandbox: `main.py` (jobs), `rebuild`, `templates`, `weightdiff` |
-| `src/lazaret_ml/trust/` | `bucket.py` (trusted bucket), `manifest.py` (CycloneDX ML-BOM), `verify.py` |
+| `src/lazaret_ml/trust/` | `bucket.py` (trusted bucket), `manifest.py` (CycloneDX ML-BOM), `provenance.py` (SLSA), `verify.py` |
+| `src/lazaret_ml/bench/` | `corpus.py` (synthetic attack corpus), `harness.py` (benchmark) |
 | `src/lazaret_ml/data/` | `known_templates.json`, `worker-requirements.txt` (image packages, hash-locked) |
 | `scripts/` | `setup-wsl-sandbox.sh`, `gvisor-trace.json` (what gVisor reports), `known-templates.py` |
 | `tests/` | pytest suite; `tox -e sandbox` runs the tests that start real containers |
+| `docs/` | `evaluation.md` (benchmark write-up) and `results/` (the results files it is built from) |
 
 ## Development
 

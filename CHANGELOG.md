@@ -5,6 +5,13 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `lazaret bench`: a synthetic attack corpus (19 attacks in eight classes, 3 clean
+  controls) and a harness that runs it, or real clean models, through the pipeline and
+  scores Lazaret and each scanner.
+- `docs/evaluation.md` with the first results, built from `docs/results/`.
+
 ## [0.26.0] - 2026-12-14
 
 ### Added
