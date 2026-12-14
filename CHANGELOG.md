@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-12-14
+
 ### Added
 
 - A strict ONNX reader and writer (`formats/onnx_file.py`), the first part of promoting
