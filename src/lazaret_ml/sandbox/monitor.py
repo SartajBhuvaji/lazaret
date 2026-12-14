@@ -33,6 +33,13 @@ HANDSHAKE_VERSION = 1
 HEADER = struct.Struct("<HHI")
 MAX_PACKET = 1 << 20
 MAX_EVENTS = 200_000
+# Kinds judged only by what was seen, not how often: a repeat is counted, not stored, so a
+# big model that opens the same files and spins up threads many times does not fill the
+# event list and get reported as blind. Starts, processes and programs are always kept,
+# since those are counted.
+REPEATABLE = frozenset(
+    {"thread", "exit", "open", "socket", "bind", "connect", "execve", "privileged"}
+)
 MAX_CONNECTIONS = 16
 
 # gvisor.common.MessageType values used here.
@@ -267,6 +274,7 @@ class MonitorReport:
     dropped: int = 0
     errors: list[str] = field(default_factory=list)
     connections: int = 0
+    repeats: int = 0  # repeated events of a REPEATABLE kind, counted but not stored
 
     def for_container(self, container_id: str) -> list[Event]:
         return [e for e in self.events if e.container_id == container_id]
@@ -278,6 +286,7 @@ class Monitor:
     def __init__(self, path: Path) -> None:
         self.path = path
         self._report = MonitorReport()
+        self._seen: set[str] = set()
         self._lock = threading.Lock()
         self._server: socket.socket | None = None
         self._threads: list[threading.Thread] = []
@@ -399,6 +408,16 @@ class Monitor:
         event = decode_event(message_type, packet[header_size:])
         with self._lock:
             self._report.dropped = max(self._report.dropped, dropped)
+            if event.kind in REPEATABLE:
+                key = json.dumps(
+                    [event.kind, event.container_id, event.process, event.detail],
+                    sort_keys=True,
+                    default=str,
+                )
+                if key in self._seen:
+                    self._report.repeats += 1
+                    return
+                self._seen.add(key)
             if len(self._report.events) >= MAX_EVENTS:
                 self._report.dropped += 1
                 return
