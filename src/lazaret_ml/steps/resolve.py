@@ -27,6 +27,10 @@ Checks, in order:
   knows the model brings its own GPU code. Compiled kernel files (``.so``, ``.cu``,
   ``.ptx``, ``.cubin`` and so on) are not a recognized format and fail ``formats``.
 
+- ``code-review`` (only when the repo has ``.py`` files): the advisory LLM review of
+  that code (see :mod:`lazaret_ml.review`). Malicious fails, suspicious is a warning,
+  benign changes nothing: the remote code still needs sign-off. A review that cannot
+  run (no ``review_model`` or ``REVIEW_MODEL_API_KEY``, the API failing) fails.
 - ``adapter-base`` (PEFT adapters only): each ``adapter_config.json`` names the base
   model the adapter is loaded on, by repo name. That base is pinned to a commit and
   recorded in the run and the manifest, so the adapter is used on the base that was
@@ -49,6 +53,7 @@ from pathlib import PurePosixPath
 
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import LICENSE_JOIN, HubClient, HubError, ModelInfo, RepoFile
+from lazaret_ml.review import Reviewer, ReviewError, make_reviewer
 from lazaret_ml.runs import AdapterBase, Check, PinnedFile, RunState, Status
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -134,6 +139,7 @@ def run_resolve(
     secrets: Secrets,
     hub: HubClient,
     now: datetime | None = None,
+    reviewer: Reviewer | None = None,
 ) -> None:
     """Run every resolve check, record the results, and pin the commit."""
     now = now or datetime.now(UTC)
@@ -168,7 +174,10 @@ def run_resolve(
     record("license", _check_license(info, config.policy.allowed_licenses))
     formats, run.excluded_files = _check_formats(info.files, config.policy.allowed_formats)
     record("formats", formats)
-    record("remote-code", _check_remote_code(run.source.repo_id, info, hub))
+    remote, code = _check_remote_code(run.source.repo_id, info, hub)
+    record("remote-code", remote)
+    if code:
+        record("code-review", _check_code_review(info, code, config, secrets, reviewer))
     adapters = sorted(f.path for f in info.files if PurePosixPath(f.path).name == ADAPTER_CONFIG)
     if adapters:
         outcome, run.source.adapter_bases = _check_adapter_base(info, adapters, hub)
@@ -408,6 +417,7 @@ KERNEL_REPO = re.compile(r"\bkernels-community/[\w.-]+")
 # get_kernel("org/repo") takes any Hub repo, not only kernels-community.
 KERNEL_CALL = re.compile(r"""\bget_kernel\s*\(\s*(?:repo_id\s*=\s*)?["']([\w.-]+/[\w.-]+)["']""")
 MAX_CODE_FILES = 50
+MAX_REVIEW_CHARS = 600_000
 MAX_CODE_BYTES = 2 * 1024 * 1024
 
 # Config files transformers, sentence-transformers and PEFT read class names from. Their
@@ -468,19 +478,59 @@ def code_references(path: str, data: object) -> CodeReferences:
     return refs
 
 
-def _check_remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> _Outcome:
+def _check_code_review(
+    info: ModelInfo,
+    code: dict[str, str],
+    config: Config,
+    secrets: Secrets,
+    reviewer: Reviewer | None,
+) -> _Outcome:
+    """The advisory LLM review. It can fail or warn a run, never clear one."""
+    size = sum(len(text) for text in code.values())
+    if size > MAX_REVIEW_CHARS:
+        return _Outcome(
+            Status.FAILED,
+            f"{len(code)} Python file(s), {size} characters: more than the review takes "
+            f"({MAX_REVIEW_CHARS}); a person has to read them",
+        )
+    try:
+        reviewer = reviewer or make_reviewer(config, secrets)
+        verdict = reviewer.review(info.repo_id, info.commit, code)
+    except ReviewError as exc:
+        return _Outcome(Status.FAILED, f"setup: the code review could not run: {exc}")
+    found = "; ".join(f"{f.path} ({f.severity}): {f.issue}" for f in verdict.findings[:5])
+    detail = f"{reviewer.name} (advice only): {verdict.verdict}. {verdict.summary}"
+    detail = f"{detail} Findings: {found}" if found else detail
+    detail = detail[:2000]
+    if verdict.verdict == "malicious":
+        return _Outcome(Status.FAILED, detail)
+    if verdict.verdict == "suspicious":
+        return _Outcome(Status.WARNING, detail)
+    return _Outcome(Status.PASSED, f"{detail} The remote code still needs sign-off.")
+
+
+def _check_remote_code(
+    repo_id: str, info: ModelInfo, hub: HubClient
+) -> tuple[_Outcome, dict[str, str]]:
+    """The outcome, and the text of each .py file for the code review."""
+    outcome, texts = _remote_code(repo_id, info, hub)
+    return outcome, texts if outcome.status is not Status.FAILED else {}
+
+
+def _remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> tuple[_Outcome, dict[str, str]]:
+    texts: dict[str, str] = {}
     code = sorted(f.path for f in info.files if f.path.lower().endswith(".py"))
     configs = sorted((f for f in info.files if is_code_config(f.path)), key=lambda f: f.path)
     if len(code) > MAX_CODE_FILES:
         return _Outcome(
             Status.FAILED,
             f"{len(code)} Python files; more than {MAX_CODE_FILES} cannot be checked for kernels",
-        )
+        ), texts
     if len(configs) > MAX_CONFIG_FILES:
         return _Outcome(
             Status.FAILED,
             f"{len(configs)} config files; more than {MAX_CONFIG_FILES} cannot be checked",
-        )
+        ), texts
     found = list(code)
     kernels: list[str] = []
     other_repos: dict[str, list[str]] = {}
@@ -501,23 +551,26 @@ def _check_remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> _Outcom
         try:
             raw = hub.fetch_small(repo_id, info.commit, path, MAX_CODE_BYTES)
         except HubError as exc:
-            return _Outcome(Status.FAILED, f"cannot read {path} to check for kernels: {exc}")
-        hits = kernel_loading(raw.decode("utf-8", errors="replace"))
+            return _Outcome(Status.FAILED, f"cannot read {path} to check for kernels: {exc}"), texts
+        texts[path] = raw.decode("utf-8", errors="replace")
+        hits = kernel_loading(texts[path])
         if hits:
             kernels.append(f"{path} ({', '.join(hits)})")
     for file in configs:
         if file.size > MAX_CONFIG_BYTES:
-            return _Outcome(Status.FAILED, f"{file.path} is too large to check for remote code")
+            return _Outcome(
+                Status.FAILED, f"{file.path} is too large to check for remote code"
+            ), texts
         try:
             raw = hub.fetch_small(repo_id, info.commit, file.path, MAX_CONFIG_BYTES)
         except HubError as exc:
             return _Outcome(
                 Status.FAILED, f"cannot read {file.path} to check for remote code: {exc}"
-            )
+            ), texts
         try:
             data = json.loads(raw)
         except (ValueError, RecursionError):
-            return _Outcome(Status.FAILED, f"{file.path} is not valid JSON", stop=True)
+            return _Outcome(Status.FAILED, f"{file.path} is not valid JSON", stop=True), texts
         add(code_references(file.path, data), file.path)
 
     if other_repos:
@@ -530,14 +583,14 @@ def _check_remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> _Outcom
             f"loads code from another repo at an unpinned revision: {listed}. "
             "That code is never scanned and can change after sign-off",
             stop=True,
-        )
+        ), texts
     if not found and not kernels:
-        return _Outcome(Status.PASSED, "no remote code")
+        return _Outcome(Status.PASSED, "no remote code"), texts
     detail = f"remote code needs human sign-off: {', '.join(found)}" if found else ""
     if kernels:
         loads = f"loads custom kernels: {'; '.join(dict.fromkeys(kernels))}"
         detail = f"{detail}; {loads}" if detail else f"needs human sign-off: {loads}"
-    return _Outcome(Status.WARNING, detail)
+    return _Outcome(Status.WARNING, detail), texts
 
 
 def _pin_files(files: Iterable[RepoFile]) -> list[PinnedFile]:
