@@ -5,6 +5,14 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The `headers` check of the scan step now also checks the data files that are promoted
+  as they are. JSON fails on a key given twice, `NaN`, an unpaired surrogate, a byte order
+  mark or deep nesting. Text fails on bad UTF-8 or NUL, and warns on control characters.
+  A SentencePiece `tokenizer.model` must be well-formed protobuf with exactly one unknown
+  piece and no piece twice. Coverage now requires every kept data file to be checked.
+
 ## [0.40.0] - 2026-12-14
 
 ### Added
