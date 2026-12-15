@@ -473,10 +473,19 @@ It is the only step with bucket credentials or the signing key, and it needs
   `lazaret promote` again: it uploads exactly those files, never newly signed ones, keeps
   objects already there when their hashes match, and fails if any differs. A write whose
   acknowledgement was lost is found on the next attempt; a marker from the same plan
-  counts as finished. Model files missing from the `promote` folder are copied again from
-  quarantine; a missing manifest, provenance, signature or marker cannot be made again
-  byte for byte, so the retry fails and says which. Only when nothing of the plan can be
-  in the bucket is it dropped, so the next attempt signs afresh.
+  counts as finished. If the `promote` folder is gone (a wiped disk, another machine),
+  the plan in run state is enough for whatever is already uploaded: those objects are
+  confirmed in the bucket by hash, model files are copied again from quarantine, and the
+  marker is written again from the plan, which fixes every byte of it. Only a manifest,
+  provenance or signature that was lost before it was uploaded cannot be recovered: it is
+  never rebuilt and passed off as the first attempt's. The retry then fails and names
+  them. Nothing in the bucket depends on those files, so `lazaret promote RUN
+  --new-attempt` signs again: it keeps every object the first attempt uploaded as it is
+  (an uploaded manifest or provenance is fetched and signed over again, not rebuilt),
+  records the abandoned attempt in run state, and refuses to run while the first attempt
+  can still be finished. An object in the bucket that differs from the plan stops both.
+  Only when nothing of the plan can be in the bucket is it dropped, so the next attempt
+  signs afresh.
 - A second promotion of the same run that read it before the plan was saved is refused
   at the reservation, before it writes. Running `promote` on a run that is already
   promoted changes nothing and leaves its result as it was.

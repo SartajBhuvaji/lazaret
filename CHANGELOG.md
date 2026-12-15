@@ -7,6 +7,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- An unfinished promotion whose `promote` folder was lost could not be finished. A retry
+  now confirms uploaded objects in the bucket by hash and rebuilds the marker from the
+  plan; a signed file lost before upload is never rebuilt, and `promote --new-attempt`
+  signs again while keeping everything already uploaded.
 - Provenance still read the sandbox provider and review model from the config at
   promotion, and named only the promoting Lazaret version. It now holds only what steps
   recorded when they ran (the code review records the reviewer that answered, or that it
