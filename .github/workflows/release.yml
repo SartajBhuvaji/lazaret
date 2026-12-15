@@ -30,7 +30,7 @@ jobs:
   test:
     name: Tests on ${{ matrix.python-version }}
     if: github.event.pull_request.merged == true
-    runs-on: ubuntu-latest
+    runs-on: jog
     strategy:
       fail-fast: true
       matrix:
@@ -56,7 +56,7 @@ jobs:
   tag:
     name: Bump, tag and push
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: jog
     permissions:
       contents: write
     outputs:
@@ -160,7 +160,7 @@ jobs:
   image:
     name: Publish the worker image
     needs: tag
-    runs-on: ubuntu-latest
+    runs-on: jog
     permissions:
       contents: read
       packages: write    # push to ghcr.io
@@ -227,7 +227,7 @@ jobs:
   build:
     name: Build distributions
     needs: [tag, image]
-    runs-on: ubuntu-latest
+    runs-on: jog
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -272,7 +272,7 @@ jobs:
   pypi:
     name: Publish to PyPI
     needs: [tag, build]
-    runs-on: ubuntu-latest
+    runs-on: jog
     # The PyPI trusted publisher is bound to this repo, this workflow file and
     # this environment. Add required reviewers to the environment on GitHub to
     # gate uploads by hand.
@@ -297,7 +297,7 @@ jobs:
   github-release:
     name: Publish the GitHub release
     needs: [tag, pypi]
-    runs-on: ubuntu-latest
+    runs-on: jog
     permissions:
       contents: write
 
