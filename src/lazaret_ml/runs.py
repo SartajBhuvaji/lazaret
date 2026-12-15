@@ -352,6 +352,17 @@ class PublicationPlan(_Model):
     created_at: datetime
 
 
+class AbandonedPublication(_Model):
+    """An attempt the operator gave up on (``promote --new-attempt``) because signed files
+    it had not uploaded were lost. Its objects already in the bucket were kept and reused;
+    nothing of it was rebuilt and presented as the original."""
+
+    plan: PublicationPlan
+    at: datetime
+    lost: list[str]
+    kept: list[str]
+
+
 class RunState(_Model):
     schema_version: int = SCHEMA_VERSION
     run_id: str
@@ -374,6 +385,7 @@ class RunState(_Model):
     rebuilt: list[RebuiltFile] = Field(default_factory=list)
     executions: dict[str, Execution] = Field(default_factory=dict)  # step id -> record
     publication: PublicationPlan | None = None
+    abandoned_publications: list[AbandonedPublication] = Field(default_factory=list)
     # Downloaded files the rebuild replaced or made redundant: never promoted.
     dropped: dict[str, str] = Field(default_factory=dict)  # path -> reason
     promoted: Promotion | None = None
