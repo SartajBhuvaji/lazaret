@@ -66,7 +66,17 @@ from pathlib import PurePosixPath
 from lazaret_ml.config import Config, PolicyConfig, Secrets
 from lazaret_ml.hub.client import LICENSE_JOIN, HubClient, HubError, ModelInfo, RepoFile
 from lazaret_ml.review import Reviewer, ReviewError, make_reviewer
-from lazaret_ml.runs import AdapterBase, BaseRef, Check, Execution, PinnedFile, RunState, Status
+from lazaret_ml.runs import (
+    AdapterBase,
+    BaseRef,
+    Check,
+    Execution,
+    PinnedFile,
+    Reason,
+    RunState,
+    Status,
+    reason_for,
+)
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 
@@ -152,6 +162,7 @@ class _Outcome:
     status: Status
     detail: str
     stop: bool = False
+    reason: Reason | None = None
 
 
 def run_resolve(
@@ -168,14 +179,19 @@ def run_resolve(
     step.checks = []
 
     def record(name: str, outcome: _Outcome) -> None:
-        step.checks.append(Check(name=name, status=outcome.status, detail=outcome.detail))
+        reason = outcome.reason or reason_for(name, outcome.status, outcome.detail)
+        step.checks.append(
+            Check(name=name, status=outcome.status, detail=outcome.detail, reason=reason)
+        )
         if outcome.stop and run.stopped is None:
             run.stopped = f"resolve/{name}: {outcome.detail}"
 
     try:
         info = hub.model_info(run.source.repo_id, run.source.requested_revision)
     except HubError as exc:
-        record("commit", _Outcome(Status.FAILED, str(exc), stop=True))
+        # The Hub could not be asked (unreachable, no access): nothing was learned
+        # about the model.
+        record("commit", _Outcome(Status.FAILED, str(exc), stop=True, reason=Reason.SETUP))
         for name in ("access", "author", "license", "formats", "remote-code"):
             record(name, _Outcome(Status.FAILED, "not run: model info unavailable"))
         step.finish()

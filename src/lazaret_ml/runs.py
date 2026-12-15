@@ -116,6 +116,47 @@ class DecisionRefused(RunStateError):
     """A decision the run can no longer take: it is rejected, promoted, or publishing."""
 
 
+class Reason(StrEnum):
+    """Why a check failed or warned. Only ``finding`` and ``policy`` say something about
+    the model; the others say a check could not give an answer, and still block."""
+
+    FINDING = "finding"  # the check found something wrong or suspicious in the model
+    POLICY = "policy"  # refused by a rule, not a finding: an unsupported format, say
+    SETUP = "setup"  # it could not run here: a missing key, no sandbox, a dead service
+    SCANNER_ERROR = "scanner-error"  # a scanner crashed or could not read a file
+    COVERAGE = "coverage"  # a file that no scanner read
+    NOT_RUN = "not-run"  # an earlier failure stopped it; the cause is on another check
+    INAPPLICABLE = "inapplicable"  # a routine warning: the check could not apply
+
+
+# The prefixes steps give a check's detail for each reason. A step can also set the
+# reason itself; these are for the checks built from a detail alone.
+_REASON_PREFIXES: tuple[tuple[str, Reason], ...] = (
+    ("not run", Reason.NOT_RUN),
+    ("setup", Reason.SETUP),
+    ("scanner error", Reason.SCANNER_ERROR),
+    ("not fully scanned", Reason.COVERAGE),
+    ("not supported yet", Reason.POLICY),
+    ("no supported model weights", Reason.POLICY),
+)
+
+
+def reason_for(name: str, status: Status, detail: str, routine: bool = False) -> Reason | None:
+    """The reason of a failed or warned check (None for any other status). A downstream
+    "not run" is always ``not-run``, whichever check it is on: the sandbox check of a step
+    that never started did not fail for setup."""
+    if status not in (Status.FAILED, Status.WARNING):
+        return None
+    for prefix, reason in _REASON_PREFIXES:
+        if detail.startswith(prefix):
+            return reason
+    if name == "coverage":
+        return Reason.COVERAGE
+    if status is Status.WARNING and routine:
+        return Reason.INAPPLICABLE
+    return Reason.FINDING
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
@@ -132,6 +173,15 @@ class Check(_Model):
     # The identity of each finding of a warning (lazaret_ml.findings), set by the step
     # that raised it. Approvals and the manifest record them; rescan compares them.
     findings: list[str] = Field(default_factory=list)
+    # Why it failed or warned, set by the step when it builds the check. None on checks
+    # built before reasons were recorded, or built from a bare detail: see why().
+    reason: Reason | None = None
+
+    def why(self) -> Reason | None:
+        """The check's reason: the one recorded, else from its status and detail."""
+        if self.status not in (Status.FAILED, Status.WARNING):
+            return None
+        return self.reason or reason_for(self.name, self.status, self.detail, self.routine)
 
     def label(self, step_id: str) -> str:
         return f"{step_id}/{self.name}"
