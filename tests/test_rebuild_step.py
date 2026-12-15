@@ -90,6 +90,7 @@ def test_pickle_checkpoint_is_rebuilt_as_safetensors(tmp_path: Path) -> None:
     assert [c.name for c in run.step("rebuild").checks] == list(CHECKS)
     assert "1 pickle to safetensors" in details(run)["rebuild"]
     assert "3 tensor(s) in 1 file(s) unchanged" in details(run)["tensors"]
+    assert "canonical form" not in details(run)["tensors"]
     [file] = run.rebuilt
     out = tmp_path / "quarantine" / "rebuilt" / "model.safetensors"
     assert file.path == "model.safetensors"
@@ -186,6 +187,11 @@ def test_hidden_gguf_data_is_cleared_and_warned_about(tmp_path: Path) -> None:
     source = gguf(tmp_path / "m.gguf", [("q", (64,), 8, blocks)], trailing=b"more")
     run = rebuild(tmp_path, make_run(tmp_path, {"m.gguf": source}))
     assert statuses(run)["tensors"] is Status.PASSED
+    # The bytes under the zero scale changed, so "unchanged" is said of values only.
+    assert details(run)["tensors"].endswith(
+        "; the 1 GGUF file(s) compared in canonical form (hidden bytes cleared, see "
+        "canonical), not byte for byte"
+    )
     assert statuses(run)["canonical"] is Status.WARNING
     detail = details(run)["canonical"]
     assert "1 block(s) held data under a zero scale" in detail
@@ -377,3 +383,22 @@ def test_leftover_quants_under_a_zero_sub_scale_are_a_note(tmp_path: Path) -> No
         "1 block(s) had leftover quants under a zero sub-scale, cleared"
         in (details(run)["canonical"])
     )
+
+
+def test_an_onnx_graph_that_changed_in_the_rebuild_fails() -> None:
+    from lazaret_ml.runs import Status
+    from lazaret_ml.steps.rebuild import _tensors_outcome
+
+    tensors = {"w": ["FLOAT", [4], "a" * 64]}
+
+    def results(source: str | None, rebuilt: str | None, read_back: str | None) -> Any:
+        before = {"m.onnx": {"ok": True, "tensors": tensors, "structure": source}}
+        reported = {"m.onnx": {"ok": True, "tensors": tensors, "structure": rebuilt}}
+        after = {"m.onnx": {"ok": True, "tensors": tensors, "structure": read_back}}
+        return _tensors_outcome(before, after, reported)
+
+    assert results("g", "g", "g").status is Status.PASSED
+    for case in (("g", "g", "h"), ("g", "h", "h"), ("g", "g", None), (None, None, None)):
+        outcome = results(*case)
+        assert outcome.status is Status.FAILED, case
+        assert "the graph differs from the source's" in outcome.detail

@@ -5,6 +5,37 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The weight diff counted byte coverage on the fine-tune's side only, so a small model
+  missing the base's largest tensor could pass as derived from it. Coverage is now counted
+  by tensors and by bytes on both sides, tensors with NaN or infinite values no longer
+  count as compared, and a pass says the weights are close to the base, not that they
+  were trained from it.
+- The ONNX rebuild compares a digest of the whole graph from the source, the rebuild and
+  the read-back, not only tensor hashes and one test run.
+- The weight diff counts coverage in bytes as well as tensors, compares tensors of
+  other dtypes byte for byte, never calls a dtype change identical, and no longer reports
+  an all-zero base tensor as NaN.
+- The weight diff said a model was "derived from" a base when it held a few of the base's
+  tensors, and "identical to the base" when it compared only some. Lineage now counts
+  coverage on both sides, base tensors missing from the model are a warning, and
+  "identical" is said only of the same complete set.
+- The GPU test reported "not applicable" for a model that had both GGUF and safetensors
+  weights, and left a GGUF-only model waiting on a GPU when no provider was set. It now
+  tests the safetensors variant, lists the GGUF files it did not load as a warning,
+  binds only the tested files, and decides applicability before the provider.
+- The ONNX load test only showed a rebuilt model runs. The original is now run on the
+  same inputs and the outputs must be equal; a difference fails. A model whose inputs
+  cannot be made up is a routine "not run" warning, apart from a run that crashed.
+- The GGUF tensor check said tensor hashes were unchanged while the bytes under a zero
+  scale had changed. It now says GGUF tensors are compared in canonical form.
+- A chat template matched a known family's once all whitespace was dropped, so a
+  template with a changed string or extra output passed as known. A family match now
+  needs the same bytes, or the same rendered output for fixed test conversations.
+  `known_templates.json` entries gain a `render_sha256`; rebuild it with
+  `scripts/known-templates.py`.
+
 ## [0.47.0] - 2026-12-15
 
 ### Fixed

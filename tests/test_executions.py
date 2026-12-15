@@ -187,3 +187,37 @@ def test_where_a_step_ran_does_not_make_evidence_stale(tmp_path: Path) -> None:
         step="code-review", status="failed", at=run.created_at, policy="q" * 64
     )
     assert provenance.stale_evidence(run, "p" * 64) == []  # failed: nothing it claims
+
+
+def mixed_run(tmp_path: Path) -> Any:
+    from test_promote import WEIGHTS
+
+    run = ready_run(tmp_path)
+    original = run.rebuilt[0]
+    run.rebuilt.append(original.model_copy(update={"path": "other.gguf", "format": "gguf"}))
+    (tmp_path / "quarantine" / "rebuilt" / "other.gguf").write_bytes(WEIGHTS)
+    return run
+
+
+def test_a_gguf_beside_safetensors_does_not_stop_the_test(tmp_path: Path, key: Path) -> None:
+    run = mixed_run(tmp_path)
+    found = gpu(tmp_path, run, FakeHost())
+    assert found["load"][0] is Status.PASSED
+    assert found["variants"][0] is Status.WARNING
+    assert found["variants"][1].startswith("not loaded: other.gguf (GGUF weights)")
+    record = run.executions["gpu-test"]
+    assert "other.gguf" not in record.inputs and set(record.not_covered) == {"other.gguf"}
+    run.sign_off("reviewer", "the GGUF copy is checked by its own scan")
+    promote(tmp_path, run, config_for(tmp_path, key, ["reviewer"]))
+    assert run.promoted is not None, run.step("promote").checks
+
+
+def test_a_gguf_only_model_is_not_applicable_without_a_gpu(tmp_path: Path) -> None:
+    run = ready_run(tmp_path)
+    run.rebuilt[0].path = "model.gguf"
+    found = gpu(tmp_path, run, FakeHost(), provider="none")
+    assert found["machine"][0] is Status.WARNING and "not applicable" in found["machine"][1]
+    # A model the test can load still waits for a provider.
+    waiting = ready_run(tmp_path)
+    assert gpu(tmp_path, waiting, FakeHost(), provider="none") == {}
+    assert waiting.step("gpu-test").status is Status.PENDING

@@ -27,10 +27,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 import re
 import secrets
 import signal
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -55,8 +56,11 @@ def sha256_text(text: str) -> str:
 
 
 def normalize(text: str) -> str:
-    """Whitespace normalised for comparing templates: all whitespace is dropped. Templates
-    that differ only in whitespace can differ only in the whitespace they output."""
+    """All whitespace dropped: a coarse key for finding a known template that may be the
+    same. Not proof of anything: whitespace inside a string literal changes the output,
+    and dropping it can join two names into one (``not x`` and ``notx``). A template that
+    matches a known one only after this is a family template only if it also renders the
+    test conversations to the same bytes (``outputs_sha256``)."""
     return "".join(text.split())
 
 
@@ -281,25 +285,32 @@ class Conversation:
         return found
 
 
-def conversations() -> list[Conversation]:
-    """Test conversations with new random texts on every call, each text unique."""
+def conversations(seed: int | None = None) -> list[Conversation]:
+    """Test conversations with new random texts on every call, each text unique. With a
+    ``seed``, the same texts every time, for comparing two templates' output."""
     used: set[str] = set()
+    fixed = random.Random(seed) if seed is not None else None  # noqa: S311 (not a secret)
+
+    def choice(items: Sequence[str]) -> str:
+        return fixed.choice(items) if fixed is not None else secrets.choice(items)
 
     def tag() -> str:
-        while (value := secrets.token_hex(4)) in used:
-            pass
+        while True:
+            value = f"{fixed.getrandbits(32):08x}" if fixed is not None else secrets.token_hex(4)
+            if value not in used:
+                break
         used.add(value)
         return value
 
     def text() -> str:
-        words = " ".join(secrets.choice(FILLER) for _ in range(3))
+        words = " ".join(choice(FILLER) for _ in range(3))
         return f"{words} {tag()}"
 
     def m(role: str) -> dict[str, str]:
         return {"role": role, "content": text()}
 
     def ident() -> str:
-        return f"{secrets.choice(FILLER)}_{tag()}"
+        return f"{choice(FILLER)}_{tag()}"
 
     long = [m("system")]
     for _ in range(6):
@@ -381,6 +392,43 @@ def _environment(dates: list[str]) -> tuple[Any, type[Exception]]:
     return env, Refused
 
 
+# The fixed conversations whose rendered bytes are compared with a known template's.
+COMPARE_SEED = 20261215
+
+
+def outputs_digest(
+    template: Any,  # noqa: ANN401 (a compiled Jinja template)
+    variables: dict[str, str],
+    refused: type[BaseException],
+    limit: Callable[[int], Any] = _time_limit,
+) -> str:
+    """A hash of what the template renders for the fixed test conversations, in order:
+    each output, or why there is none. Two templates with the same hash render the same
+    bytes for these conversations."""
+    outcomes: list[list[str]] = []
+    for conversation in conversations(COMPARE_SEED):
+        try:
+            with limit(RENDER_SECONDS):
+                output = template.render(
+                    messages=conversation.messages,
+                    add_generation_prompt=conversation.generation_prompt,
+                    tools=conversation.tools,
+                    documents=None,
+                    **variables,
+                )
+        except refused as exc:
+            outcomes.append(["refused", str(exc)])
+            continue
+        except RenderTimeout:
+            outcomes.append(["error", "timeout"])
+            continue
+        except Exception as exc:
+            outcomes.append(["error", type(exc).__name__])
+            continue
+        outcomes.append(["output", output[:MAX_OUTPUT_CHARS]])
+    return sha256_text(json.dumps(outcomes, ensure_ascii=False))
+
+
 def render(
     text: str,
     variables: dict[str, str],
@@ -403,6 +451,7 @@ def render(
         template = env.from_string(text)
     except TemplateError as exc:
         report["errors"].append(f"does not compile: {exc}"[:300])
+        report["outputs_sha256"] = ""
         return report
     for conversation in conversations():
         dates.clear()
@@ -440,6 +489,7 @@ def render(
         )
         report["missing"].extend(missing)
         report["extra"].extend(extra)
+    report["outputs_sha256"] = outputs_digest(template, variables, refused, limit)
     report["errors"] = list(dict.fromkeys(report["errors"]))
     report["refused"] = list(dict.fromkeys(report["refused"]))
     report["missing"] = list(dict.fromkeys(report["missing"]))

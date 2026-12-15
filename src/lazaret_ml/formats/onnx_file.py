@@ -1002,18 +1002,47 @@ def _strip_docs(value: Any) -> int:  # noqa: ANN401 - walks any decoded message
     return count
 
 
+# Where a tensor's bytes are kept, and comments: the rebuild may change these and nothing
+# else. Everything left is the graph: nodes, attributes, inputs, outputs, opsets, metadata,
+# tensor names, types and shapes.
+_PAYLOAD_KEYS = frozenset({"doc_string", "raw_data", "external_data", "data_location"})
+
+
+def _structure(value: Any, model: Model) -> Any:  # noqa: ANN401 - walks any decoded message
+    if isinstance(value, dict):
+        return {k: _structure(v, model) for k, v in sorted(value.items()) if k not in _PAYLOAD_KEYS}
+    if isinstance(value, list):
+        return [_structure(v, model) for v in value]
+    if isinstance(value, Span):
+        return "sha256:" + hashlib.sha256(model.data(value)).hexdigest()
+    if isinstance(value, bytes | bytearray | memoryview):
+        return "sha256:" + hashlib.sha256(bytes(value)).hexdigest()
+    if isinstance(value, float) and not math.isfinite(value):
+        return repr(value)
+    return value
+
+
+def structure_digest(model: Model) -> str:
+    """A digest of everything in the model except where tensor bytes are kept and doc
+    strings: the same digest before and after the rebuild means the same graph. Tensor
+    values are compared separately, by their hashes."""
+    shape = _structure(model.proto, model)
+    return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()
+
+
 def write_canonical(
     model: Model, rel: str, root: Path, files: Mapping[str, int], dst: Path, data_dst: Path
-) -> tuple[dict[str, list[Any]], dict[str, int]]:
+) -> tuple[dict[str, list[Any]], dict[str, int], str]:
     """Write ``model`` (repo path ``rel`` under ``root``) again in canonical form.
 
     Doc strings are dropped. If the model keeps data outside the file, every tensor of at
     least :data:`DATA_THRESHOLD` bytes goes into one new file, ``data_dst``, packed in the
     order the model lists them; smaller ones go inline. Returns the hash of every tensor
-    read and what was cleaned up."""
+    read, what was cleaned up, and the source's :func:`structure_digest`."""
     report = inspect(model, rel, files)
     if report.errors:
         raise OnnxError(report.errors[0])
+    structure = structure_digest(model)
     external = any(t.external for t in report.tensors)
     hashes: dict[str, list[Any]] = {}
     offset = 0
@@ -1047,14 +1076,14 @@ def write_canonical(
         "hidden_bytes": sum(report.hidden.values()),
         "unused_initializers": len(report.unused),
     }
-    return hashes, cleanup
+    return hashes, cleanup, structure
 
 
 def verify_canonical(
     path: Path, rel: str, root: Path, files: Mapping[str, int]
-) -> tuple[dict[str, list[Any]], list[str]]:
-    """Read a rebuilt model back strictly. Returns its tensor hashes and any way it is
-    not canonical."""
+) -> tuple[dict[str, list[Any]], list[str], str]:
+    """Read a rebuilt model back strictly. Returns its tensor hashes, any way it is not
+    canonical, and its :func:`structure_digest`."""
     model = parse(path)
     try:
         report = inspect(model, rel, files)
@@ -1065,6 +1094,7 @@ def verify_canonical(
         if docs:
             problems.append(f"{docs} doc string(s) left in")
         hashes = {t.key: hash_entry(t, tensor_bytes(model, t, root)) for t in report.tensors}
+        structure = structure_digest(model)
     finally:
         model.close()
-    return hashes, problems
+    return hashes, problems, structure

@@ -172,7 +172,17 @@ def test_generation_tag_parses() -> None:
 
 def test_clean_render() -> None:
     report = render(CHATML, {}, TOKENS)
+    digest = report.pop("outputs_sha256")
     assert report == {"rendered": 5, "refused": [], "errors": [], "extra": [], "missing": []}
+    # The comparison hash uses fixed conversations, so it is the same on every render.
+    assert render(CHATML, {}, TOKENS)["outputs_sha256"] == digest
+    assert render(CHATML + " ", {}, TOKENS)["outputs_sha256"] != digest
+
+
+def test_seeded_conversations_repeat() -> None:
+    first, second = conversations(7), conversations(7)
+    assert [c.messages for c in first] == [c.messages for c in second]
+    assert [c.messages for c in first] != [c.messages for c in conversations(8)]
 
 
 def test_message_texts_are_random_and_unique() -> None:

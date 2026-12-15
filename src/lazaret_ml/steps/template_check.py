@@ -82,12 +82,39 @@ class _Template:
 
 
 @cache
-def known_templates() -> dict[str, dict[str, str]]:
-    """Known family templates, by whitespace-normalised hash."""
+def known_templates() -> list[dict[str, str]]:
+    """Known family templates: exact hash, whitespace-normalised hash, and (when the data
+    has it) the hash of what the template renders for the test conversations."""
     text = (package_files("lazaret_ml") / "data" / "known_templates.json").read_text(
         encoding="utf-8"
     )
-    return {entry["normalized_sha256"]: entry for entry in json.loads(text)}
+    entries: list[dict[str, str]] = json.loads(text)
+    return entries
+
+
+def family_match(template: _Template) -> tuple[dict[str, str] | None, str]:
+    """The known template this one is, and a note when it only looks like one.
+
+    The same bytes as a known template, or the same once whitespace is dropped and the
+    same rendered output for every test conversation. A template that matches only
+    without whitespace is not a family template: whitespace in a string literal changes
+    what it outputs, and dropping it can join two names into one."""
+    known = known_templates()
+    for entry in known:
+        if entry["sha256"] == template.sha256:
+            return entry, ""
+    rendered = str(template.render.get("outputs_sha256") or "")
+    near = [e for e in known if e["normalized_sha256"] == template.normalized]
+    for entry in near:
+        if rendered and entry.get("render_sha256") == rendered:
+            return entry, ""
+    if near:
+        entry = near[0]
+        return None, (
+            f"differs from the known {entry['family']} template ({entry['repo']}) in "
+            "whitespace, and is not shown to render the same: review it"
+        )
+    return None, ""
 
 
 def read_allowlist(path: Path | None) -> set[str]:
@@ -312,21 +339,20 @@ def _judge(
     except (OSError, ValueError) as exc:
         problems.append(f"setup: cannot read templates.allowlist: {exc}")
         allowed = set()
-    known = known_templates()
     for template in templates:
+        family, near = family_match(template)
         if template.sha256 in base:
             template.verdict, template.detail = (
                 "base",
                 f"same as base model {base[template.sha256]}",
             )
-        elif template.normalized in known:
-            entry = known[template.normalized]
+        elif family is not None:
             template.verdict = "family"
-            template.detail = f"known {entry['family']} template ({entry['repo']})"
+            template.detail = f"known {family['family']} template ({family['repo']})"
         elif template.sha256 in allowed:
             template.verdict, template.detail = "allowlist", "approved before"
         else:
-            template.verdict, template.detail = "new", "new template"
+            template.verdict, template.detail = "new", near or "new template"
         template.hard = [
             str(e) for e in template.render.get("errors", []) if str(e).startswith(HARD_RENDER)
         ]

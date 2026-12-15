@@ -418,9 +418,12 @@ def _make_bundle(
         # The GPU test must have loaded exactly these bytes, or its result is about
         # another model.
         staged = {f.path: f.sha256 for f in files}
-        if tested.inputs != staged:
-            differ = sorted(set(staged.items()) ^ set(tested.inputs.items()))
-            names = sorted({path for path, _ in differ})
+        # Every staged file was loaded with these bytes, or is listed as another variant
+        # the test did not load (which its warning had signed off).
+        loaded = {k: v for k, v in staged.items() if k not in tested.not_covered}
+        if tested.inputs != loaded or not set(tested.not_covered) <= set(staged):
+            differ = sorted(set(loaded.items()) ^ set(tested.inputs.items()))
+            names = sorted({path for path, _ in differ} | (set(tested.not_covered) - set(staged)))
             record(
                 "files",
                 _Outcome(Status.FAILED, "the GPU test ran on other files: " + _listed(names)),

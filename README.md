@@ -17,7 +17,7 @@ promotion.
 4. Chat template and tokenizer check
 5. Weight diff against the base model, for fine-tunes
 6. Behaviour test on a throwaway GPU machine
-7. Rebuild: pickle to safetensors, GGUF in canonical form, tensor hashes unchanged
+7. Rebuild: pickle to safetensors, GGUF in canonical form, tensor values unchanged
 8. Sign, write a CycloneDX ML-BOM manifest, and promote
 
 ## Status
@@ -201,11 +201,19 @@ sign-off. The same policy decides whether a PEFT adapter's base is compared with
 Every chat template in the model (`tokenizer_config.json`, `chat_template.jinja`,
 `chat_template.json`, `additional_chat_templates/`, GGUF metadata) is checked in the sandbox.
 A template passes if it is a trusted base model's template (see Base models above), a
-known family's template once whitespace is ignored, or on the approved list in
-`templates.allowlist`. The known templates (`src/lazaret_ml/data/known_templates.json`) are
-built by `scripts/known-templates.py` from pinned official repos of DeepSeek, Falcon, Gemma,
+known family's template, or on the approved list in `templates.allowlist`. The known
+templates (`src/lazaret_ml/data/known_templates.json`) are built by
+`scripts/known-templates.py` from pinned official repos of DeepSeek, Falcon, Gemma,
 Granite, Hermes, Llama, Mistral, OLMo, Phi, Qwen, SmolLM, StableLM, Yi and Zephyr models.
-Anything else is a warning that needs sign-off.
+A known family's template means the same bytes, or the same once whitespace is dropped
+and the same rendered output, byte for byte, for a fixed set of test conversations.
+This compares text, not token IDs: the same text becomes the same token IDs only with
+the same tokenizer, which the tokenizer check below compares with the base's separately.
+Dropping whitespace alone proves nothing: a space inside a string or in the text changes
+what the template outputs, and dropping it can join two names into one. A template that
+matches only without whitespace and renders differently, or whose known entry has no
+render hash yet, is listed as "differs ... in whitespace" and needs sign-off. Anything
+else is a warning that needs sign-off.
 
 Every template is also linted and test-rendered. The lint uses gguf-radar's template analyser
 plus Lazaret's own rules: no loading other templates, no private attributes, no names that
@@ -285,8 +293,29 @@ container with quarantine read-only. Then `base/` is deleted.
   bases over `weight_diff.max_base_gb` (80 by default). Leaving `base_model` out of a card
   therefore does not skip the diff quietly.
 
-These are heuristics. They catch a model that is not what it claims, and narrow edits; they
-do not rule out a backdoor spread thinly over every layer.
+- `lineage` counts coverage on both sides, by tensor count and by bytes (each side in its
+  own dtype): the model's tensors and bytes that were compared, and the base's. Compared
+  means float tensors read as finite values, or other tensors whose bytes are equal;
+  tensors with another shape, missing on one side, with NaN or infinite values, or of
+  another dtype with changed bytes do not count. All four shares must reach the minimum,
+  since one embedding can hold most of a model on either side; an empty side counts as
+  0%. A pass says the weights are close to the named base. That is evidence of lineage,
+  not proof of how the model was trained. Base tensors missing from the model are a
+  warning in `changes`.
+- `diff` reports coverage by count and by bytes. Float tensors (F64, F32, F16, BF16) are
+  compared as values; shared tensors of other dtypes (integer, 8-bit float, ...) are
+  compared byte for byte, and a change in their bytes is a warning. A tensor whose dtype
+  differs between the two (say F32 against BF16) is compared as values and reported; NaN
+  or infinite values, and tensors that are all zeros on one side (where a relative change
+  is undefined), are listed separately, so a trained bias that started at zero is not
+  mistaken for a NaN.
+- "Identical to the base" is said only when the two hold the same complete set of
+  tensors, every one compared, with the same dtype, and unchanged.
+
+These are heuristics with fixed thresholds. They catch a model that is not what it
+claims, and narrow edits like the ones above; they are not backdoor detection, and do not
+rule out a backdoor spread thinly over every layer, or one trained in with a small
+change.
 
 ## GPU test
 
@@ -315,16 +344,22 @@ no credentials: provider tokens stay on this machine. Lazaret makes two SSH keys
 session, a login key and the machine's own host key, which it hands over in the boot
 config, so the first connection checks a known key. The boot config also schedules a
 shutdown after `gpu_test.max_minutes` (90 by default; on AWS the instance then
-terminates). The files are hashed on the machine and must match the promoted set exactly.
+terminates). The files are hashed on the machine and must match the promoted set exactly,
+except for GGUF files beside safetensors weights, which the test does not load.
 The serving image is pinned by digest (`vllm/vllm-openai:v0.35.0` or
 `lmsysorg/sglang:v1.0.0` by default) and runs with the GPU, no network, a read-only root
 filesystem and the model mounted read-only, with remote code off.
 
-- `machine`: a working GPU. GGUF weights or a model without `config.json` are "not
-  applicable", a warning that needs sign-off.
-- `files`: exactly the promoted files, with their hashes.
+- `machine`: a working GPU. A model with no loadable Hugging Face safetensors variant
+  (GGUF only, or no `config.json`) is "not applicable", a warning that needs sign-off.
+  That is decided before the provider is: such a model is not left waiting for a GPU.
+- `variants`: when GGUF weights sit beside safetensors weights, the safetensors variant is
+  tested and the GGUF files are listed as not loaded, a warning that needs sign-off.
+- `files`: exactly the files of the tested variant, with their hashes.
 - `load`: the engine loaded the model.
-- `prompts`: every prompt got an answer; an empty one is a warning.
+- `prompts`: every prompt got an answer; an empty one is a warning. This is a smoke test:
+  it shows the model loads and generates from these files. It says nothing about how the
+  model behaves, and is not a test for backdoors or harmful output.
 - `activity`: only the loopback interface, and only Python, the compilers Triton
   calls and `uname` ran in the container. Anything else fails. Programs are watched from the host:
   while the container runs, `bpftrace` records every program started on the machine with
@@ -395,9 +430,22 @@ Every weight file is written again by Lazaret, in a sandbox, under `quarantine/r
   external bytes no tensor used are a warning that needs sign-off.
 - Each rebuilt ONNX model is then loaded in onnxruntime (CPU only, no custom op libraries),
   in its own container with quarantine read-only, and run once with inputs of zeros (ones
-  for an attention mask). A model that does not load fails the run; one that loads but
-  whose test run fails is a warning that needs sign-off. onnxruntime's built-in telemetry
-  is turned off in the worker image.
+  for an attention mask). The original model is run on the same inputs, and the outputs
+  must be equal, with the same shapes and types: the rebuild moves where weights are
+  stored and must not change what the graph computes, so any difference fails. A model
+  that does not load fails the run. One that loads but whose test run fails is a warning
+  that needs sign-off; one whose inputs cannot be made up (a type Lazaret does not fill)
+  is a routine "not run" warning. onnxruntime's built-in telemetry is turned off in the
+  worker image. One run on made-up inputs shows the rebuild did not break the model; it is
+  not a proof of equivalence on every input. That comes from the `tensors` check below.
+- The `tensors` check compares every tensor's hash before and after. For ONNX it also
+  compares a digest of the whole graph with only doc strings and the place tensor bytes
+  are kept left out: nodes, attributes, inputs, outputs, opsets, metadata, tensor names,
+  types and shapes. It is taken from the source in its own container, by the rebuild,
+  and from the rebuilt file read back, and all three must agree. The same graph with the
+  same tensor values computes the same function. For GGUF, both sides
+  are hashed in canonical form, so it shows the values are unchanged, not the bytes: what
+  canonical form cleared is reported by the `canonical` check.
 
 The rebuild uses three containers, so the one that writes the rebuilt files never vouches
 for them:

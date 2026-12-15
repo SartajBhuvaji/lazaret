@@ -351,7 +351,12 @@ class FakeSandbox:
         if job["task"] == "onnx-load":
             result = self.onnx_load_result or {
                 "task": "onnx-load",
-                **onnxload.load(quarantine / "rebuilt", job["files"]),
+                **onnxload.load(
+                    quarantine / "rebuilt",
+                    job["files"],
+                    quarantine / "files",
+                    job.get("sources") or {},
+                ),
             }
             events = [Event("start", "l" * 64, "python")]
             return TaskOutput(result, monitor=MonitorReport(events=events), container_id="l" * 64)

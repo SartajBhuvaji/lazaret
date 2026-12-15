@@ -90,7 +90,12 @@ def run_gpu_test(
     gpu = config.gpu_test
     if step.status is Status.SKIPPED or run.stopped is not None or run.source.commit is None:
         return
-    if gpu.provider == "none":
+    rebuilt = run.step("rebuild").status in (Status.PASSED, Status.WARNING)
+    chosen = promoted_files(run)
+    variant, left = _variant([path for path, _ in chosen])
+    # Whether the test applies is decided before whether a GPU is configured: a model
+    # it cannot load is "not applicable" whatever the provider, never left waiting.
+    if gpu.provider == "none" and (not rebuilt or variant):
         return  # stays pending, which blocks promotion
     step.status = Status.RUNNING
     step.checks = []
@@ -102,16 +107,15 @@ def run_gpu_test(
         data = {"step": "gpu-test", "status": status, "at": datetime.now(UTC), **fields}
         run.executions["gpu-test"] = Execution.model_validate(data)
 
-    if run.step("rebuild").status not in (Status.PASSED, Status.WARNING):
+    if not rebuilt:
         for name in CHECKS:
             record(name, Status.FAILED, "not run: the rebuild did not pass")
         executed("not-run", detail="the rebuild did not pass")
         step.finish()
         return
 
-    chosen = promoted_files(run)
-    not_applicable = _not_applicable([path for path, _ in chosen])
-    if not_applicable:
+    if not variant:
+        not_applicable = _not_applicable([path for path, _ in chosen]) or "no loadable variant"
         executed("inapplicable", detail=not_applicable)
         record(
             "machine",
@@ -122,10 +126,22 @@ def run_gpu_test(
         )
         step.finish()
         return
+    if left:
+        # Another variant next to the one tested (GGUF beside safetensors): the tested one
+        # still runs; the rest is listed, and needs sign-off.
+        record(
+            "variants",
+            Status.WARNING,
+            f"not loaded: {', '.join(sorted(left))} ({_not_applicable(sorted(left)) or 'other format'}); "
+            "the GPU test loaded the safetensors variant; needs sign-off",
+            routine=True,
+        )
 
     try:
         files = [
-            (path, quarantine / source, _sha256(quarantine / source)) for path, source in chosen
+            (path, quarantine / source, _sha256(quarantine / source))
+            for path, source in chosen
+            if path in variant
         ]
     except OSError as exc:
         for name in CHECKS:
@@ -165,9 +181,20 @@ def run_gpu_test(
         images=[ExecutedImage(role="serving", ref=job.image, digest=image_digest(job.image))],
         tools={"engine": job.engine, "gpus": str(job.gpus)},
         inputs={path: sha256 for path, _, sha256 in files},
+        not_covered={path: "another variant (GGUF)" for path in sorted(left)},
     )
     _judge(session, job, record)
     step.finish()
+
+
+def _variant(paths: list[str]) -> tuple[set[str], set[str]]:
+    """The files of the Hugging Face safetensors variant (everything but GGUF weights),
+    if that variant can be loaded, and the GGUF files left beside it."""
+    gguf = {p for p in paths if p.lower().endswith(".gguf")}
+    rest = [p for p in paths if p not in gguf]
+    if _not_applicable(rest) is not None:
+        return set(), gguf
+    return set(rest), gguf
 
 
 def _not_applicable(paths: list[str]) -> str | None:

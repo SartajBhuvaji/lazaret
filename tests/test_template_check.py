@@ -81,12 +81,28 @@ def details(run: RunState) -> dict[str, str]:
     return {c.name: c.detail for c in run.step("template").checks}
 
 
+def known_entry(template: str, family: str, repo: str, rendered: bool = True) -> dict[str, str]:
+    """A known_templates.json entry for ``template``, with the hash of its test renders
+    (made with the variables tokenizer_config() gives) unless ``rendered`` is False."""
+    from lazaret_ml.worker.templates import render, render_variables
+
+    entry = {
+        "family": family,
+        "repo": repo,
+        "commit": "c" * 40,
+        "sha256": sha256_text(template),
+        "normalized_sha256": sha256_text(normalize(template)),
+    }
+    if rendered:
+        variables = render_variables(json.loads(tokenizer_config(template)))
+        entry["render_sha256"] = render(template, variables, set())["outputs_sha256"]
+    return entry
+
+
 @pytest.fixture
 def known_chatml(monkeypatch: pytest.MonkeyPatch) -> None:
-    entry = {"family": "ChatML", "repo": "org/chatml-model", "commit": "c" * 40}
-    monkeypatch.setattr(
-        template_check, "known_templates", lambda: {sha256_text(normalize(CHATML)): entry}
-    )
+    entry = known_entry(CHATML, "ChatML", "org/chatml-model")
+    monkeypatch.setattr(template_check, "known_templates", lambda: [entry])
 
 
 def test_no_template_files(tmp_path: Path) -> None:
@@ -104,23 +120,64 @@ def test_tokenizer_without_a_template(tmp_path: Path) -> None:
 
 
 def test_known_family_passes(tmp_path: Path, known_chatml: None) -> None:
-    # Whitespace differences do not matter for a family match.
-    spaced = CHATML.replace("{% endfor %}", "{% endfor %}\n   ")
     sandbox = FakeSandbox()
-    run = check(tmp_path, {"tokenizer_config.json": tokenizer_config(spaced)}, sandbox=sandbox)
+    run = check(tmp_path, {"tokenizer_config.json": tokenizer_config(CHATML)}, sandbox=sandbox)
     assert statuses(run) == dict.fromkeys(CHECKS, Status.PASSED), details(run)
     assert "known ChatML template (org/chatml-model)" in details(run)["match"]
     assert run.templates[0].verdict == "family"
     assert sandbox.read_only_jobs == ["selftest", "templates"]
 
 
+@pytest.mark.parametrize(
+    "same",
+    [
+        CHATML.replace("{% endfor %}", "{%   endfor   %}"),  # inside a tag
+        CHATML.replace("{% endfor %}", "{% endfor %}\n   "),  # trimmed, as Transformers does
+    ],
+)
+def test_whitespace_that_does_not_change_the_output_still_matches(
+    tmp_path: Path, known_chatml: None, same: str
+) -> None:
+    run = check(tmp_path, {"tokenizer_config.json": tokenizer_config(same)})
+    assert run.templates[0].verdict == "family", details(run)
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        CHATML.replace("<|im_end|>\n", "<|im_end|> \n"),  # outputs an extra space
+        CHATML.replace("<|im_start|>assistant", "<|im_start|> assistant"),  # in the text
+    ],
+)
+def test_whitespace_that_changes_the_output_is_not_the_family(
+    tmp_path: Path, known_chatml: None, changed: str
+) -> None:
+    """These used to match the family once all whitespace was dropped."""
+    run = check(tmp_path, {"tokenizer_config.json": tokenizer_config(changed)})
+    assert run.templates[0].verdict == "new"
+    assert "differs from the known ChatML template (org/chatml-model) in whitespace" in (
+        run.templates[0].detail
+    )
+    assert statuses(run)["match"] is Status.WARNING
+
+
+def test_without_a_render_hash_only_the_exact_template_matches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = known_entry(CHATML, "ChatML", "org/chatml-model", rendered=False)
+    monkeypatch.setattr(template_check, "known_templates", lambda: [entry])
+    inside = CHATML.replace("{% endfor %}", "{%   endfor   %}")
+    assert (
+        check(tmp_path, {"tokenizer_config.json": tokenizer_config(inside)}).templates[0].verdict
+        == "new"
+    )
+
+
 def test_known_family_with_a_default_prompt_needs_no_render_review(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    entry = {"family": "Chatty", "repo": "org/chatty", "commit": "c" * 40}
-    monkeypatch.setattr(
-        template_check, "known_templates", lambda: {sha256_text(normalize(ALWAYS)): entry}
-    )
+    entry = known_entry(ALWAYS, "Chatty", "org/chatty")
+    monkeypatch.setattr(template_check, "known_templates", lambda: [entry])
     run = check(tmp_path, {"tokenizer_config.json": tokenizer_config(ALWAYS)})
     assert statuses(run)["render"] is Status.PASSED
     assert "not needed" in details(run)["render"]
@@ -341,8 +398,8 @@ def test_known_templates_cover_common_small_chat_models() -> None:
 def test_known_templates_file_is_well_formed() -> None:
     known = template_check.known_templates()
     assert len(known) >= 10
-    for digest, entry in known.items():
-        assert len(digest) == 64
+    for entry in known:
+        assert len(entry["normalized_sha256"]) == 64 and len(entry["sha256"]) == 64
         assert {"family", "repo", "commit", "path", "name", "sha256"} <= set(entry)
         assert len(entry["commit"]) == 40
 
