@@ -7,8 +7,38 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- `docs/evaluation-roadmap.md`: how the evaluation would have to change before it could
-  say anything about backdoors in the weights, following Yan et al. (EMNLP 2025).
+- `docs/migration.md`: what to change when upgrading past the review fixes.
+
+### Fixed
+
+- Upgrade notes for the fourth round of review fixes to status records.
+- Upgrade notes for the latest review fixes to status records and scanner results.
+- The ONNX load test cut onnxruntime's error at 300 characters with the full model
+  path in front, so in a long folder the reason a model was refused was lost. Paths are
+  now shortened before the error is bounded, a long error keeps its start and end, and
+  onnxruntime's status code is recorded on its own.
+
+## [0.50.0] - 2026-12-15
+
+### Added
+
+- Status records beside a promoted folder: `lazaret revoke` and `lazaret rescan --record`
+  publish signed, write-once records, and `verify` checks them with the status keys,
+  maximum ages and required rescans in the consumer policy. `--report-only` turns
+  missing or stale evidence into a warning; a trusted revocation always fails.
+- The manifest carries each signed approval's statement and signature, and
+  `signed_approvals` now checks them with the consumer's own `approver_keys` instead of
+  trusting the gate's `signed` flag.
+- `lazaret verify --policy FILE`: the consumer's own rules (no warnings, forbidden
+  checks, approver count, signed approvals, steps that must pass, file kinds), checked
+  against the signed manifest. The manifest records each approval's approver, the
+  warnings it covers and whether it was signed.
+- Team mode: approvals signed with each reviewer's own Ed25519 key
+  (`approvals.keys`, `lazaret approver-key`, `LAZARET_APPROVER_KEY`). Only signed
+  approvals count toward promotion there.
+- `download.max_total_gb` and a free disk check before step 2 fetches anything.
+- A data-flow table in the README: what leaves the machine and what the host reads.
+
 ### Changed
 
 - `request` and `status` exit 1 when the run failed, stopped or was rejected (they
@@ -21,29 +51,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - `storage.quarantine_bucket` is optional and unused.
 - The CPU sandbox is closed after the rebuild, before the GPU test and promotion.
 
-### Added
-
-- Status records beside a promoted folder: `lazaret revoke` and `lazaret rescan --record`
-  publish signed, write-once records, and `verify` checks them with the status keys,
-  maximum ages and required rescans in the consumer policy. `--report-only` turns
-  missing or stale evidence into a warning; a trusted revocation always fails.
-- The manifest carries each signed approval's statement and signature, and
-  `signed_approvals` now checks them with the consumer's own `approver_keys` instead of
-  trusting the gate's `signed` flag.
-- `docs/migration.md`: what to change when upgrading past the review fixes.
-- `lazaret verify --policy FILE`: the consumer's own rules (no warnings, forbidden
-  checks, approver count, signed approvals, steps that must pass, file kinds), checked
-  against the signed manifest. The manifest records each approval's approver, the
-  warnings it covers and whether it was signed.
-- Team mode: approvals signed with each reviewer's own Ed25519 key
-  (`approvals.keys`, `lazaret approver-key`, `LAZARET_APPROVER_KEY`). Only signed
-  approvals count toward promotion there.
-- `download.max_total_gb` and a free disk check before step 2 fetches anything.
-- A data-flow table in the README: what leaves the machine and what the host reads.
-
 ### Fixed
 
-- Upgrade notes for the fourth round of review fixes to status records.
 - A clean rescan entry counted for `require_rescan` whatever files it listed, and a later
   clean rescan of other files cleared a finding. Entries now count only if they list
   verified files, each once, and every file the gate's coverage rule has that scanner
@@ -53,7 +62,6 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - A clean run of one of Lazaret's own checks could not clear that check's earlier
   finding. It now does, when it finished; a check that had nothing to apply to is left
   out of status records.
-- Upgrade notes for the latest review fixes to status records and scanner results.
 - Status records could not tell a scanner that had nothing to scan from one that ran
   clean, so an inapplicable scanner met `require_rescan`. Rescan entries now record
   whether they come from a scanner or from one of Lazaret's own checks and which verified
@@ -66,19 +74,6 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   time zone; evidence more than five minutes ahead of the clock, or a rescan dated after
   its record, cannot show freshness or clear a finding, and the publisher refuses to write
   such a rescan. Revocations still count however they are dated.
-- A scanner that found something and also could not finish kept only one of the two: a
-  warning was dropped behind the error, and a failing finding hid the error. Checks now
-  carry each fact with its own reason and severity. The gate still fails the check; the
-  benchmark counts the sample as detected and as a scanner error, a warning stays a
-  warning, and the per-scanner columns show `flagged+error` or `blocked+error`.
-- A scanner that found something and also could not finish its scan was recorded as a
-  scanner error only, so the finding was lost from the check and the benchmark. The
-  failing findings are now kept beside the error and the check counts as a finding. The
-  benchmark's per-scanner columns are read from reason codes, not from the wording.
-- The ONNX load test cut onnxruntime's error at 300 characters with the full model
-  path in front, so in a long folder the reason a model was refused was lost. Paths are
-  now shortened before the error is bounded, a long error keeps its start and end, and
-  onnxruntime's status code is recorded on its own.
 - `rescan --record` downloaded the model a second time and signed the hashes of that
   copy, not of the one it had verified and scanned. The record now carries the verified
   manifest digest and file hashes, a folder that did not verify gets no record, checks
@@ -90,43 +85,6 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   lists for that warning, approver names are compared case-insensitively, and a policy
   that could never be met is refused. In team mode, rescan no longer treats findings of
   an approval whose signature failed as signed off.
-- A check that could not finish, in words no rule knew (an ONNX check timing out, say),
-  was scored as a finding and got detection credit. Every step now records why each check
-  failed or warned where it builds it, a new `error` reason covers checks that did not
-  finish, and a check given no reason is `error`, never a finding. Words are read only
-  for results and runs stored before reasons were recorded; reading the committed corpus
-  results that way changes none of them.
-- The weight diff counted byte coverage on the fine-tune's side only, so a small model
-  missing the base's largest tensor could pass as derived from it. Coverage is now counted
-  by tensors and by bytes on both sides, tensors with NaN or infinite values no longer
-  count as compared, and a pass says the weights are close to the base, not that they
-  were trained from it.
-- An unfinished promotion could lose its plan: a retry that failed before writing (no
-  bucket client, a failed `describe`) dropped the plan though an earlier attempt had
-  uploaded objects, and the next attempt signed a manifest that conflicted with them. A
-  plan is now dropped only by the attempt that made it, when none of its writes landed. `--new-attempt` also needed no current evidence: it now refuses evidence from
-  another scan policy and checks before changing anything, so a refused or failed new
-  attempt keeps the first on record.
-- The ONNX rebuild compares a digest of the whole graph from the source, the rebuild and
-  the read-back, not only tensor hashes and one test run.
-- The weight diff counts coverage in bytes as well as tensors, compares tensors of
-  other dtypes byte for byte, never calls a dtype change identical, and no longer reports
-  an all-zero base tensor as NaN.
-- An unfinished promotion whose `promote` folder was lost could not be finished. A retry
-  now confirms uploaded objects in the bucket by hash and rebuilds the marker from the
-  plan; a signed file lost before upload is never rebuilt, and `promote --new-attempt`
-  signs again while keeping everything already uploaded.
-- Provenance still read the sandbox provider and review model from the config at
-  promotion, and named only the promoting Lazaret version. It now holds only what steps
-  recorded when they ran (the code review records the reviewer that answered, or that it
-  failed or was not sent), names the intake and promotion versions and the signing tool,
-  and promotion refuses a run checked under another scan policy.
-- Benchmark scoring read reasons from message text and counted the rebuild step's
-  downstream "not run" sandbox check as a setup failure; `keras-lambda-left-out` was
-  listed as refused without a detection though a finding was raised. Checks now record a
-  reason code, results files are schema 3 (detection, the defence held, and the causes of
-  a refusal kept apart, with one category per attack), and a check confirms each results
-  file agrees with itself. The committed results are rescored; still 17 of 19.
 - The web UI said a run with several warnings was not signed off when each warning had
   its approvals from different people, which the gate accepts. Review progress now
   comes from the server, by the gate's rule.
@@ -134,6 +92,37 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   a name nobody checked. It now refuses requests and says who it decides as.
 - `file://` bucket URLs were not percent-decoded, so a promoted folder with a space or
   `#` in its path could not be verified from the location Lazaret printed.
+
+## [0.49.0] - 2026-12-15
+
+### Added
+
+- `docs/evaluation-roadmap.md`: how the evaluation would have to change before it could
+  say anything about backdoors in the weights, following Yan et al. (EMNLP 2025).
+
+### Fixed
+
+- A scanner that found something and also could not finish kept only one of the two: a
+  warning was dropped behind the error, and a failing finding hid the error. Checks now
+  carry each fact with its own reason and severity. The gate still fails the check; the
+  benchmark counts the sample as detected and as a scanner error, a warning stays a
+  warning, and the per-scanner columns show `flagged+error` or `blocked+error`.
+- A scanner that found something and also could not finish its scan was recorded as a
+  scanner error only, so the finding was lost from the check and the benchmark. The
+  failing findings are now kept beside the error and the check counts as a finding. The
+  benchmark's per-scanner columns are read from reason codes, not from the wording.
+- A check that could not finish, in words no rule knew (an ONNX check timing out, say),
+  was scored as a finding and got detection credit. Every step now records why each check
+  failed or warned where it builds it, a new `error` reason covers checks that did not
+  finish, and a check given no reason is `error`, never a finding. Words are read only
+  for results and runs stored before reasons were recorded; reading the committed corpus
+  results that way changes none of them.
+- Benchmark scoring read reasons from message text and counted the rebuild step's
+  downstream "not run" sandbox check as a setup failure; `keras-lambda-left-out` was
+  listed as refused without a detection though a finding was raised. Checks now record a
+  reason code, results files are schema 3 (detection, the defence held, and the causes of
+  a refusal kept apart, with one category per attack), and a check confirms each results
+  file agrees with itself. The committed results are rescored; still 17 of 19.
 - The benchmark counted a run refused for a setup failure or a scanner crash as a
   blocked attack, and a flagged sample as neutralised even when its hidden bytes would
   be promoted. Results now keep detection, refusal and neutralisation apart, list each
@@ -141,6 +130,21 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   relabel` scores older results files again from what they stored. The committed results
   were relabelled: the defence held for 17 of 19 attack samples, not 19; the other 2
   were refused only by scanner errors.
+
+## [0.48.0] - 2026-12-15
+
+### Fixed
+
+- The weight diff counted byte coverage on the fine-tune's side only, so a small model
+  missing the base's largest tensor could pass as derived from it. Coverage is now counted
+  by tensors and by bytes on both sides, tensors with NaN or infinite values no longer
+  count as compared, and a pass says the weights are close to the base, not that they
+  were trained from it.
+- The ONNX rebuild compares a digest of the whole graph from the source, the rebuild and
+  the read-back, not only tensor hashes and one test run.
+- The weight diff counts coverage in bytes as well as tensors, compares tensors of
+  other dtypes byte for byte, never calls a dtype change identical, and no longer reports
+  an all-zero base tensor as NaN.
 - The weight diff said a model was "derived from" a base when it held a few of the base's
   tensors, and "identical to the base" when it compared only some. Lineage now counts
   coverage on both sides, base tensors missing from the model are a warning, and
@@ -160,6 +164,20 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   `known_templates.json` entries gain a `render_sha256`; rebuild it with
   `scripts/known-templates.py`.
 
+## [0.47.0] - 2026-12-15
+
+### Fixed
+
+- An unfinished promotion could lose its plan: a retry that failed before writing (no
+  bucket client, a failed `describe`) dropped the plan though an earlier attempt had
+  uploaded objects, and the next attempt signed a manifest that conflicted with them. A
+  plan is now dropped only by the attempt that made it, when none of its writes landed. `--new-attempt` also needed no current evidence: it now refuses evidence from
+  another scan policy and checks before changing anything, so a refused or failed new
+  attempt keeps the first on record.
+- An unfinished promotion whose `promote` folder was lost could not be finished. A retry
+  now confirms uploaded objects in the bucket by hash and rebuilds the marker from the
+  plan; a signed file lost before upload is never rebuilt, and `promote --new-attempt`
+  signs again while keeping everything already uploaded.
 - An upload that failed after the manifest, provenance or signature was written left the
   commit folder unfinishable: a retry signed new files that differed from those already
   in the bucket. Promotion now fixes its upload plan before the first write, saves it in
@@ -168,6 +186,16 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   writes.
 - Running `promote` again on a promoted run turned its checks into "not run" failures.
   The original result now stands.
+
+## [0.46.0] - 2026-12-15
+
+### Fixed
+
+- Provenance still read the sandbox provider and review model from the config at
+  promotion, and named only the promoting Lazaret version. It now holds only what steps
+  recorded when they ran (the code review records the reviewer that answered, or that it
+  failed or was not sent), names the intake and promotion versions and the signing tool,
+  and promotion refuses a run checked under another scan policy.
 - Provenance named the GPU test's serving image from the config at promote time, so it
   could name an engine that never ran, and claimed one for a GGUF model the test did
   not apply to. Scan, rebuild and the GPU test now record what they ran (images and
@@ -178,6 +206,11 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   and provenance left that file out of its sources. Pinned inputs are now `source:`
   components, a `dependencies` section maps each rebuilt file to all of its inputs, and
   `verify` refuses repeated or dangling refs.
+
+## [0.45.0] - 2026-12-15
+
+### Fixed
+
 - `lazaret rescan` passed a changed warning when the same check had any signed-off
   warning at promotion. Warnings are now made of findings with versioned identities
   (file and its hash, evidence, tool version, policy digest); approvals record the
@@ -196,6 +229,15 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   warnings was lost and the check only warned. Status is now decided over every finding;
   only the stored lines are capped, with a count and a digest of the rest. The fickling
   worker no longer stops at 200 findings, and one with too many to report fails.
+
+## [0.44.0] - 2026-12-15
+
+### Changed
+
+- CI and release jobs now run on Jog.
+
+### Fixed
+
 - A rejection could be lost: a pipeline process that read the run before the rejection
   and saved after it wrote the old state back. Decisions now live in an append-only,
   MAC-chained log (`decisions.jsonl`) that pipeline saves never rewrite, `run.json` carries
