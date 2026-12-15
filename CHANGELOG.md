@@ -13,6 +13,11 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   plan is now dropped only by the attempt that made it, when none of its writes landed. `--new-attempt` also needed no current evidence: it now refuses evidence from
   another scan policy and checks before changing anything, so a refused or failed new
   attempt keeps the first on record.
+- The ONNX rebuild compares a digest of the whole graph from the source, the rebuild and
+  the read-back, not only tensor hashes and one test run.
+- The weight diff counts coverage in bytes as well as tensors, compares tensors of
+  other dtypes byte for byte, never calls a dtype change identical, and no longer reports
+  an all-zero base tensor as NaN.
 - An unfinished promotion whose `promote` folder was lost could not be finished. A retry
   now confirms uploaded objects in the bucket by hash and rebuilds the marker from the
   plan; a signed file lost before upload is never rebuilt, and `promote --new-attempt`

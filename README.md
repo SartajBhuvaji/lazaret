@@ -207,6 +207,8 @@ templates (`src/lazaret_ml/data/known_templates.json`) are built by
 Granite, Hermes, Llama, Mistral, OLMo, Phi, Qwen, SmolLM, StableLM, Yi and Zephyr models.
 A known family's template means the same bytes, or the same once whitespace is dropped
 and the same rendered output, byte for byte, for a fixed set of test conversations.
+This compares text, not token IDs: the same text becomes the same token IDs only with
+the same tokenizer, which the tokenizer check below compares with the base's separately.
 Dropping whitespace alone proves nothing: a space inside a string or in the text changes
 what the template outputs, and dropping it can join two names into one. A template that
 matches only without whitespace and renders differently, or whose known entry has no
@@ -292,10 +294,19 @@ container with quarantine read-only. Then `base/` is deleted.
   therefore does not skip the diff quietly.
 
 - `lineage` counts coverage on both sides: the share of the model's tensors found in the
-  base, and the share of the base's tensors found in the model. A model holding a few of
-  the base's tensors is not "derived from" it. Base tensors missing from the model are a
-  warning in `changes`, and "identical to the base" is said only when the two hold the
-  same complete set of tensors, every one unchanged.
+  base, and the share of the base's tensors found in the model, and also the share of the
+  model's tensor bytes that were compared, since one embedding can hold most of a model.
+  A model holding a few of the base's tensors is not "derived from" it. Base tensors
+  missing from the model are a warning in `changes`.
+- `diff` reports coverage by count and by bytes. Float tensors (F64, F32, F16, BF16) are
+  compared as values; shared tensors of other dtypes (integer, 8-bit float, ...) are
+  compared byte for byte, and a change in their bytes is a warning. A tensor whose dtype
+  differs between the two (say F32 against BF16) is compared as values and reported; NaN
+  or infinite values, and tensors that are all zeros on one side (where a relative change
+  is undefined), are listed separately, so a trained bias that started at zero is not
+  mistaken for a NaN.
+- "Identical to the base" is said only when the two hold the same complete set of
+  tensors, every one compared, with the same dtype, and unchanged.
 
 These are heuristics with fixed thresholds. They catch a model that is not what it
 claims, and narrow edits like the ones above; they are not backdoor detection, and do not
@@ -421,8 +432,14 @@ Every weight file is written again by Lazaret, in a sandbox, under `quarantine/r
   that does not load fails the run. One that loads but whose test run fails is a warning
   that needs sign-off; one whose inputs cannot be made up (a type Lazaret does not fill)
   is a routine "not run" warning. onnxruntime's built-in telemetry is turned off in the
-  worker image.
-- The `tensors` check compares every tensor's hash before and after. For GGUF, both sides
+  worker image. One run on made-up inputs shows the rebuild did not break the model; it is
+  not a proof of equivalence on every input. That comes from the `tensors` check below.
+- The `tensors` check compares every tensor's hash before and after. For ONNX it also
+  compares a digest of the whole graph with only doc strings and the place tensor bytes
+  are kept left out: nodes, attributes, inputs, outputs, opsets, metadata, tensor names,
+  types and shapes. It is taken from the source in its own container, by the rebuild,
+  and from the rebuilt file read back, and all three must agree. The same graph with the
+  same tensor values computes the same function. For GGUF, both sides
   are hashed in canonical form, so it shows the values are unchanged, not the bytes: what
   canonical form cleared is reported by the `canonical` check.
 
