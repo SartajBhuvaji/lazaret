@@ -28,6 +28,10 @@ policy:
   # promoted). A base the model card names that is in neither is never compared with.
   trusted_base_orgs: [meta-llama, mistralai, Qwen, google, microsoft, HuggingFaceTB]
   trusted_bases: []
+  # With onnx allowed: which ONNX models to keep, as file name patterns. Repos often ship
+  # one model in many precisions (model_fp16.onnx, model_q4.onnx, ...); the rest are left
+  # out. ["*"] keeps them all.
+  onnx_models: [model.onnx]
 
 scan:
   # Also download and scan other runtimes' copies of the weights (ONNX, Keras, ...).
