@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-15
+
 ### Fixed
 
 - The weight diff counted byte coverage on the fine-tune's side only, so a small model
