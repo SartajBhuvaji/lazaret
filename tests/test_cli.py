@@ -446,3 +446,18 @@ def test_strict_status_needs_sign_off(config: Path, fake_hub: FakeHub) -> None:
     decision = json.loads(strict.stdout)["decision"]
     expected = {"needs-review": 3, "waiting": 4}.get(decision, EXITS[decision])
     assert strict.exit_code == expected
+
+
+def test_cpu_sandbox_is_closed_before_the_gpu_test(
+    config: Path, fake_hub: FakeHub, fake_sandbox: FakeSandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[str] = []
+
+    def close() -> None:
+        events.append("close")
+
+    monkeypatch.setattr(fake_sandbox, "close", close, raising=False)
+    monkeypatch.setattr(cli, "run_gpu_test", lambda *a, **k: events.append("gpu-test"))
+    monkeypatch.setattr(cli, "run_promote", lambda *a, **k: events.append("promote"))
+    run(config, "request", "org/model", "--json")
+    assert events[:3] == ["close", "gpu-test", "promote"]

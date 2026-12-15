@@ -204,6 +204,9 @@ def request(
                 run, settings.config, settings.secrets, hub, sandbox, quarantine
             ),
             lambda: run_rebuild(run, sandbox, quarantine, settings.config.sandbox.provider),
+            # The CPU sandbox is done: close it (a remote machine is destroyed) before the
+            # GPU test and promotion, which do not use it.
+            lambda: _close_sandbox(sandbox),
             lambda: run_gpu_test(run, settings.config, settings.secrets, quarantine, store.root),
             lambda: run_promote(
                 run,
