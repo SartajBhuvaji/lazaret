@@ -1125,3 +1125,29 @@ def test_a_review_whose_service_failed_is_recorded_as_failed() -> None:
 def test_no_code_means_the_review_did_not_apply() -> None:
     run = resolve(FakeHub())
     assert run.executions["code-review"].status == "inapplicable"
+
+
+@pytest.mark.parametrize(("private", "gated"), [(True, False), (False, True)])
+def test_private_source_is_not_sent_for_review_by_default(private: bool, gated: bool) -> None:
+    reviewer = FakeReviewer()
+    info = replace(CODE_INFO, private=private, gated=gated)
+    secrets = Secrets({"HF_TOKEN": "hf_x"})
+    run = resolve(FakeHub(info=info, small=dict(PLAIN_CODE)), reviewer=reviewer, secrets=secrets)
+    assert reviewer.seen == []  # nothing left this machine
+    status, detail = check(run, "code-review")
+    assert status is Status.WARNING
+    kind = "private" if private else "gated"
+    assert detail.startswith(f"not sent for review: this model is {kind}")
+    assert detail.endswith("a person has to read them")
+    review = next(c for c in run.step("resolve").checks if c.name == "code-review")
+    assert review.routine is False
+    assert run.executions["code-review"].status == "not-run"
+
+
+def test_private_source_is_reviewed_when_allowed() -> None:
+    reviewer = FakeReviewer()
+    config = CONFIG.model_copy(update={"review_private_source": True})
+    info = replace(CODE_INFO, private=True)
+    run = resolve(FakeHub(info=info, small=dict(PLAIN_CODE)), reviewer=reviewer, config=config)
+    assert len(reviewer.seen) == 1
+    assert check(run, "code-review")[0] is Status.PASSED

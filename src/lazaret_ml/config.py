@@ -340,6 +340,10 @@ class Config(_Strict):
     sandbox: SandboxConfig = SandboxConfig()
     signing: SigningConfig = SigningConfig()
     review_model: str | None = None
+    # Send the .py files of a private or gated model to review_model's provider. Off by
+    # default: that source is then not reviewed by a model, and the code-review check is
+    # a warning that a person has to read it.
+    review_private_source: bool = False
     runs_dir: Path = Path("runs")
 
     @model_validator(mode="after")
