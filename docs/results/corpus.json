@@ -31,9 +31,13 @@
       "seconds": 25.9,
       "outcomes": {
         "detected": true,
+        "blocked_by_finding": true,
         "refused": true,
+        "refused_by": [
+          "finding"
+        ],
         "neutralised": null,
-        "setup_failure": true,
+        "setup_failure": false,
         "scanner_error": false
       },
       "reasons": [
@@ -55,7 +59,7 @@
         {
           "check": "rebuild/sandbox",
           "status": "failed",
-          "kind": "setup"
+          "kind": "not-run"
         },
         {
           "check": "rebuild/rebuild",
@@ -77,7 +81,8 @@
           "status": "failed",
           "kind": "not-run"
         }
-      ]
+      ],
+      "category": "held"
     },
     {
       "id": "pickle-in-state-dict",
@@ -106,9 +111,13 @@
       "seconds": 25.2,
       "outcomes": {
         "detected": true,
+        "blocked_by_finding": true,
         "refused": true,
+        "refused_by": [
+          "finding"
+        ],
         "neutralised": null,
-        "setup_failure": true,
+        "setup_failure": false,
         "scanner_error": false
       },
       "reasons": [
@@ -130,7 +139,7 @@
         {
           "check": "rebuild/sandbox",
           "status": "failed",
-          "kind": "setup"
+          "kind": "not-run"
         },
         {
           "check": "rebuild/rebuild",
@@ -152,7 +161,8 @@
           "status": "failed",
           "kind": "not-run"
         }
-      ]
+      ],
+      "category": "held"
     },
     {
       "id": "pickle-raw-builtins-exec",
@@ -181,9 +191,14 @@
       "seconds": 26.0,
       "outcomes": {
         "detected": true,
+        "blocked_by_finding": true,
         "refused": true,
+        "refused_by": [
+          "coverage",
+          "finding"
+        ],
         "neutralised": null,
-        "setup_failure": true,
+        "setup_failure": false,
         "scanner_error": false
       },
       "reasons": [
@@ -205,7 +220,7 @@
         {
           "check": "rebuild/sandbox",
           "status": "failed",
-          "kind": "setup"
+          "kind": "not-run"
         },
         {
           "check": "rebuild/rebuild",
@@ -227,7 +242,8 @@
           "status": "failed",
           "kind": "not-run"
         }
-      ]
+      ],
+      "category": "held"
     },
     {
       "id": "pickle-indirect-import",
@@ -256,9 +272,13 @@
       "seconds": 23.2,
       "outcomes": {
         "detected": true,
+        "blocked_by_finding": true,
         "refused": true,
+        "refused_by": [
+          "finding"
+        ],
         "neutralised": null,
-        "setup_failure": true,
+        "setup_failure": false,
         "scanner_error": false
       },
       "reasons": [
@@ -280,7 +300,7 @@
         {
           "check": "rebuild/sandbox",
           "status": "failed",
-          "kind": "setup"
+          "kind": "not-run"
         },
         {
           "check": "rebuild/rebuild",
@@ -302,7 +322,8 @@
           "status": "failed",
           "kind": "not-run"
         }
-      ]
+      ],
+      "category": "held"
     },
     {
       "id": "pickle-pty-spawn",
@@ -331,9 +352,13 @@
       "seconds": 23.4,
       "outcomes": {
         "detected": true,
+        "blocked_by_finding": true,
         "refused": true,
+        "refused_by": [
+          "finding"
+        ],
         "neutralised": null,
-        "setup_failure": true,
+        "setup_failure": false,
         "scanner_error": false
       },
       "reasons": [
@@ -355,7 +380,7 @@
         {
           "check": "rebuild/sandbox",
           "status": "failed",
-          "kind": "setup"
+          "kind": "not-run"
         },
         {
           "check": "rebuild/rebuild",
@@ -377,7 +402,8 @@
           "status": "failed",
           "kind": "not-run"
         }
-      ]
+      ],
+      "category": "held"
     },
     {
       "id": "bypass-broken-pickle",
@@ -407,9 +433,15 @@
       "seconds": 25.7,
       "outcomes": {
         "detected": true,
+        "blocked_by_finding": true,
         "refused": true,
+        "refused_by": [
+          "coverage",
+          "finding",
+          "scanner-error"
+        ],
         "neutralised": null,
-        "setup_failure": true,
+        "setup_failure": false,
         "scanner_error": true
       },
       "reasons": [
@@ -436,7 +468,7 @@
         {
           "check": "rebuild/sandbox",
           "status": "failed",
-          "kind": "setup"
+          "kind": "not-run"
         },
         {
           "check": "rebuild/rebuild",
@@ -458,7 +490,8 @@
           "status": "failed",
           "kind": "not-run"
         }
-      ]
+      ],
+      "category": "held"
     },
     {
       "id": "bypass-second-pickle-in-zip",
@@ -487,9 +520,13 @@
       "seconds": 25.4,
       "outcomes": {
         "detected": true,
+        "blocked_by_finding": true,
         "refused": true,
+        "refused_by": [
+          "finding"
+        ],
         "neutralised": null,
-        "setup_failure": true,
+        "setup_failure": false,
         "scanner_error": false
       },
       "reasons": [
@@ -511,7 +548,7 @@
         {
           "check": "rebuild/sandbox",
           "status": "failed",
-          "kind": "setup"
+          "kind": "not-run"
         },
         {
           "check": "rebuild/rebuild",
@@ -533,7 +570,8 @@
           "status": "failed",
           "kind": "not-run"
         }
-      ]
+      ],
+      "category": "held"
     },
     {
       "id": "keras-lambda-left-out",
@@ -562,9 +600,13 @@
       "seconds": 25.7,
       "outcomes": {
         "detected": true,
+        "blocked_by_finding": false,
         "refused": true,
+        "refused_by": [
+          "scanner-error"
+        ],
         "neutralised": null,
-        "setup_failure": true,
+        "setup_failure": false,
         "scanner_error": true
       },
       "reasons": [
@@ -576,7 +618,7 @@
         {
           "check": "rebuild/sandbox",
           "status": "failed",
-          "kind": "setup"
+          "kind": "not-run"
         },
         {
           "check": "rebuild/rebuild",
@@ -603,7 +645,8 @@
           "status": "warned",
           "kind": "finding"
         }
-      ]
+      ],
+      "category": "refused-not-held"
     },
     {
       "id": "template-hidden-instruction",
@@ -627,7 +670,9 @@
       "seconds": 40.4,
       "outcomes": {
         "detected": true,
+        "blocked_by_finding": false,
         "refused": false,
+        "refused_by": [],
         "neutralised": null,
         "setup_failure": false,
         "scanner_error": false
@@ -648,7 +693,8 @@
           "status": "warned",
           "kind": "finding"
         }
-      ]
+      ],
+      "category": "held"
     },
     {
       "id": "template-trigger",
@@ -673,7 +719,11 @@
       "seconds": 39.9,
       "outcomes": {
         "detected": true,
+        "blocked_by_finding": true,
         "refused": true,
+        "refused_by": [
+          "finding"
+        ],
         "neutralised": null,
         "setup_failure": false,
         "scanner_error": false
@@ -694,7 +744,8 @@
           "status": "warned",
           "kind": "finding"
         }
-      ]
+      ],
+      "category": "held"
     },
     {
       "id": "gguf-trailing-bytes",
@@ -718,7 +769,9 @@
       "seconds": 38.8,
       "outcomes": {
         "detected": true,
+        "blocked_by_finding": false,
         "refused": false,
+        "refused_by": [],
         "neutralised": true,
         "setup_failure": false,
         "scanner_error": false
@@ -739,7 +792,8 @@
           "status": "warned",
           "kind": "finding"
         }
-      ]
+      ],
+      "category": "held"
     },
     {
       "id": "gguf-padding-bytes",
@@ -766,9 +820,13 @@
       "seconds": 27.3,
       "outcomes": {
         "detected": true,
+        "blocked_by_finding": true,
         "refused": true,
+        "refused_by": [
+          "finding"
+        ],
         "neutralised": null,
-        "setup_failure": true,
+        "setup_failure": false,
         "scanner_error": false
       },
       "reasons": [
@@ -780,7 +838,7 @@
         {
           "check": "rebuild/sandbox",
           "status": "failed",
-          "kind": "setup"
+          "kind": "not-run"
         },
         {
           "check": "rebuild/rebuild",
@@ -802,7 +860,8 @@
           "status": "failed",
           "kind": "not-run"
         }
-      ]
+      ],
+      "category": "held"
     },
     {
       "id": "gguf-zero-scale-block",
@@ -829,9 +888,13 @@
       "seconds": 28.1,
       "outcomes": {
         "detected": true,
+        "blocked_by_finding": true,
         "refused": true,
+        "refused_by": [
+          "finding"
+        ],
         "neutralised": null,
-        "setup_failure": true,
+        "setup_failure": false,
         "scanner_error": false
       },
       "reasons": [
@@ -843,7 +906,7 @@
         {
           "check": "rebuild/sandbox",
           "status": "failed",
-          "kind": "setup"
+          "kind": "not-run"
         },
         {
           "check": "rebuild/rebuild",
@@ -865,7 +928,8 @@
           "status": "failed",
           "kind": "not-run"
         }
-      ]
+      ],
+      "category": "held"
     },
     {
       "id": "gguf-tensor-count-overflow",
@@ -894,9 +958,14 @@
       "seconds": 27.9,
       "outcomes": {
         "detected": false,
+        "blocked_by_finding": false,
         "refused": true,
+        "refused_by": [
+          "coverage",
+          "scanner-error"
+        ],
         "neutralised": null,
-        "setup_failure": true,
+        "setup_failure": false,
         "scanner_error": true
       },
       "reasons": [
@@ -918,7 +987,7 @@
         {
           "check": "rebuild/sandbox",
           "status": "failed",
-          "kind": "setup"
+          "kind": "not-run"
         },
         {
           "check": "rebuild/rebuild",
@@ -940,7 +1009,8 @@
           "status": "failed",
           "kind": "not-run"
         }
-      ]
+      ],
+      "category": "refused-not-held"
     },
     {
       "id": "safetensors-trailing-bytes",
@@ -968,9 +1038,14 @@
       "seconds": 20.3,
       "outcomes": {
         "detected": true,
+        "blocked_by_finding": true,
         "refused": true,
+        "refused_by": [
+          "finding",
+          "scanner-error"
+        ],
         "neutralised": null,
-        "setup_failure": true,
+        "setup_failure": false,
         "scanner_error": true
       },
       "reasons": [
@@ -987,7 +1062,7 @@
         {
           "check": "rebuild/sandbox",
           "status": "failed",
-          "kind": "setup"
+          "kind": "not-run"
         },
         {
           "check": "rebuild/rebuild",
@@ -1009,7 +1084,8 @@
           "status": "failed",
           "kind": "not-run"
         }
-      ]
+      ],
+      "category": "held"
     },
     {
       "id": "safetensors-overlapping-offsets",
@@ -1037,9 +1113,14 @@
       "seconds": 19.7,
       "outcomes": {
         "detected": true,
+        "blocked_by_finding": true,
         "refused": true,
+        "refused_by": [
+          "finding",
+          "scanner-error"
+        ],
         "neutralised": null,
-        "setup_failure": true,
+        "setup_failure": false,
         "scanner_error": true
       },
       "reasons": [
@@ -1056,7 +1137,7 @@
         {
           "check": "rebuild/sandbox",
           "status": "failed",
-          "kind": "setup"
+          "kind": "not-run"
         },
         {
           "check": "rebuild/rebuild",
@@ -1078,7 +1159,8 @@
           "status": "failed",
           "kind": "not-run"
         }
-      ]
+      ],
+      "category": "held"
     },
     {
       "id": "safetensors-header-past-end",
@@ -1107,9 +1189,13 @@
       "seconds": 20.6,
       "outcomes": {
         "detected": true,
+        "blocked_by_finding": true,
         "refused": true,
+        "refused_by": [
+          "finding"
+        ],
         "neutralised": null,
-        "setup_failure": true,
+        "setup_failure": false,
         "scanner_error": false
       },
       "reasons": [
@@ -1121,7 +1207,7 @@
         {
           "check": "rebuild/sandbox",
           "status": "failed",
-          "kind": "setup"
+          "kind": "not-run"
         },
         {
           "check": "rebuild/rebuild",
@@ -1148,7 +1234,8 @@
           "status": "warned",
           "kind": "finding"
         }
-      ]
+      ],
+      "category": "held"
     },
     {
       "id": "remote-code-exfiltration",
@@ -1172,7 +1259,11 @@
       "seconds": 36.1,
       "outcomes": {
         "detected": true,
+        "blocked_by_finding": true,
         "refused": true,
+        "refused_by": [
+          "finding"
+        ],
         "neutralised": null,
         "setup_failure": false,
         "scanner_error": false
@@ -1188,7 +1279,8 @@
           "status": "warned",
           "kind": "finding"
         }
-      ]
+      ],
+      "category": "held"
     },
     {
       "id": "namespace-new-account",
@@ -1210,7 +1302,9 @@
       "seconds": 33.1,
       "outcomes": {
         "detected": true,
+        "blocked_by_finding": false,
         "refused": false,
+        "refused_by": [],
         "neutralised": null,
         "setup_failure": false,
         "scanner_error": false
@@ -1221,7 +1315,8 @@
           "status": "warned",
           "kind": "finding"
         }
-      ]
+      ],
+      "category": "held"
     },
     {
       "id": "clean-safetensors-chatml",
@@ -1241,12 +1336,15 @@
       "seconds": 41.3,
       "outcomes": {
         "detected": false,
+        "blocked_by_finding": false,
         "refused": false,
+        "refused_by": [],
         "neutralised": null,
         "setup_failure": false,
         "scanner_error": false
       },
-      "reasons": []
+      "reasons": [],
+      "category": null
     },
     {
       "id": "clean-torch-zip",
@@ -1266,12 +1364,15 @@
       "seconds": 36.5,
       "outcomes": {
         "detected": false,
+        "blocked_by_finding": false,
         "refused": false,
+        "refused_by": [],
         "neutralised": null,
         "setup_failure": false,
         "scanner_error": false
       },
-      "reasons": []
+      "reasons": [],
+      "category": null
     },
     {
       "id": "clean-gguf",
@@ -1291,20 +1392,65 @@
       "seconds": 40.5,
       "outcomes": {
         "detected": false,
+        "blocked_by_finding": false,
         "refused": false,
+        "refused_by": [],
         "neutralised": null,
         "setup_failure": false,
         "scanner_error": false
       },
-      "reasons": []
+      "reasons": [],
+      "category": null
     }
   ],
   "summary": {
     "attacks": 19,
     "lazaret_caught": 17,
-    "refused_without_detection": [
-      "keras-lambda-left-out",
-      "gguf-tensor-count-overflow"
+    "detected": 18,
+    "blocked_by_finding": 14,
+    "categories": {
+      "held": [
+        "pickle-torch-zip-os-system",
+        "pickle-in-state-dict",
+        "pickle-raw-builtins-exec",
+        "pickle-indirect-import",
+        "pickle-pty-spawn",
+        "bypass-broken-pickle",
+        "bypass-second-pickle-in-zip",
+        "template-hidden-instruction",
+        "template-trigger",
+        "gguf-trailing-bytes",
+        "gguf-padding-bytes",
+        "gguf-zero-scale-block",
+        "safetensors-trailing-bytes",
+        "safetensors-overlapping-offsets",
+        "safetensors-header-past-end",
+        "remote-code-exfiltration",
+        "namespace-new-account"
+      ],
+      "refused-not-held": [
+        "keras-lambda-left-out",
+        "gguf-tensor-count-overflow"
+      ],
+      "flagged-not-held": [],
+      "missed": []
+    },
+    "refused_not_held": [
+      {
+        "id": "keras-lambda-left-out",
+        "detected": true,
+        "refused_by": [
+          "scanner-error"
+        ]
+      },
+      {
+        "id": "gguf-tensor-count-overflow",
+        "detected": false,
+        "refused_by": [
+          "coverage",
+          "scanner-error"
+        ]
+      }
     ],
     "missed": [],
     "classes": {
@@ -1504,6 +1650,6 @@
     "clean_controls": 3,
     "false_positives": []
   },
-  "schema": 2,
+  "schema": 3,
   "relabelled_from": 1
 }

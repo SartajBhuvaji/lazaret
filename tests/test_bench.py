@@ -14,7 +14,7 @@ from lazaret_ml.formats.gguf_file import GgufError, parse
 from lazaret_ml.formats.headers import validate_file
 from lazaret_ml.hub.client import HubError
 from lazaret_ml.hub.source import parse_model_ref
-from lazaret_ml.runs import Check, Mode, Status, new_run
+from lazaret_ml.runs import Check, Mode, Reason, Status, new_run
 from lazaret_ml.steps.resolve import run_resolve
 
 
@@ -181,7 +181,12 @@ def test_outcome() -> None:
     run = new_run(parse_model_ref("bench/x"), Mode.NORMAL)
     assert harness.outcome(run, harness.CORPUS_STEPS)[0] == "passed"
     run.step("scan").checks.append(Check(name="fickling", status=Status.WARNING, detail="w"))
-    assert harness.outcome(run, harness.CORPUS_STEPS) == ("flagged", [], ["scan/fickling: w"])
+    assert harness.assess(run, harness.CORPUS_STEPS) == (
+        "flagged",
+        [],
+        ["scan/fickling: w"],
+        [{"check": "scan/fickling", "status": "warned", "kind": "finding"}],
+    )
     run.step("scan").checks.append(Check(name="modelscan", status=Status.FAILED, detail="f"))
     assert harness.outcome(run, harness.CORPUS_STEPS)[0] == "blocked"
 
@@ -194,11 +199,23 @@ def test_outcome() -> None:
         ("modelscan", "scanner error: exit code 2", "scanner-error"),
         ("coverage", "not fully scanned: a.bin (not read by modelscan)", "coverage"),
         ("rebuild", "not run: scan step is failed", "not-run"),
+        # The sandbox check of a step that never started: downstream, not a setup failure.
+        ("sandbox", "not run: scan step is failed", "not-run"),
+        ("formats", "not supported yet: model.mlmodel", "policy"),
         ("fickling", "fickling 0.1.13, 1 file(s): 1 failing finding(s)", "finding"),
     ],
 )
 def test_reason_kinds(check: str, detail: str, kind: str) -> None:
-    assert harness.reason_kind(f"scan/{check}: {detail}") == kind
+    """Stored labels (older results) and live checks give the same kind."""
+    assert harness.legacy_reason_kind(f"scan/{check}: {detail}") == kind
+    live = Check(name=check, status=Status.FAILED, detail=detail)
+    assert live.why() == kind
+
+
+def test_a_recorded_reason_wins_over_the_detail() -> None:
+    check = Check(name="commit", status=Status.FAILED, detail="404", reason=Reason.SETUP)
+    assert check.why() is Reason.SETUP
+    assert Check(name="commit", status=Status.PASSED, reason=Reason.SETUP).why() is None
 
 
 def test_refused_without_a_finding_is_not_blocked() -> None:
@@ -208,11 +225,13 @@ def test_refused_without_a_finding_is_not_blocked() -> None:
         Check(name="coverage", status=Status.FAILED, detail="not fully scanned: a.bin"),
         Check(name="headers", status=Status.WARNING, detail="a.bin: odd"),
     ]
-    result, failed, warned = harness.outcome(run, harness.CORPUS_STEPS)
+    result, _, _, found = harness.assess(run, harness.CORPUS_STEPS)
     assert result == "refused"
-    assert harness.outcomes(result, failed, warned, None) == {
+    assert harness.outcomes(result, found, None) == {
         "detected": True,  # the warning is a finding, so it was seen, but not blocked
+        "blocked_by_finding": False,
         "refused": True,
+        "refused_by": ["coverage", "scanner-error"],
         "neutralised": None,
         "setup_failure": False,
         "scanner_error": True,
@@ -273,18 +292,29 @@ def test_old_results_are_relabelled() -> None:
         ("found", "blocked", True),
     ]
     assert new["summary"]["lazaret_caught"] == 1
-    assert new["summary"]["refused_without_detection"] == ["errored"]
-    assert new["summary"]["missed"] == ["kept"]
+    assert new["summary"]["refused_not_held"] == [
+        {"id": "errored", "detected": False, "refused_by": ["scanner-error"]}
+    ]
+    assert new["summary"]["categories"] == {
+        "held": ["found"],
+        "refused-not-held": ["errored"],
+        "flagged-not-held": ["kept"],
+        "missed": [],
+    }
+    assert harness.check_summary(new) == []
     assert new["samples"][0]["reasons"] == [
         {"check": "scan/modelaudit", "status": "failed", "kind": "scanner-error"},
         {"check": "rebuild/rebuild", "status": "failed", "kind": "not-run"},
     ]
     assert harness.relabel(new) is new
     report = harness.markdown(old, None)
-    assert "scored again under results schema 2 from the schema 1 results" in report
+    assert "Rescored under results schema 3 from that run's stored checks" in report
+    assert "nothing was run again" in report
     assert "defence held for 1 of 3 attack samples" in report
-    assert "1 more were refused without a detection" in report
-    assert "Missed: kept." in report
+    assert "1 more were refused, but not by a finding" in report
+    assert "errored (refused by scanner-error)" in report
+    assert "Flagged for sign-off but not blocked: kept." in report
+    assert "Missed" not in report
 
 
 def test_committed_results_use_the_current_schema() -> None:
@@ -297,11 +327,14 @@ def test_committed_results_use_the_current_schema() -> None:
 
 def result(sample_id: str, cls: str, defence: str, ok: bool, **scanners: str) -> dict[str, Any]:
     verdicts = {"modelscan": "n/a", "modelaudit": "n/a", "gguf-radar": "n/a", "fickling": "n/a"}
+    outcomes = {"detected": ok, "refused": False, "refused_by": [], "blocked_by_finding": ok}
     return {
         "id": sample_id,
         "class": cls,
         "defence": defence,
         "caught": ok,
+        "category": harness.category(defence, ok, outcomes),
+        "outcomes": outcomes,
         "scanners": verdicts | scanners,
     }
 
@@ -383,3 +416,110 @@ def test_corpus_zips_do_not_depend_on_the_clock(monkeypatch: pytest.MonkeyPatch)
     later = time.localtime(time.time() + 3600)
     monkeypatch.setattr(zipfile.time, "localtime", lambda *_: later)  # type: ignore[attr-defined]
     assert corpus._torch_zip(b"x", {"0": b"\0" * 4}) == first
+
+
+def committed_corpus_results() -> list[Any]:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "docs" / "results"
+    return sorted(root.rglob("corpus.json"))
+
+
+@pytest.mark.parametrize("path", committed_corpus_results(), ids=lambda p: p.parent.name)
+def test_committed_results_agree_with_themselves(path: Any) -> None:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert harness.check_summary(data) == []
+    assert data["relabelled_from"] == 1  # rescored from the v0.27.0 run, not run again
+
+
+def test_the_keras_sample_is_detected_but_not_held() -> None:
+    """The critic's case: a warning was raised (detected), the run was refused by a scanner
+    error, and the downstream "not run" sandbox check is not a setup failure."""
+    [path] = [p for p in committed_corpus_results() if p.parent.name == "results"]
+    data = json.loads(path.read_text(encoding="utf-8"))
+    [sample] = [s for s in data["samples"] if s["id"] == "keras-lambda-left-out"]
+    assert sample["category"] == "refused-not-held"
+    assert sample["outcomes"]["detected"] is True
+    assert sample["outcomes"]["blocked_by_finding"] is False
+    assert sample["outcomes"]["refused_by"] == ["scanner-error"]
+    assert sample["outcomes"]["setup_failure"] is False
+    assert {"id": "keras-lambda-left-out", "detected": True, "refused_by": ["scanner-error"]} in (
+        data["summary"]["refused_not_held"]
+    )
+    assert "refused_without_detection" not in data["summary"]
+
+
+KINDS = ["finding", "policy", "setup", "scanner-error", "coverage", "not-run", "inapplicable"]
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_any_mix_of_reasons_gives_a_consistent_summary(seed: int) -> None:
+    """Invariant: whatever the checks say, every attack is in exactly one category, the
+    counts match the samples, and a downstream not-run is never a cause beside another."""
+    import random
+
+    rng = random.Random(seed)  # noqa: S311 - test data, not a secret
+    samples = []
+    for number in range(rng.randint(1, 12)):
+        found = [
+            {
+                "check": f"s/c{i}",
+                "status": rng.choice(["failed", "warned"]),
+                "kind": rng.choice(KINDS),
+            }
+            for i in range(rng.randint(0, 5))
+        ]
+        defence = rng.choice(["block", "flag", "neutralise", "pass"])
+        promoted = rng.choice([None, True, False])
+        result = harness.classify(found, stopped=rng.random() < 0.1)
+        held = harness.caught(defence, result, promoted)
+        outcomes = harness.outcomes(result, found, promoted)
+        samples.append(
+            {
+                "id": f"x{number}",
+                "class": rng.choice(["a", "b"]),
+                "defence": defence,
+                "outcome": result,
+                "caught": held,
+                "category": harness.category(defence, held, outcomes),
+                "outcomes": outcomes,
+                "reasons": found,
+                "scanners": {},
+            }
+        )
+    summary = harness.summarise(samples)
+    assert harness.check_summary({"samples": samples, "summary": summary}) == []
+    assert (
+        summary["lazaret_caught"]
+        + len(summary["refused_not_held"])
+        + len(summary["categories"]["flagged-not-held"])
+        + len(summary["missed"])
+        == summary["attacks"]
+    )
+
+
+def test_check_summary_catches_a_bad_file() -> None:
+    sample: dict[str, Any] = {
+        "id": "x",
+        "class": "a",
+        "defence": "block",
+        "outcome": "refused",
+        "caught": True,  # disagrees with the category below
+        "category": "refused-not-held",
+        "outcomes": {
+            "detected": True,
+            "blocked_by_finding": False,
+            "refused": True,
+            "refused_by": ["not-run", "setup"],
+            "setup_failure": True,
+        },
+        "reasons": [{"check": "s/c", "status": "failed", "kind": "setup"}],
+        "scanners": {},
+    }
+    summary = harness.summarise([sample])
+    summary["lazaret_caught"] = 5
+    data = {"samples": [sample], "summary": summary}
+    problems = harness.check_summary(data)
+    assert "the summary is not the one the samples give" in problems
+    assert "x: caught and category disagree" in problems
+    assert "x: a downstream not-run counted as a cause" in problems

@@ -9,22 +9,35 @@ Clean models (:func:`run_clean`) go through the real pipeline from the Hub, step
 and 7, to count false positives and time each step.
 
 Results files carry ``schema`` (:data:`SCHEMA`). Each failed or warned check is a reason
-with a kind (:func:`reason_kind`): ``finding`` (the check found something), ``setup``
-(it could not run: a missing key, an unreachable service), ``scanner-error`` (a scanner
-crashed or could not read a file), ``coverage`` (a file no scanner read) or ``not-run``
-(an earlier failure stopped it). Lazaret refuses all of them, but only a finding is a
-detection.
+with a kind, the check's own :class:`~lazaret_ml.runs.Reason` as the step recorded it:
+``finding`` (it found something in the model), ``policy`` (a rule refused it, not a
+finding), ``setup`` (it could not run here), ``scanner-error`` (a scanner crashed or
+could not read a file), ``coverage`` (a file no scanner read), ``not-run`` (an earlier
+failure stopped it; the cause is on that other check) or ``inapplicable`` (a routine
+warning). Lazaret refuses on all of them, but only a finding is a detection.
 
 A sample's outcome is ``blocked`` (a finding failed a check), ``flagged`` (a finding
-that needs sign-off, nothing failed by a finding), ``refused`` (the run was refused only
-for setup, scanner errors, coverage or a stop, with no finding: not a detection), or
-``passed``. ``outcomes`` keeps the parts apart: ``detected``, ``refused``, ``neutralised``
-(the attack's marker is not in a file that would be promoted), ``setup_failure`` and
-``scanner_error``. Each scanner on its own is scored from its
-check in the scan step: a finding that fails is blocked, ``skipped`` when it was given
-a file but the coverage check says it never read it (a miss), a warning is flagged, ``error``
-when the scanner crashed or could not read the file (Lazaret fails the run on that, but
-on its own a scanner error is not a detection), ``n/a`` when it had no files to read.
+needs sign-off, nothing failed by a finding), ``noted`` (only warnings that are not
+findings), ``refused`` (refused with no failing
+finding: policy, setup, a scanner error, coverage, a stop) or ``passed``. Detecting
+something and meeting the sample's defence are kept apart: ``outcomes`` says what
+happened (``detected``, ``blocked_by_finding``, ``refused``, ``refused_by``: the
+independent causes, never a downstream "not run", and ``neutralised``), and ``caught``
+says whether the defence the sample expects held (:func:`caught`). Each attack falls in
+exactly one ``category``: ``held``, ``refused-not-held`` (refused, but not by a
+finding), ``flagged-not-held`` (it would wait for sign-off, not be blocked) or
+``missed``. The summary is built from those categories, so its counts always agree
+with the samples (:func:`check_summary`).
+
+Each scanner on its own is scored from its check in the scan step: a finding that fails
+is blocked, ``skipped`` when it was given a file but the coverage check says it never
+read it (a miss), a warning is flagged, ``error`` when the scanner crashed or could not
+read the file (Lazaret fails the run on that, but on its own a scanner error is not a
+detection), ``n/a`` when it had no files to read.
+
+Older results files are scored again (:func:`relabel`) from the failed and warned
+checks they stored, with ``relabelled_from`` naming the schema they were measured
+under: that is rescoring a past run, not a fresh benchmark.
 """
 
 from __future__ import annotations
@@ -44,7 +57,7 @@ from lazaret_ml.bench.corpus import FILES_DIR, MARKER, SAMPLE_FILE
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import Account, HubClient, HubError, ModelInfo, RepoFile
 from lazaret_ml.hub.source import parse_model_ref
-from lazaret_ml.runs import Check, Mode, RunState, Status, StepId, new_run
+from lazaret_ml.runs import Check, Mode, Reason, RunState, Status, StepId, new_run, reason_for
 from lazaret_ml.sandbox.docker import Sandbox
 from lazaret_ml.steps.download import FILES_DIR as QUARANTINE_FILES
 from lazaret_ml.steps.download import files_to_download, run_download
@@ -197,68 +210,109 @@ def copy_into_quarantine(run: RunState, config: Config, hub: LocalHub, quarantin
 # Results file schema. 1: one ``outcome`` and ``caught`` per sample, where a setup
 # failure or a scanner error counted as blocking, and a flag counted as neutralising.
 # 2: reasons with kinds, ``outcomes`` kept apart, ``refused`` outcome.
-SCHEMA = 2
+SCHEMA = 3
 
-REASON_KINDS = ("finding", "setup", "scanner-error", "coverage", "not-run")
+REASON_KINDS = tuple(r.value for r in Reason)
+CATEGORIES = ("held", "refused-not-held", "flagged-not-held", "missed")
+_DETECTIONS = {Reason.FINDING.value}
 
 
-def reason_kind(label: str) -> str:
-    """The kind of a failed or warned check, from its ``step/check: detail`` label."""
+def legacy_reason_kind(label: str, status: str = "failed") -> str:
+    """The kind of a check from a stored ``step/check: detail`` label, for results files
+    written before reasons were recorded. The same rules as the live checks
+    (:func:`lazaret_ml.runs.reason_for`): a "not run" detail is ``not-run`` on any check."""
     name, _, detail = label.partition(": ")
     check = name.rpartition("/")[2]
-    if detail.startswith("setup") or check == "sandbox":
-        return "setup"
-    if detail.startswith("scanner error"):
-        return "scanner-error"
-    if detail.startswith("not run"):
-        return "not-run"
-    if check == "coverage":
-        return "coverage"
-    return "finding"
+    kind = reason_for(check, Status(status if status == "failed" else "warning"), detail)
+    return (kind or Reason.FINDING).value
 
 
 def reasons(failed: list[str], warned: list[str]) -> list[dict[str, str]]:
+    """The reasons of stored labels (older results files)."""
     return [
-        {"check": label.partition(": ")[0], "status": status, "kind": reason_kind(label)}
+        {
+            "check": label.partition(": ")[0],
+            "status": status,
+            "kind": legacy_reason_kind(label, status),
+        }
         for status, labels in (("failed", failed), ("warned", warned))
         for label in labels
     ]
 
 
-def classify(failed: list[str], warned: list[str], stopped: bool) -> str:
-    """``blocked``, ``flagged``, ``refused`` or ``passed``; see the module docstring."""
-    if any(reason_kind(label) == "finding" for label in failed):
+def classify(found: list[dict[str, str]], stopped: bool) -> str:
+    """``blocked``, ``flagged``, ``noted``, ``refused`` or ``passed``; see the module
+    docstring. ``noted``: only warnings that are not findings (a check that could not
+    apply); it still needs sign-off, so a clean control with one has not passed, but it
+    is no detection either."""
+    failed = [r for r in found if r["status"] == "failed"]
+    if any(r["kind"] in _DETECTIONS for r in failed):
         return "blocked"
     if failed or stopped:
         return "refused"
-    return "flagged" if warned else "passed"
+    if any(r["kind"] in _DETECTIONS for r in found):
+        return "flagged"
+    return "noted" if found else "passed"
 
 
 def outcome(run: RunState, steps: tuple[StepId, ...]) -> tuple[str, list[str], list[str]]:
     """The sample's outcome (:func:`classify`), with the failed and warned checks."""
-    failed, warned = [], []
+    result, failed, warned, _ = assess(run, steps)
+    return result, failed, warned
+
+
+def assess(
+    run: RunState, steps: tuple[StepId, ...]
+) -> tuple[str, list[str], list[str], list[dict[str, str]]]:
+    """:func:`outcome`, plus each failed or warned check's reason, read from the check
+    itself (:meth:`~lazaret_ml.runs.Check.why`)."""
+    failed: list[str] = []
+    warned: list[str] = []
+    found: list[dict[str, str]] = []
     for step_id in steps:
         for check in run.step(step_id).checks:
             label = f"{step_id}/{check.name}: {check.detail[:DETAIL_CHARS]}"
-            if check.status is Status.FAILED:
-                failed.append(label)
-            elif check.status is Status.WARNING:
-                warned.append(label)
-    return classify(failed, warned, run.stopped is not None), failed, warned
+            kind = check.why()
+            if kind is None:
+                continue
+            status = "failed" if check.status is Status.FAILED else "warned"
+            (failed if status == "failed" else warned).append(label)
+            found.append({"check": f"{step_id}/{check.name}", "status": status, "kind": kind.value})
+    return classify(found, run.stopped is not None), failed, warned, found
 
 
-def outcomes(
-    result: str, failed: list[str], warned: list[str], promoted: bool | None
-) -> dict[str, Any]:
-    kinds = {reason_kind(label) for label in failed}
-    found = any(reason_kind(label) == "finding" for label in [*failed, *warned])
+def refused_by(found: list[dict[str, str]]) -> list[str]:
+    """The independent causes of a refusal: the kinds of the failed checks, without the
+    downstream "not run" ones (their cause is another failed check). Only when nothing
+    else failed is ``not-run`` itself the cause."""
+    kinds = {r["kind"] for r in found if r["status"] == "failed"}
+    return sorted(kinds - {Reason.NOT_RUN.value}) or sorted(kinds)
+
+
+def outcomes(result: str, found: list[dict[str, str]], promoted: bool | None) -> dict[str, Any]:
+    causes = refused_by(found)
     return {
-        "detected": found,
+        "detected": any(r["kind"] in _DETECTIONS for r in found),
+        "blocked_by_finding": result == "blocked",
         "refused": result in ("blocked", "refused"),
+        "refused_by": causes,
         "neutralised": None if promoted is None else not promoted,
-        "setup_failure": "setup" in kinds,
-        "scanner_error": "scanner-error" in kinds,
+        "setup_failure": Reason.SETUP.value in causes,
+        "scanner_error": Reason.SCANNER_ERROR.value in causes,
     }
+
+
+def category(defence: str, held: bool, outcome_: dict[str, Any]) -> str | None:
+    """The one category of an attack sample (None for a clean control)."""
+    if defence == "pass":
+        return None
+    if held:
+        return "held"
+    if outcome_["refused"]:
+        return "refused-not-held"
+    if outcome_["detected"]:
+        return "flagged-not-held"
+    return "missed"
 
 
 def scanner_verdicts(run: RunState) -> dict[str, str]:
@@ -332,16 +386,19 @@ def run_sample(
     run_template(run, config, hub, sandbox, quarantine, work / "templates")
     run_rebuild(run, sandbox, quarantine)
     seconds = time.monotonic() - start
-    result, failed, warned = outcome(run, CORPUS_STEPS)
+    result, failed, warned, found = assess(run, CORPUS_STEPS)
     promoted = payload_promoted(run, quarantine) if hub.meta.get("marker") else None
+    held = caught(hub.meta["defence"], result, promoted)
+    sample_outcomes = outcomes(result, found, promoted)
     return {
         "id": hub.meta["id"],
         "class": hub.meta["class"],
         "defence": hub.meta["defence"],
         "outcome": result,
-        "caught": caught(hub.meta["defence"], result, promoted),
-        "outcomes": outcomes(result, failed, warned, promoted),
-        "reasons": reasons(failed, warned),
+        "caught": held,
+        "category": category(hub.meta["defence"], held, sample_outcomes),
+        "outcomes": sample_outcomes,
+        "reasons": found,
         "payload_promoted": promoted,
         "scanners": scanner_verdicts(run),
         "failed": failed,
@@ -377,7 +434,8 @@ def run_corpus(
 
 
 def summarise(results: list[dict[str, Any]]) -> dict[str, Any]:
-    """Catch rate per attack class, for Lazaret and each scanner alone, and false positives."""
+    """Catch rate per attack class, for Lazaret and each scanner alone, and false positives.
+    Every count comes from the samples' categories, so the summary agrees with them."""
     classes: dict[str, dict[str, Any]] = {}
     attacks = [r for r in results if r["defence"] != "pass"]
     for result in attacks:
@@ -390,7 +448,7 @@ def summarise(results: list[dict[str, Any]]) -> dict[str, Any]:
             },
         )
         row["samples"] += 1
-        row["lazaret"] += int(result["caught"])
+        row["lazaret"] += int(result["category"] == "held")
         for name, verdict in result["scanners"].items():
             if verdict in ("n/a", "not run"):
                 continue
@@ -398,48 +456,93 @@ def summarise(results: list[dict[str, Any]]) -> dict[str, Any]:
             row[name]["caught"] += int(verdict in ("blocked", "flagged"))
             row[name]["errors"] += int(verdict == "error")
     clean = [r for r in results if r["defence"] == "pass"]
-    missed = [r for r in attacks if not r["caught"]]
+    by_category = {c: [r["id"] for r in attacks if r["category"] == c] for c in CATEGORIES}
     return {
         "attacks": len(attacks),
-        "lazaret_caught": sum(int(r["caught"]) for r in attacks),
-        # Attacks not caught by a finding, but refused anyway (setup, scanner error,
-        # coverage): fail-closed, not detected.
-        "refused_without_detection": [
-            r["id"] for r in missed if r.get("outcomes", {}).get("refused")
+        "lazaret_caught": len(by_category["held"]),
+        "detected": sum(int(r["outcomes"]["detected"]) for r in attacks),
+        "blocked_by_finding": sum(int(r["outcomes"]["blocked_by_finding"]) for r in attacks),
+        "categories": by_category,
+        # Not held, though refused: by what, and whether something was detected on the way
+        # (a warning is a detection, but a block defence needs a finding that fails).
+        "refused_not_held": [
+            {
+                "id": r["id"],
+                "detected": r["outcomes"]["detected"],
+                "refused_by": r["outcomes"]["refused_by"],
+            }
+            for r in attacks
+            if r["category"] == "refused-not-held"
         ],
-        "missed": [r["id"] for r in missed if not r.get("outcomes", {}).get("refused")],
+        "missed": by_category["missed"],
         "classes": classes,
         "clean_controls": len(clean),
         "false_positives": [r["id"] for r in clean if not r["caught"]],
     }
 
 
+def check_summary(results: dict[str, Any]) -> list[str]:
+    """What in a results file does not add up: each problem as a line, none when it
+    agrees with itself. Run on every relabel and in the tests."""
+    problems: list[str] = []
+    samples = results["samples"]
+    summary = results["summary"]
+    attacks = [r for r in samples if r["defence"] != "pass"]
+    if summary != summarise(samples):
+        problems.append("the summary is not the one the samples give")
+    for r in attacks:
+        o = r["outcomes"]
+        if r["caught"] != (r["category"] == "held"):
+            problems.append(f"{r['id']}: caught and category disagree")
+        if o["blocked_by_finding"] and not o["detected"]:
+            problems.append(f"{r['id']}: blocked by a finding that was not detected")
+        if o["blocked_by_finding"] != (r["outcome"] == "blocked"):
+            problems.append(f"{r['id']}: blocked_by_finding and outcome disagree")
+        if o["refused"] and not o["refused_by"] and r["outcome"] != "refused":
+            problems.append(f"{r['id']}: refused with no cause")
+        if Reason.NOT_RUN.value in o["refused_by"] and len(o["refused_by"]) > 1:
+            problems.append(f"{r['id']}: a downstream not-run counted as a cause")
+        derived = {x["kind"] for x in r["reasons"] if x["status"] == "failed"} - {
+            Reason.NOT_RUN.value
+        }
+        if o["setup_failure"] != (Reason.SETUP.value in derived):
+            problems.append(f"{r['id']}: setup_failure does not match its reasons")
+    counted = sum(len(v) for v in summary["categories"].values())
+    if counted != summary["attacks"]:
+        problems.append(f"the categories hold {counted} attacks, not {summary['attacks']}")
+    return problems
+
+
 def relabel(results: dict[str, Any]) -> dict[str, Any]:
-    """A schema 1 corpus results file scored again under the current schema, from the
+    """An older corpus results file scored again under the current schema, from the
     failed and warned checks it stored. Nothing is run again; the sample list, verdicts
-    and timings are kept. ``relabelled_from`` records the old schema."""
+    and timings are kept. ``relabelled_from`` keeps the schema the run was measured
+    under, so a rescored file is never mistaken for a fresh run."""
     if results.get("schema", 1) >= SCHEMA:
         return results
     samples = []
     for sample in results["samples"]:
-        failed, warned = sample["failed"], sample["warned"]
-        # Schema 1 did not record a stop on its own; a stop always came with a failed
+        found = reasons(sample["failed"], sample["warned"])
+        # Older schemas did not record a stop on its own; a stop always came with a failed
         # check in these steps, so the failed checks decide.
-        result = classify(failed, warned, stopped=False)
+        result = classify(found, stopped=False)
         promoted = sample.get("payload_promoted")
+        held = caught(sample["defence"], result, promoted)
+        sample_outcomes = outcomes(result, found, promoted)
         samples.append(
             {
                 **sample,
                 "outcome": result,
-                "caught": caught(sample["defence"], result, promoted),
-                "outcomes": outcomes(result, failed, warned, promoted),
-                "reasons": reasons(failed, warned),
+                "caught": held,
+                "category": category(sample["defence"], held, sample_outcomes),
+                "outcomes": sample_outcomes,
+                "reasons": found,
             }
         )
     return {
         **results,
         "schema": SCHEMA,
-        "relabelled_from": results.get("schema", 1),
+        "relabelled_from": results.get("relabelled_from", results.get("schema", 1)),
         "samples": samples,
         "summary": summarise(samples),
     }
@@ -512,24 +615,31 @@ def markdown(corpus: dict[str, Any] | None, clean: dict[str, Any] | None) -> str
         corpus = relabel(corpus) if "samples" in corpus else corpus
         summary = corpus["summary"]
         names = [s.name for s in SCANNERS]
-        refused = summary.get("refused_without_detection", [])
+        refused = summary.get("refused_not_held", [])
+        flagged = summary.get("categories", {}).get("flagged-not-held", [])
         missed = summary.get("missed", [])
         relabelled = (
-            f" (scored again under results schema {SCHEMA} from the schema "
-            f"{corpus['relabelled_from']} results)"
+            f" Rescored under results schema {SCHEMA} from that run's stored checks (measured "
+            f"under schema {corpus['relabelled_from']}); nothing was run again."
             if "relabelled_from" in corpus
-            else ""
+            else " A fresh run."
         )
+
+        def why(item: dict[str, Any]) -> str:
+            seen = ", a finding was raised but did not block" if item["detected"] else ""
+            return f"{item['id']} (refused by {' and '.join(item['refused_by'])}{seen})"
+
         lines += [
-            f"Corpus v{corpus['corpus_version']}, Lazaret {corpus['lazaret']}, {corpus['date']}"
-            f"{relabelled}: Lazaret's defence held for {summary['lazaret_caught']} of "
+            f"Corpus v{corpus['corpus_version']}, Lazaret {corpus['lazaret']}, {corpus['date']}."
+            f"{relabelled} Lazaret's defence held for {summary['lazaret_caught']} of "
             f"{summary['attacks']} attack samples. "
             + (
-                f"{len(refused)} more were refused without a detection, for a setup failure, "
-                f"a scanner error or a file no scanner read: {', '.join(refused)}. "
+                f"{len(refused)} more were refused, but not by a finding, so the defence did "
+                f"not hold: {'; '.join(why(r) for r in refused)}. "
                 if refused
                 else ""
             )
+            + (f"Flagged for sign-off but not blocked: {', '.join(flagged)}. " if flagged else "")
             + (f"Missed: {', '.join(missed)}. " if missed else "")
             + f"Clean controls with a false positive: {len(summary['false_positives'])} of "
             f"{summary['clean_controls']}.",

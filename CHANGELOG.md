@@ -32,6 +32,12 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   recorded when they ran (the code review records the reviewer that answered, or that it
   failed or was not sent), names the intake and promotion versions and the signing tool,
   and promotion refuses a run checked under another scan policy.
+- Benchmark scoring read reasons from message text and counted the rebuild step's
+  downstream "not run" sandbox check as a setup failure; `keras-lambda-left-out` was
+  listed as refused without a detection though a finding was raised. Checks now record a
+  reason code, results files are schema 3 (detection, the defence held, and the causes of
+  a refusal kept apart, with one category per attack), and a check confirms each results
+  file agrees with itself. The committed results are rescored; still 17 of 19.
 - The benchmark counted a run refused for a setup failure or a scanner crash as a
   blocked attack, and a flagged sample as neutralised even when its hidden bytes would
   be promoted. Results now keep detection, refusal and neutralisation apart, list each

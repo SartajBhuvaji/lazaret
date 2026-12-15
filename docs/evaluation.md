@@ -19,16 +19,22 @@ call harmless commands. Each sample says which defence should stop it:
   warning while the marker is still in a promoted file does not count.
 - **pass** (clean controls): no failure and no warning.
 
-Lazaret refuses a run for more than findings: a check that could not run for setup (a
-missing key, no sandbox), a scanner that crashed or could not read a file, or a file no
-scanner read. Those refusals are fail-closed, but they are not detections, so they never
-count as a catch. Each sample in the results keeps the parts apart: its `reasons` list
-every failed or warned check with its kind (`finding`, `setup`, `scanner-error`,
-`coverage`, `not-run`), and `outcomes` says whether it was detected, refused and
-neutralised, and whether a setup failure or scanner error was involved. An attack that
-was refused without a finding is listed as refused without a detection, not as caught.
-Results files carry `schema` (now 2). Older files are scored again from the checks they
-stored with `lazaret bench relabel FILE`; nothing is run again.
+Lazaret refuses a run for more than findings: a rule (an unsupported format), a check
+that could not run for setup (a missing key, no sandbox), a scanner that crashed or
+could not read a file, or a file no scanner read. Those refusals are fail-closed, but
+they are not detections, so they never count as a catch. Every failed or warned check
+records why, as a reason code on the check itself (`finding`, `policy`, `setup`,
+`scanner-error`, `coverage`, `not-run`, `inapplicable`); a "not run" check is downstream
+of another failure and is never counted as a cause of its own. Each sample keeps two
+questions apart: what happened (`outcomes`: `detected`, `blocked_by_finding`, `refused`,
+`refused_by`, `neutralised`) and whether the defence it expects held (`caught`). Each
+attack is in exactly one category: held, refused but not held, flagged for sign-off but
+not held, or missed. The summary is counted from those categories, and a test checks
+that every committed results file agrees with itself.
+
+Results files carry `schema` (now 3). Older files are scored again from the checks they
+stored with `lazaret bench relabel FILE`; nothing is run again, and the file keeps
+`relabelled_from`, so a rescored past run is never presented as a fresh one.
 
 `lazaret bench run DIR` serves each sample from a local stand-in for the Hub, copies its
 files into quarantine (in place of step 2), and runs the real resolve, scan, template
@@ -43,7 +49,7 @@ the false positives a reviewer would see on ordinary models, and the cost of a r
 
 ## Results
 
-Corpus v1, Lazaret 0.27.4 (run from source), 2026-12-14 (scored again under results schema 2 from the schema 1 results): Lazaret's defence held for 17 of 19 attack samples. 2 more were refused without a detection, for a setup failure, a scanner error or a file no scanner read: keras-lambda-left-out, gguf-tensor-count-overflow. Clean controls with a false positive: 0 of 3.
+Corpus v1, Lazaret 0.27.4 (run from source), 2026-12-14. Rescored under results schema 3 from that run's stored checks (measured under schema 1); nothing was run again. Lazaret's defence held for 17 of 19 attack samples. 2 more were refused, but not by a finding, so the defence did not hold: keras-lambda-left-out (refused by scanner-error, a finding was raised but did not block); gguf-tensor-count-overflow (refused by coverage and scanner-error). Clean controls with a false positive: 0 of 3.
 
 | Attack class | Samples | Lazaret | modelscan | modelaudit | gguf-radar | fickling |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -90,12 +96,20 @@ Clean models, Lazaret 0.27.0 (run from source, before the noise fixes), 2026-12-
 
 ## Reading the results
 
-- Every attack sample was refused, before and after the fixes, but not every refusal was
-  a detection. Scored under schema 2, the defence held for 17 of 19. The other two were
-  refused only because a scanner crashed: `keras-lambda-left-out` (ModelScan could not
-  load its Keras scanner; ModelAudit's warning was a finding, but the sample's defence is
-  a block) and `gguf-tensor-count-overflow` (ModelAudit and gguf-radar both errored on
-  it). Under schema 1 these counted as stopped, so the first write-up said 19 of 19.
+- These numbers rescore the v0.27.4 run from the checks it stored; nothing was run
+  again. Every attack sample was refused, but not every refusal was a detection. The
+  defence held for 17 of 19. 18 of 19 raised at least one finding, and 14 were blocked
+  by a finding that failed a check; the other three held as their defence asks (two
+  flagged for sign-off, one whose hidden bytes never reach the promoted files).
+- The two that did not hold were refused for other reasons. `keras-lambda-left-out` was
+  detected (ModelAudit's warning about the Lambda layer is a finding), but its defence is
+  a block, and the run was refused only because ModelScan could not load its Keras
+  scanner (a scanner error). `gguf-tensor-count-overflow` raised no finding: ModelAudit
+  and gguf-radar both errored on it, and the coverage check failed because no scanner
+  read it. Neither had a setup failure: the rebuild step's checks there were "not run",
+  downstream of the scan. Under schema 1 these counted as stopped, so the first
+  write-up said 19 of 19; schema 2 still counted the downstream sandbox check as a setup
+  failure, and listed the Keras sample as refused without a detection.
 - Chat templates, remote code and namespace reuse are caught only by Lazaret's own
   checks; no scanner looks at them.
 - On the clean models, every rebuilt model had the same tensors as the original.

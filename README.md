@@ -701,9 +701,9 @@ worker image.
 ## Evaluation
 
 `lazaret bench` runs a synthetic attack corpus and a set of clean models through the
-pipeline. In the latest run Lazaret's defence held for 17 of 19 attack samples; the
-other 2 were refused too, but only because a scanner crashed, which is not counted as a
-detection. It flagged 0 of 3 clean controls; 2 of 6 real clean models passed with
+pipeline. In the latest run, rescored under results schema 3 (nothing run again),
+Lazaret's defence held for 17 of 19 attack samples; the other 2 were refused too, but by
+a scanner error and a coverage gap, not by a finding, which is not counted as a catch. It flagged 0 of 3 clean controls; 2 of 6 real clean models passed with
 nothing to sign off.
 The corpus is small and synthetic, and was written by the same author as the defences,
 alongside them, so it shows that each defence works on a clear case, not coverage
