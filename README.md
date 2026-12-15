@@ -303,9 +303,10 @@ the rebuild, so a file the model needs but that was left out is caught before pr
 - `aws`: an EC2 instance (`pip install lazaret-ml[aws]`), with this machine's AWS
   credentials, never the bucket keys from `.env`. It needs
   `gpu_test.aws.security_group_id`, a group that lets SSH in.
-- `local`: this machine's GPU, with Docker and the NVIDIA container toolkit. The GPU
-  container shares this machine's kernel and driver, so prefer a rented machine for models
-  you do not trust yet.
+- `local`: this machine's GPU, with Docker, the NVIDIA container toolkit and `bpftrace`,
+  and passwordless `sudo` for `bpftrace` and `kill` (the host monitor below runs as root).
+  The GPU container shares this machine's kernel and driver, so prefer a rented machine
+  for models you do not trust yet.
 - `none` (the default): the step waits. Run `lazaret gpu-test <run-id>` once a provider
   is set.
 
@@ -324,9 +325,14 @@ filesystem and the model mounted read-only, with remote code off.
 - `files`: exactly the promoted files, with their hashes.
 - `load`: the engine loaded the model.
 - `prompts`: every prompt got an answer; an empty one is a warning.
-- `activity`: only the loopback interface, and only Python and the compilers Triton
-  calls ran in the container. Anything else fails, and so does a container whose programs
-  could not be watched.
+- `activity`: only the loopback interface, and only Python, the compilers Triton
+  calls and `uname` ran in the container. Anything else fails. Programs are watched from the host:
+  while the container runs, `bpftrace` records every program started on the machine with
+  its cgroup, and Lazaret keeps those in the container's cgroup. Code in the container
+  cannot hide from it or change what it reports. The harness inside the container also
+  lists what it sees. The check fails if the host monitor could not watch: `bpftrace`
+  missing or not root, lost events, or the container's start never seen. A rented
+  machine installs `bpftrace` in its boot script.
 - `teardown`: the machine was destroyed. If not, the check fails and names the machine.
 
 Which provider and GPU were used, and for how long, are written to

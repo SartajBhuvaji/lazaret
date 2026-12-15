@@ -12,6 +12,9 @@ modules in :mod:`lazaret_ml.providers`). Everything else is the same everywhere:
    hold exactly those files with exactly those hashes.
 4. The serving image is pulled by digest and run with the GPU, no network, a read-only
    root filesystem and the model mounted read-only (see :mod:`lazaret_ml.gpu.harness`).
+   While it runs, ``bpftrace`` on the host records every program started on the machine
+   with its cgroup, so what ran in the container is seen from outside it, where the
+   model's code cannot hide or fake it (see :func:`start_watch`).
 5. The machine is destroyed, whatever happened.
 
 Provider API tokens stay on this host. The machine gets no credentials of any kind.
@@ -20,6 +23,7 @@ Provider API tokens stay on this host. The machine gets no credentials of any ki
 from __future__ import annotations
 
 import json
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -43,6 +47,16 @@ SCRATCH = "/scratch"
 BOOT_FILE = "/var/lib/lazaret-boot.sh"
 REMOTE_ROOT = "$HOME/lazaret"
 POLL_SECONDS = 10.0
+WATCH_LOG = "watch.log"
+WATCH_ERR = "watch.err"
+# Every successful exec on the machine, with the cgroup it ran in. No BEGIN block: some
+# distributions ship a stripped bpftrace that cannot attach one. Readiness is proved
+# instead by running a uniquely named program and seeing the monitor report it.
+WATCH_PROGRAM = (
+    "tracepoint:sched:sched_process_exec "
+    '{ printf("E %llu %d %s\\n", cgroup, pid, str(args->filename)); }'
+)
+MAX_WATCH_LINES = 200_000
 
 
 class GpuSetupError(Exception):
@@ -64,6 +78,7 @@ class Machines(Protocol):
 class Host(Protocol):
     root: str
     docker: str
+    sudo: str  # the prefix that runs a command as root: "" or "sudo -n "
 
     def run(self, command: str, timeout: float) -> Completed: ...
 
@@ -84,6 +99,9 @@ class Session:
     teardown: str | None = None  # None: nothing to tear down (a local run)
     teardown_ok: bool = True
     log: str = ""  # the container's last error lines, for a load that failed
+    # Programs run in the container, as the host saw them; None if not watched.
+    host_programs: list[str] | None = None
+    watch_error: str | None = None
 
 
 # -- keys and boot config ---------------------------------------------------------------
@@ -134,6 +152,11 @@ def boot_script(max_minutes: int) -> str:
             "if ! command -v docker >/dev/null 2>&1; then",
             "  apt-get update -q",
             "  DEBIAN_FRONTEND=noninteractive apt-get install -y -q docker.io",
+            "fi",
+            # The host-side monitor. If it cannot be installed, the activity check fails.
+            "if ! command -v bpftrace >/dev/null 2>&1; then",
+            "  apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q bpftrace"
+            " || true",
             "fi",
             "if command -v nvidia-ctk >/dev/null 2>&1; then",
             "  nvidia-ctk runtime configure --runtime=docker",
@@ -304,6 +327,7 @@ class LocalHost:
     def __init__(self, folder: Path, run: Runner = _run) -> None:
         self.root = str(folder)
         self.docker = "docker"
+        self.sudo = "sudo -n "  # bpftrace needs root; set up passwordless sudo for it
         self._run = run
 
     def run(self, command: str, timeout: float) -> Completed:
@@ -340,13 +364,15 @@ class Job:
     max_minutes: int
 
 
-def docker_run(host: Host, job: Job) -> str:
-    """The serving container: GPUs, no network, read-only everything but scratch space."""
+def docker_run(host: Host, job: Job, name: str) -> str:
+    """The serving container: GPUs, no network, read-only everything but scratch space.
+
+    Started detached, so its cgroup can be read while it runs."""
     root = host.root
     return " ".join(
         [
             host.docker,
-            "run --rm --gpus all --network none --read-only",
+            f"run -d --name {name} --gpus all --network none --read-only",
             # Scratch space is the only writable place. It allows exec: Triton and
             # TorchInductor compile small libraries there and load them.
             f"--tmpfs /tmp:rw,exec,size=8g --tmpfs {SCRATCH}:rw,exec,size=16g",
@@ -415,12 +441,102 @@ def run_session(
         raise GpuSetupError(f"cannot pull {job.image}: {pulled.stderr.strip()[-300:]}")
 
     session.stage = "load"
-    done = host.run(docker_run(host, job), minutes)
+    watcher = start_watch(host, session)
+    name = f"lazaret-gpu-{secrets.token_hex(6)}"
+    cgroup: str | None = None
+    try:
+        started = host.run(docker_run(host, job, name), 600)
+        if started.returncode != 0:
+            raise GpuSetupError(f"cannot start the container: {started.stderr.strip()[-300:]}")
+        cgroup = container_cgroup(host, name)
+        waited = host.run(f"{host.docker} wait {name}", minutes)
+        done = host.run(f"{host.docker} logs {name}", 600)
+    finally:
+        host.run(f"{host.docker} rm -f {name}", 120)
+        stop_watch(host, watcher, cgroup, session)
     session.result = parse_result(done.stdout)
     session.log = error_lines(done.stderr + "\n" + done.stdout)
     if session.result is None:
         tail = (done.stderr or done.stdout).strip()[-500:]
-        session.error = f"the harness gave no result (exit {done.returncode}): {tail}"
+        code = waited.stdout.strip() or "unknown"
+        session.error = f"the harness gave no result (exit {code}): {tail}"
+
+
+# -- the host-side monitor --------------------------------------------------------------
+
+
+def start_watch(host: Host, session: Session) -> str | None:
+    """Start bpftrace on the host; return its process id. On a problem, say so in the
+    session and carry on: the load still runs, but the activity check will fail."""
+    log, err = f"{host.root}/{WATCH_LOG}", f"{host.root}/{WATCH_ERR}"
+    started = host.run(
+        f'rm -f "{log}" "{err}"; nohup {host.sudo}env BPFTRACE_STRLEN=200 bpftrace -e '
+        f'{shlex.quote(WATCH_PROGRAM)} > "{log}" 2> "{err}" < /dev/null & echo $!',
+        60,
+    )
+    pid = started.stdout.strip().splitlines()[-1:] if started.returncode == 0 else []
+    if not pid or not pid[0].isdigit():
+        session.watch_error = f"the host monitor did not start: {started.stderr.strip()[-200:]}"
+        return None
+    probe = f"{host.root}/lazaret-probe-{secrets.token_hex(6)}"
+    ready = host.run(
+        f'ln -sf /bin/true "{probe}"; for i in $(seq 1 120); do "{probe}"; '
+        f'grep -qF "{probe}" "{log}" && rm -f "{probe}" && exit 0; sleep 1; done; '
+        f'rm -f "{probe}"; tail -c 300 "{err}"; exit 1',
+        180,
+    )
+    if ready.returncode != 0:
+        session.watch_error = f"the host monitor did not start: {ready.stdout.strip()[-200:]}"
+    return pid[0]
+
+
+def container_cgroup(host: Host, name: str) -> str | None:
+    """The cgroup v2 id of a running container, or None if it is already gone."""
+    done = host.run(
+        f"pid=$({host.docker} inspect -f '{{{{.State.Pid}}}}' {name}) && [ \"$pid\" -gt 0 ] "
+        "&& path=$(sed -n 's/^0:://p' /proc/$pid/cgroup) && [ -n \"$path\" ] "
+        '&& stat -c %i "/sys/fs/cgroup$path"',
+        60,
+    )
+    value = done.stdout.strip()
+    return value if done.returncode == 0 and value.isdigit() else None
+
+
+def stop_watch(host: Host, pid: str | None, cgroup: str | None, session: Session) -> None:
+    """Stop bpftrace and keep what ran in the container's cgroup."""
+    if pid is not None:
+        host.run(f"{host.sudo}kill -INT {pid}; sleep 2", 60)
+    if session.watch_error is not None:
+        return
+    if cgroup is None:
+        session.watch_error = "the container stopped before its cgroup could be read"
+        return
+    log, err = f"{host.root}/{WATCH_LOG}", f"{host.root}/{WATCH_ERR}"
+    lost = host.run(f'grep -h -m1 "Lost [0-9]* events" "{log}" "{err}"', 60)
+    if lost.stdout.strip():
+        session.watch_error = f"the host monitor missed events: {lost.stdout.strip()[:200]}"
+        return
+    listed = host.run(f'grep "^E {cgroup} " "{log}" | head -n {MAX_WATCH_LINES + 1}', 600)
+    if listed.returncode not in (0, 1):  # grep: 1 means no lines
+        session.watch_error = f"cannot read the host monitor's log: {listed.stderr[-200:]}"
+        return
+    session.watch_error, session.host_programs = parse_watch(listed.stdout, cgroup)
+
+
+def parse_watch(text: str, cgroup: str) -> tuple[str | None, list[str] | None]:
+    """(a problem, or None; the programs the container ran) from the monitor's lines."""
+    lines = text.splitlines()
+    if len(lines) > MAX_WATCH_LINES:
+        return f"more than {MAX_WATCH_LINES} programs started in the container", None
+    programs: set[str] = set()
+    for line in lines:
+        parts = line.split(" ", 3)
+        if len(parts) != 4 or parts[0] != "E" or parts[1] != cgroup:
+            return f"unreadable monitor line: {line[:100]!r}", None
+        programs.add(parts[3])
+    if not any(Path(p).name.startswith("python") for p in programs):
+        return "the host monitor never saw the container's entrypoint start", None
+    return None, sorted(programs)
 
 
 def error_lines(text: str, keep: int = 3, width: int = 600) -> str:
