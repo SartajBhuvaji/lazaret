@@ -217,8 +217,11 @@ def test_clean_template_is_a_known_family_template() -> None:
     from lazaret_ml.steps.template_check import known_templates
     from lazaret_ml.worker.templates import normalize, sha256_text
 
-    entry = known_templates()[sha256_text(normalize(corpus.CHATML))]
+    [entry] = {
+        e["family"]: e for e in known_templates() if e["sha256"] == sha256_text(corpus.CHATML)
+    }.values()
     assert entry["family"] == "SmolLM"
+    assert entry["normalized_sha256"] == sha256_text(normalize(corpus.CHATML))
 
 
 def test_scanner_verdicts() -> None:
