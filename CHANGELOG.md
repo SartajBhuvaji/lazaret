@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-15
+
 ### Changed
 
 - With `onnx` allowed, only the ONNX models named by the new `policy.onnx_models` are kept
