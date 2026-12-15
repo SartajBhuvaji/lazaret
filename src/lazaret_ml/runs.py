@@ -42,9 +42,10 @@ import re
 import secrets
 import sys
 import tempfile
+import threading
 import time
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -512,11 +513,24 @@ class RunStore:
 
     @contextlib.contextmanager
     def lock(self, run_id: str) -> Iterator[None]:
-        """Hold the run's lock: only for one read-check-write, never for a long job."""
+        """Hold the run's lock: only for one read-check-write, never for a long job.
+
+        Every read and write of a run's files happens under it, so a reader always sees
+        the state, the decision log and its head as one writer left them. It is not
+        reentrant: code that holds it calls the ``_locked`` readers, never :meth:`load`."""
         folder = self.path(run_id).parent
         folder.mkdir(parents=True, exist_ok=True)
-        with _FileLock(folder / LOCK_FILE):
-            yield
+        path = folder / LOCK_FILE
+        held = _held_locks()
+        key = str(path.resolve())
+        if key in held:
+            raise RunStateError(f"internal error: the lock of run {run_id} is already held")
+        held.add(key)
+        try:
+            with _FileLock(path):
+                yield
+        finally:
+            held.discard(key)
 
     # Pipeline state
 
@@ -563,8 +577,18 @@ class RunStore:
         return revision if isinstance(revision, int) else 0  # 0: saved before revisions
 
     def load(self, run_id: str, require_mac: bool = False) -> RunState:
-        """Read a run and its decisions. With a key, a MAC that does not match is an error;
-        with ``require_mac``, so is a missing key or MAC."""
+        """Read a run and its decisions, under the run's lock. With a key, a MAC that does
+        not match is an error; with ``require_mac``, so is a missing key or MAC."""
+        self.path(run_id)  # a bad run id is refused before any folder is made
+        if not self.path(run_id).is_file():
+            raise RunStateError(f"no run {run_id} in {self.root}")
+        with self.lock(run_id):
+            return self._load_locked(run_id, require_mac)
+
+    def _load_locked(
+        self, run_id: str, require_mac: bool, log: list[dict[str, Any]] | None = None
+    ) -> RunState:
+        """:meth:`load` for a caller that holds the lock, with the log it already read."""
         path = self.path(run_id)
         try:
             raw = path.read_bytes()
@@ -589,7 +613,9 @@ class RunStore:
             raise RunStateError(f"run state in {path} belongs to {run.run_id}")
         run._revision = revision
         legacy = (list(run.approvals), run.rejected)
-        self._apply_log(run, self._read_log(run_id, require_mac), legacy=legacy)
+        if log is None:
+            log = self._read_log(run_id, require_mac)
+        self._apply_log(run, log, legacy=legacy)
         return run
 
     def _check_envelope(
@@ -640,8 +666,14 @@ class RunStore:
     # Decisions
 
     def _read_log(self, run_id: str, require_mac: bool) -> list[dict[str, Any]]:
-        """Every decision entry, checked: the hash chain, each MAC, and the head."""
+        """Every decision entry, checked: the hash chain, each MAC, and the head. The
+        caller holds the lock. The head is read before the log: the log is written first,
+        so it can only be ahead of the head (a crash between the two), never behind."""
         folder = self.path(run_id).parent
+        try:
+            head_raw: bytes | None = (folder / HEAD_FILE).read_bytes()
+        except FileNotFoundError:
+            head_raw = None
         try:
             lines = (folder / DECISIONS_FILE).read_bytes().splitlines()
         except FileNotFoundError:
@@ -666,7 +698,7 @@ class RunStore:
             self._check_entry_mac(run_id, entry, number, require_mac)
             entries.append(entry)
             prev = hashlib.sha256(line).hexdigest()
-        self._check_head(run_id, folder, entries, lines, require_mac)
+        self._check_head(run_id, head_raw, entries, lines, require_mac)
         return entries
 
     def _check_entry_mac(
@@ -690,17 +722,19 @@ class RunStore:
     def _check_head(
         self,
         run_id: str,
-        folder: Path,
+        head_raw: bytes | None,
         entries: list[dict[str, Any]],
         lines: list[bytes],
         require_mac: bool,
     ) -> None:
-        try:
-            head = json.loads((folder / HEAD_FILE).read_bytes())
-        except FileNotFoundError:
+        """The head is written (at 0) before the first entry, so a log with entries and no
+        head was cut down or had its head removed: an error, never "no decisions"."""
+        if head_raw is None:
             if entries and self._key is not None and require_mac:
-                raise RunStateError(f"decision log of {run_id} has no head") from None
+                raise RunStateError(f"decision log of {run_id} has no head")
             return
+        try:
+            head = json.loads(head_raw)
         except ValueError:
             raise RunStateError(f"decision head of {run_id} is damaged") from None
         seq = head.get("seq") if isinstance(head, dict) else None
@@ -725,9 +759,16 @@ class RunStore:
     def _append(
         self, run_id: str, log: list[dict[str, Any]], kind: str, data: dict[str, Any]
     ) -> dict[str, Any]:
-        """Add one entry to the log and move the head. The caller holds the lock."""
+        """Add one entry to the log and move the head. The caller holds the lock.
+
+        Order, for crash safety: the head at 0 before the very first entry; the entry,
+        flushed to disk; then the head moved onto it. A crash leaves the log at most one
+        entry ahead of the head, which reads as that entry having been made."""
         folder = self.path(run_id).parent
         log_path = folder / DECISIONS_FILE
+        head_path = folder / HEAD_FILE
+        if not log and not head_path.exists():
+            self._write_head(head_path, 0, "")
         prev = ""
         if log:
             raw = [ln for ln in log_path.read_bytes().splitlines() if ln.strip()]
@@ -747,11 +788,14 @@ class RunStore:
             handle.write(line + b"\n")
             handle.flush()
             os.fsync(handle.fileno())
-        head: dict[str, Any] = {"seq": entry["seq"], "hash": hashlib.sha256(line).hexdigest()}
-        head["mac"] = self._mac(_canonical(head)) if self._key is not None else None
-        _write_atomic(folder / HEAD_FILE, (json.dumps(head) + "\n").encode())
+        self._write_head(head_path, entry["seq"], hashlib.sha256(line).hexdigest())
         log.append(entry)
         return entry
+
+    def _write_head(self, path: Path, seq: int, digest: str) -> None:
+        head: dict[str, Any] = {"seq": seq, "hash": digest}
+        head["mac"] = self._mac(_canonical(head)) if self._key is not None else None
+        _write_atomic(path, (json.dumps(head) + "\n").encode())
 
     @staticmethod
     def _decisions(
@@ -830,16 +874,21 @@ class RunStore:
             )
 
     def decide(
-        self, run_id: str, kind: Literal["approval", "rejection"], data: dict[str, Any]
+        self,
+        run_id: str,
+        kind: Literal["approval", "rejection"],
+        make: Callable[[RunState], dict[str, Any]],
     ) -> RunState:
-        """Record one decision, checked against the current state under the lock: a run
-        that is promoted, rejected or publishing takes no more decisions."""
+        """Record one decision in a single critical section: read the run and its log,
+        refuse a run that is promoted, rejected or publishing, build the decision from
+        that same snapshot (``make`` may refuse by raising), append it, read back."""
         with self.lock(run_id):
             log = self._read_log(run_id, require_mac=True)
-            run = self.load(run_id, require_mac=True)
+            run = self._load_locked(run_id, require_mac=True, log=list(log))
             self._refuse_if_closed(run_id, log, run.promoted is not None)
+            data = make(run)
             self._append(run_id, log, kind, data)
-            return self.load(run_id, require_mac=True)
+            return self._load_locked(run_id, require_mac=True, log=list(log))
 
     # Publication
 
@@ -908,6 +957,18 @@ class RunStore:
             for p in self.root.iterdir()
             if _RUN_ID.fullmatch(p.name) and (p / RUN_FILE).is_file()
         )
+
+
+_HELD = threading.local()
+
+
+def _held_locks() -> set[str]:
+    """The run locks this thread holds, to refuse taking one twice (that would wait on
+    itself until the timeout)."""
+    held: set[str] | None = getattr(_HELD, "paths", None)
+    if held is None:
+        held = _HELD.paths = set()
+    return held
 
 
 class _FileLock:

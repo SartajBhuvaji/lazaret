@@ -10,9 +10,9 @@ a pipeline process saving an older copy of the run cannot undo either.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from lazaret_ml.config import ApprovalsConfig, Settings
 from lazaret_ml.runs import (
@@ -96,39 +96,53 @@ def approve(
     with ``routine`` every routine one (a check that could not apply). Returns the run and
     what was signed off. Each suspicious warning has to be named on its own."""
     who = decider(approvals, who, reason)
-    run = load_for_decision(store, run_id)
-    warnings = run.warnings()
-    if not warnings:
-        raise DecisionError("this run has no warnings to sign off")
-    if not checks and not routine:
-        raise DecisionError("name the warnings to sign off, or choose the routine ones")
-    by_label = {check.label(step_id): (step_id, check) for step_id, check in warnings}
-    unknown = [c for c in checks if c not in by_label]
-    if unknown:
-        raise DecisionError(
-            f"not a current warning: {', '.join(unknown)}; warnings are {', '.join(by_label)}"
+    signed: list[tuple[StepId, Check]] = []
+
+    def make(run: RunState) -> dict[str, Any]:
+        """Built under the run's lock, from the state the decision is written against."""
+        warnings = run.warnings()
+        if not warnings:
+            raise DecisionError("this run has no warnings to sign off")
+        if not checks and not routine:
+            raise DecisionError("name the warnings to sign off, or choose the routine ones")
+        by_label = {check.label(step_id): (step_id, check) for step_id, check in warnings}
+        unknown = [c for c in checks if c not in by_label]
+        if unknown:
+            raise DecisionError(
+                f"not a current warning: {', '.join(unknown)}; warnings are {', '.join(by_label)}"
+            )
+        chosen = [by_label[c] for c in dict.fromkeys(checks)]
+        if routine:
+            chosen += [w for w in warnings if w[1].routine and w not in chosen]
+        if not chosen:
+            raise DecisionError("this run has no routine warnings")
+        new = [w for w in chosen if who.lower() not in run.approvers_of(w[0], w[1], [who])]
+        if not new:
+            raise DecisionError(f"{who} has already signed off these warnings")
+        signed[:] = new
+        approval = Approval(
+            by=who,
+            at=datetime.now(UTC),
+            reason=reason.strip(),
+            covers=[check.key(step_id) for step_id, check in new],
+            checks=[check.label(step_id) for step_id, check in new],
+            warnings_digest=run.warnings_digest(),
         )
-    chosen = [by_label[c] for c in dict.fromkeys(checks)]
-    if routine:
-        chosen += [w for w in warnings if w[1].routine and w not in chosen]
-    if not chosen:
-        raise DecisionError("this run has no routine warnings")
-    new = [w for w in chosen if who.lower() not in run.approvers_of(w[0], w[1], [who])]
-    if not new:
-        raise DecisionError(f"{who} has already signed off these warnings")
-    approval = Approval(
-        by=who,
-        at=datetime.now(UTC),
-        reason=reason.strip(),
-        covers=[check.key(step_id) for step_id, check in new],
-        checks=[check.label(step_id) for step_id, check in new],
-        warnings_digest=run.warnings_digest(),
-    )
+        return approval.model_dump(mode="json")
+
+    return _decide(store, run_id, "approval", make), signed
+
+
+def _decide(
+    store: RunStore,
+    run_id: str,
+    kind: Literal["approval", "rejection"],
+    make: Callable[[RunState], dict[str, Any]],
+) -> RunState:
     try:
-        run = store.decide(run_id, "approval", approval.model_dump(mode="json"))
+        return store.decide(run_id, kind, make)
     except RunStateError as exc:
         raise DecisionError(str(exc)) from exc
-    return run, new
 
 
 def reject(
@@ -136,9 +150,10 @@ def reject(
 ) -> RunState:
     """Reject a run: it can never be promoted. This cannot be undone."""
     who = decider(approvals, who, reason)
-    load_for_decision(store, run_id)
-    rejection = Rejection(by=who, at=datetime.now(UTC), reason=reason.strip())
-    try:
-        return store.decide(run_id, "rejection", rejection.model_dump(mode="json"))
-    except RunStateError as exc:
-        raise DecisionError(str(exc)) from exc
+
+    def make(run: RunState) -> dict[str, Any]:
+        return Rejection(by=who, at=datetime.now(UTC), reason=reason.strip()).model_dump(
+            mode="json"
+        )
+
+    return _decide(store, run_id, "rejection", make)

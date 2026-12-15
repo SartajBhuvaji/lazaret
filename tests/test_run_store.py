@@ -420,3 +420,181 @@ def test_a_rejected_run_takes_no_reservation(tmp_path: Path, signing_key: Path) 
     gate = next(c for c in publisher.step("promote").checks if c.name == "gate")
     assert gate.status is Status.FAILED and "rejected by alice" in gate.detail
     assert publisher.promoted is None
+
+
+# A writer paused between the decision log and its head. Threads with their own stores
+# stand for separate processes: each opens the lock file on its own, so they exclude
+# each other the same way.
+
+
+def _pause_head_writes(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
+    import threading
+
+    from lazaret_ml import runs
+
+    paused, go = threading.Event(), threading.Event()
+    real = runs._write_atomic
+
+    def write(path: Path, data: bytes) -> None:
+        if path.name == runs.HEAD_FILE and not go.is_set():
+            paused.set()
+            assert go.wait(30), "the test never let the writer go on"
+        real(path, data)
+
+    monkeypatch.setattr(runs, "_write_atomic", write)
+    return paused, go
+
+
+@pytest.mark.parametrize("first", [True, False], ids=["first-decision", "later-decision"])
+def test_a_rejection_waits_for_a_half_written_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: bool
+) -> None:
+    import threading
+
+    run = saved(tmp_path)
+    if not first:
+        decisions.approve(
+            RunStore(tmp_path, KEY), REVIEWERS, run.run_id, "dave", "ok", ["scan/modelaudit"]
+        )
+    paused, go = _pause_head_writes(monkeypatch)
+    results: dict[str, str] = {}
+
+    def decide(who: str, kind: str) -> None:
+        store = RunStore(tmp_path, KEY)
+        try:
+            if kind == "reject":
+                decisions.reject(store, REVIEWERS, run.run_id, who, "stop")
+            else:
+                decisions.approve(store, REVIEWERS, run.run_id, who, "ok", ["scan/modelaudit"])
+            results[who] = "ok"
+        except decisions.DecisionError as exc:
+            results[who] = str(exc)
+
+    alice = threading.Thread(target=decide, args=("alice", "approve"))
+    alice.start()
+    assert paused.wait(10)  # alice's entry is in the log; its head is not written yet
+    carol = threading.Thread(target=decide, args=("carol", "reject"))
+    carol.start()
+    carol.join(0.5)
+    still_waiting = carol.is_alive()  # carol must wait for alice's decision to finish
+    go.set()
+    alice.join(30)
+    carol.join(30)
+    assert results == {"alice": "ok", "carol": "ok"}
+    assert still_waiting
+    final = RunStore(tmp_path, KEY).load(run.run_id, require_mac=True)
+    assert final.rejected is not None and final.rejected.by == "carol"
+    assert {a.by for a in final.approvals} == ({"alice"} if first else {"alice", "dave"})
+
+
+def test_a_reader_never_sees_a_half_written_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A plain load (status, the UI) during a decision waits for it, and sees it whole."""
+    import threading
+
+    run = saved(tmp_path)
+    paused, go = _pause_head_writes(monkeypatch)
+    loaded: list[Any] = []
+
+    def read() -> None:
+        try:
+            loaded.append(RunStore(tmp_path, KEY).load(run.run_id, require_mac=True))
+        except RunStateError as exc:
+            loaded.append(exc)
+
+    writer = threading.Thread(
+        target=decisions.reject,
+        args=(RunStore(tmp_path, KEY), REVIEWERS, run.run_id, "carol", "stop"),
+    )
+    writer.start()
+    assert paused.wait(10)
+    reader = threading.Thread(target=read)
+    reader.start()
+    reader.join(0.5)
+    assert reader.is_alive()
+    go.set()
+    writer.join(30)
+    reader.join(30)
+    [result] = loaded
+    assert isinstance(result, RunState), result
+    assert result.rejected is not None and result.rejected.by == "carol"
+
+
+def test_a_crash_during_the_first_decision_is_recovered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The head goes down at 0 before the first entry, so a crash before the head moves
+    reads as the decision made, and a removed head is still caught."""
+    from lazaret_ml import runs
+
+    run = saved(tmp_path)
+    folder = tmp_path / run.run_id
+    real = runs._write_atomic
+
+    def crash_on_the_head_move(path: Path, data: bytes) -> None:
+        if path.name == runs.HEAD_FILE and json.loads(data)["seq"] > 0:
+            raise OSError("power cut")
+        real(path, data)
+
+    monkeypatch.setattr(runs, "_write_atomic", crash_on_the_head_move)
+    with pytest.raises(OSError, match="power cut"):
+        decisions.reject(RunStore(tmp_path, KEY), REVIEWERS, run.run_id, "carol", "stop")
+    monkeypatch.undo()
+    assert json.loads((folder / HEAD_FILE).read_bytes())["seq"] == 0
+    # A new process after the restart: the rejection is there, and stays final.
+    restarted = RunStore(tmp_path, KEY).load(run.run_id, require_mac=True)
+    assert restarted.rejected is not None and restarted.rejected.by == "carol"
+    with pytest.raises(decisions.DecisionError, match="rejected by carol"):
+        decisions.approve(
+            RunStore(tmp_path, KEY), REVIEWERS, run.run_id, "alice", "ok", ["scan/modelaudit"]
+        )
+    (folder / HEAD_FILE).unlink()  # removing the head does not hide the log
+    with pytest.raises(RunStateError, match="has no head"):
+        RunStore(tmp_path, KEY).load(run.run_id, require_mac=True)
+
+
+def test_a_crash_before_the_first_entry_leaves_no_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = saved(tmp_path)
+    folder = tmp_path / run.run_id
+    real_open = Path.open
+
+    def no_log(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.name == DECISIONS_FILE and args and "a" in str(args[0]):
+            raise OSError("power cut")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", no_log)
+    with pytest.raises(OSError, match="power cut"):
+        decisions.reject(RunStore(tmp_path, KEY), REVIEWERS, run.run_id, "carol", "stop")
+    monkeypatch.undo()
+    assert (folder / HEAD_FILE).exists()
+    loaded = RunStore(tmp_path, KEY).load(run.run_id, require_mac=True)
+    assert loaded.rejected is None
+    decisions.reject(RunStore(tmp_path, KEY), REVIEWERS, run.run_id, "carol", "stop")
+    assert RunStore(tmp_path, KEY).load(run.run_id, require_mac=True).rejected is not None
+
+
+def test_taking_the_lock_twice_is_refused_at_once(tmp_path: Path) -> None:
+    """Not a 30 second wait on itself: code under the lock must use the locked readers."""
+    run = saved(tmp_path)
+    store = RunStore(tmp_path, KEY)
+    with store.lock(run.run_id), pytest.raises(RunStateError, match="already held"):
+        store.load(run.run_id)
+    assert store.load(run.run_id).run_id == run.run_id  # released after the error
+
+
+def test_a_decision_is_built_from_the_state_it_is_written_against(tmp_path: Path) -> None:
+    """A worker save that lands between a reviewer's first look and the decision is what
+    the approval is checked against: the warning it names is gone, so it is refused."""
+    run = saved(tmp_path)
+    store = RunStore(tmp_path, KEY)
+    worker = store.load(run.run_id, require_mac=True)
+    scan = worker.step("scan")
+    scan.checks = [c for c in scan.checks if c.name != "modelaudit"]
+    scan.finish()
+    store.save(worker)
+    with pytest.raises(decisions.DecisionError, match="not a current warning"):
+        decisions.approve(store, REVIEWERS, run.run_id, "alice", "ok", ["scan/modelaudit"])

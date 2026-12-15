@@ -437,6 +437,13 @@ It is the only step with bucket credentials or the signing key, and it needs
 - `run.json` carries a revision. A save names the revision it read, so a process holding
   an older copy (a GPU retry next to a running request, say) is refused instead of
   overwriting newer results.
+- Every read and write of a run's files (state, decision log, log head) happens under the
+  run's lock, held only for that one read-check-write. An approval or rejection is checked
+  and written inside one hold of the lock, against the state it is written against, so a
+  reviewer never acts on, or sees, a half-written decision. The log head is written at 0
+  before the first entry and moved after each entry is on disk, so a crash leaves the log
+  at most one entry ahead (read as made), and a removed head is reported, not read as
+  "no decisions".
 - Promotion first takes a publication reservation, under the run's lock: it reads the
   decisions again, checks nothing blocks the run, and logs the reservation. That is the
   one moment after which `approve` and `reject` are refused, so a rejection that was
