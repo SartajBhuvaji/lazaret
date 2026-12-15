@@ -30,6 +30,7 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - The manifest carries each signed approval's statement and signature, and
   `signed_approvals` now checks them with the consumer's own `approver_keys` instead of
   trusting the gate's `signed` flag.
+- `docs/migration.md`: what to change when upgrading past the review fixes.
 - `lazaret verify --policy FILE`: the consumer's own rules (no warnings, forbidden
   checks, approver count, signed approvals, steps that must pass, file kinds), checked
   against the signed manifest. The manifest records each approval's approver, the
