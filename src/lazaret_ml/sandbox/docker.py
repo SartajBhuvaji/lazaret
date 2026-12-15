@@ -400,7 +400,7 @@ class DockerSandbox:
                 *self.hardening(MONITORED_RUNTIME, tmpfs_mb),
                 *[f"--env={key}={value}" for key, value in (env or {}).items()],
                 f"--volume={quarantine.resolve()}:/quarantine:{mode}",
-                *_writable_mount(quarantine, writable),
+                *_writable_mount(quarantine, writable, self.uid),
                 f"--volume={job_dir}:/job:ro",
                 self.image_id or self.image,
                 *command,
@@ -550,12 +550,20 @@ USER {NOBODY}:{NOBODY}
 """
 
 
-def _writable_mount(quarantine: Path, writable: str | None) -> list[str]:
-    """The mount that makes one folder of a read-only quarantine writable."""
+def _writable_mount(quarantine: Path, writable: str | None, uid: int) -> list[str]:
+    """The mount that makes one folder of a read-only quarantine writable.
+
+    The folder belongs to the user the container runs as. When this process is root (the
+    agent on a remote machine), containers run as nobody, so a folder made here would
+    otherwise be root's and the task could not write to it.
+    """
     if writable is None:
         return []
     folder = quarantine / writable
     folder.mkdir(exist_ok=True)
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is not None and geteuid() == 0:
+        os.lchown(folder, uid, uid)
     return [f"--volume={folder.resolve()}:/quarantine/{writable}:rw"]
 
 

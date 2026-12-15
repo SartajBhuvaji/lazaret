@@ -5,6 +5,16 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A remote sandbox on DigitalOcean never became ready: DigitalOcean expires root's
+  password on a Droplet made without one of its own SSH keys, and that blocked every
+  command over SSH. The boot config now keeps the password from expiring (logins stay
+  key-only).
+- The rebuild step failed its self-test on a remote sandbox: the folder it writes to was
+  made by root on the machine, and the worker runs as nobody. It now belongs to the
+  container's user.
+
 ## [0.50.2] - 2026-12-15
 
 ### Changed

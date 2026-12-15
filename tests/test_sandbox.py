@@ -1,6 +1,7 @@
 """The Docker sandbox runner, with a fake docker CLI. No containers run here."""
 
 import json
+import os
 import stat
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import lazaret_ml
 from lazaret_ml.config import SandboxConfig
 from lazaret_ml.sandbox.docker import (
     BASE_IMAGE,
+    NOBODY,
     Completed,
     DockerSandbox,
     SandboxSetupError,
@@ -546,6 +548,25 @@ def test_one_folder_of_a_read_only_quarantine_can_be_writable(tmp_path: Path) ->
     rebuilt = run.index(f"--volume={(tmp_path / 'rebuilt').resolve()}:/quarantine/rebuilt:rw")
     assert quarantine < rebuilt  # the writable folder is mounted over the read-only one
     assert (tmp_path / "rebuilt").is_dir()
+
+
+def test_as_root_the_writable_folder_goes_to_the_container_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a remote machine the agent is root and containers run as nobody: a folder it
+    makes for the task must be nobody's, or the rebuild cannot write to it."""
+    owners: list[tuple[str, int, int]] = []
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(
+        os,
+        "lchown",
+        lambda path, uid, gid: owners.append((Path(path).name, uid, gid)),
+        raising=False,
+    )
+    DockerSandbox(SandboxConfig(dns=["192.168.1.1"]), run=FakeDocker(), uid=NOBODY).run_task(
+        {"task": "rebuild"}, tmp_path, False, read_only=True, writable="rebuilt"
+    )
+    assert ("rebuilt", NOBODY, NOBODY) in owners
 
 
 @pytest.mark.parametrize(
