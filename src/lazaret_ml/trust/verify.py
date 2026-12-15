@@ -33,8 +33,9 @@ from typing import TYPE_CHECKING, Any, Protocol
 from lazaret_ml.config import Secrets
 from lazaret_ml.providers import StoreProvider, read_client
 from lazaret_ml.runs import STEP_IDS, Check, Status
-from lazaret_ml.trust import provenance
+from lazaret_ml.trust import consumer, provenance
 from lazaret_ml.trust.bucket import BucketError, bucket_and_prefix, file_path
+from lazaret_ml.trust.consumer import ConsumerPolicy
 
 if TYPE_CHECKING:
     from model_signing.hashing import Config as HashingConfig
@@ -78,9 +79,10 @@ class Verification:
 
     @property
     def verified(self) -> bool:
-        return len(self.checks) == len(CHECKS) and all(
-            c.status is Status.PASSED for c in self.checks
-        )
+        """Every check ran and passed: :data:`CHECKS`, and ``policy`` when one was given."""
+        names = [c.name for c in self.checks]
+        expected = [*CHECKS, "policy"] if "policy" in names else list(CHECKS)
+        return names == expected and all(c.status is Status.PASSED for c in self.checks)
 
 
 class Reader(Protocol):
@@ -191,9 +193,14 @@ def _safe(key: str) -> bool:
 
 
 def verify_promoted(
-    location: str, reader: Reader, signer: Signer | None, target: Path
+    location: str,
+    reader: Reader,
+    signer: Signer | None,
+    target: Path,
+    policy: ConsumerPolicy | None = None,
 ) -> Verification:
-    """Download the folder at ``location`` into ``target`` (empty) and check it."""
+    """Download the folder at ``location`` into ``target`` (empty) and check it. With a
+    consumer ``policy``, a ``policy`` check is added, read from the signed manifest."""
     repo_id, commit = parse_location(location)
     result = Verification(location=location, repo_id=repo_id, commit=commit)
 
@@ -262,6 +269,15 @@ def verify_promoted(
     # provenance
     problems = _check_provenance(model_dir / provenance.FILE_NAME, repo_id, commit, model_files)
     record("provenance", problems, f"SLSA v1 from {repo_id}@{commit[:12]}, {promoted} subject(s)")
+
+    # policy: only from a manifest whose signature checked
+    if policy is not None:
+        signed = all(c.status is Status.PASSED for c in result.checks if c.name == "signature")
+        if not signed:
+            record("policy", ["not run: the signature did not verify"], "")
+        else:
+            problems = consumer.check(policy, model_dir / MANIFEST)
+            record("policy", problems, "the manifest meets the consumer policy")
     return result
 
 

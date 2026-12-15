@@ -560,13 +560,18 @@ def verify(
     region: Annotated[
         str | None, typer.Option(help="Region of an s3:// folder. Default: storage.region.")
     ] = None,
+    policy: Annotated[
+        Path | None,
+        typer.Option(help="Your own policy (YAML) the signed manifest must also meet."),
+    ] = None,
     json_out: JsonOption = False,
 ) -> None:
     """Download a promoted model and check its marker, hashes, signature and manifest.
 
     The signer comes from the options, or else from signing.public_key_file or
-    signing.identity and signing.oidc_issuer in the config. Exits 1 unless every check
-    passes; then the copy in --to is the verified model."""
+    signing.identity and signing.oidc_issuer in the config. With --policy, the signed
+    manifest must also meet your own rules (no warnings, signed approvals, ...). Exits 1
+    unless every check passes; then the copy in --to is the verified model."""
     paths = cast(_Paths, ctx.obj)
     config: Config | None = None
     secrets = Secrets()
@@ -574,6 +579,14 @@ def verify(
         settings = _settings(ctx, json_out)
         config, secrets = settings.config, settings.secrets
     signer = _signer(public_key, identity, oidc_issuer, config, json_out)
+    rules = None
+    if policy is not None:
+        from lazaret_ml.trust.consumer import PolicyError, load_policy
+
+        try:
+            rules = load_policy(policy)
+        except PolicyError as exc:
+            _fail(str(exc), json_out)
     try:
         parse_location(location)
         reader = _reader(
@@ -588,7 +601,7 @@ def verify(
         _fail(f"{to} is not empty", json_out)
     with tempfile.TemporaryDirectory(prefix="lazaret-verify-") as scratch:
         target = to if to is not None else Path(scratch)
-        result = verify_promoted(location, reader, signer, target)
+        result = verify_promoted(location, reader, signer, target, rules)
         if to is not None and not result.verified:
             shutil.rmtree(to, ignore_errors=True)  # never leave an unverified copy behind
     if json_out:

@@ -452,7 +452,7 @@ def _make_bundle(
     if f"{MODEL_DIR}/{manifest.FILE_NAME}" in reuse:
         manifest_path.write_bytes(reuse[f"{MODEL_DIR}/{manifest.FILE_NAME}"])
     else:
-        bom = manifest.build(run, files, now)
+        bom = manifest.build(run, files, now, approval_keys=config.approvals.keys)
         manifest_path.write_text(json.dumps(bom, indent=2) + "\n", encoding="utf-8")
     manifest_sha = _sha256(manifest_path)
     record("manifest", _Outcome(Status.PASSED, f"{manifest.FILE_NAME} ({manifest_sha[:12]})"))
