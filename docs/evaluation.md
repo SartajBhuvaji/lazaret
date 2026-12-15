@@ -23,9 +23,12 @@ Lazaret refuses a run for more than findings: a rule (an unsupported format), a 
 that could not run for setup (a missing key, no sandbox), a scanner that crashed or
 could not read a file, or a file no scanner read. Those refusals are fail-closed, but
 they are not detections, so they never count as a catch. Every failed or warned check
-records why, as a reason code on the check itself (`finding`, `policy`, `setup`,
-`scanner-error`, `coverage`, `not-run`, `inapplicable`); a "not run" check is downstream
-of another failure and is never counted as a cause of its own. Each sample keeps two
+records why, as a reason code set by the step that built it (`finding`, `policy`, `setup`,
+`scanner-error`, `coverage`, `error`, `not-run`, `inapplicable`); a "not run" check is
+downstream of another failure and is never counted as a cause of its own. `error` is a
+check that did not finish (a timeout, a crash, a malformed result), and a check a step
+gave no reason is `error` too, so only what a step marks a finding ever counts as one.
+The wording of a check is read only for results stored before reasons were recorded. Each sample keeps two
 questions apart: what happened (`outcomes`: `detected`, `blocked_by_finding`, `refused`,
 `refused_by`, `neutralised`) and whether the defence it expects held (`caught`). Each
 attack is in exactly one category: held, refused but not held, flagged for sign-off but

@@ -125,6 +125,7 @@ class Reason(StrEnum):
     SETUP = "setup"  # it could not run here: a missing key, no sandbox, a dead service
     SCANNER_ERROR = "scanner-error"  # a scanner crashed or could not read a file
     COVERAGE = "coverage"  # a file that no scanner read
+    ERROR = "error"  # the check did not finish: a timeout, a crash, a malformed result
     NOT_RUN = "not-run"  # an earlier failure stopped it; the cause is on another check
     INAPPLICABLE = "inapplicable"  # a routine warning: the check could not apply
 
@@ -142,9 +143,13 @@ _REASON_PREFIXES: tuple[tuple[str, Reason], ...] = (
 
 
 def reason_for(name: str, status: Status, detail: str, routine: bool = False) -> Reason | None:
-    """The reason of a failed or warned check (None for any other status). A downstream
-    "not run" is always ``not-run``, whichever check it is on: the sandbox check of a step
-    that never started did not fail for setup."""
+    """The reason of a failed or warned check whose step did not record one (None for any
+    other status). A downstream "not run" is always ``not-run``, whichever check it is on:
+    the sandbox check of a step that never started did not fail for setup.
+
+    Fails closed: anything it cannot place is ``error``, never ``finding``. A finding is
+    only ever what the step that raised it says it is (``Check.reason``), so a check that
+    could not finish, in words no rule here knows, earns no detection credit."""
     if status not in (Status.FAILED, Status.WARNING):
         return None
     for prefix, reason in _REASON_PREFIXES:
@@ -154,6 +159,40 @@ def reason_for(name: str, status: Status, detail: str, routine: bool = False) ->
         return Reason.COVERAGE
     if status is Status.WARNING and routine:
         return Reason.INAPPLICABLE
+    return Reason.ERROR
+
+
+# Words that mark a check that could not finish, in the details stored by versions that
+# recorded no reasons. Only for reading those (legacy_reason_for).
+_LEGACY_ERRORS = (
+    "did not finish",
+    "did not report back",
+    "result is malformed",
+    "check result is malformed",
+    "skipped a",
+    "timed out",
+    "timeout",
+    "monitor is blind",
+    "cannot read",
+    "cannot get",
+    "cannot check",
+    "cannot date",
+)
+
+
+def legacy_reason_for(
+    name: str, status: Status, detail: str, routine: bool = False
+) -> Reason | None:
+    """The reason of a check stored before reasons were recorded, from its words alone.
+    Only for old run states and results files: what they meant cannot be asked any more.
+    Words that say the check did not finish are ``error``; anything else that failed or
+    warned is taken as a finding, as those versions counted it."""
+    found = reason_for(name, status, detail, routine)
+    if found is not Reason.ERROR:
+        return found
+    words = detail.lower()
+    if any(marker in words for marker in _LEGACY_ERRORS):
+        return Reason.ERROR
     return Reason.FINDING
 
 
@@ -181,7 +220,10 @@ class Check(_Model):
         """The check's reason: the one recorded, else from its status and detail."""
         if self.status not in (Status.FAILED, Status.WARNING):
             return None
-        return self.reason or reason_for(self.name, self.status, self.detail, self.routine)
+        if self.reason is not None:
+            return self.reason
+        # A check stored before reasons were recorded; new checks always carry one.
+        return legacy_reason_for(self.name, self.status, self.detail, self.routine)
 
     def label(self, step_id: str) -> str:
         return f"{step_id}/{self.name}"
@@ -208,7 +250,12 @@ class Step(_Model):
     checks: list[Check] = Field(default_factory=list)
 
     def finish(self) -> Status:
-        """Set the step's status from its checks: failed > skipped > warning > passed."""
+        """Set the step's status from its checks: failed > skipped > warning > passed.
+        A failed or warned check its step gave no reason gets one now (reason_for), so
+        every check a step finishes with has one and none is read from words later."""
+        for check in self.checks:
+            if check.reason is None:
+                check.reason = reason_for(check.name, check.status, check.detail, check.routine)
         statuses = {check.status for check in self.checks}
         for status in (Status.FAILED, Status.SKIPPED, Status.WARNING):
             if status in statuses:

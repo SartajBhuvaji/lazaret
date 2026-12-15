@@ -12,6 +12,12 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A check that could not finish, in words no rule knew (an ONNX check timing out, say),
+  was scored as a finding and got detection credit. Every step now records why each check
+  failed or warned where it builds it, a new `error` reason covers checks that did not
+  finish, and a check given no reason is `error`, never a finding. Words are read only
+  for results and runs stored before reasons were recorded; reading the committed corpus
+  results that way changes none of them.
 - The weight diff counted byte coverage on the fine-tune's side only, so a small model
   missing the base's largest tensor could pass as derived from it. Coverage is now counted
   by tensors and by bytes on both sides, tensors with NaN or infinite values no longer

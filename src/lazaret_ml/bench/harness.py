@@ -57,7 +57,16 @@ from lazaret_ml.bench.corpus import FILES_DIR, MARKER, SAMPLE_FILE
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import Account, HubClient, HubError, ModelInfo, RepoFile
 from lazaret_ml.hub.source import parse_model_ref
-from lazaret_ml.runs import Check, Mode, Reason, RunState, Status, StepId, new_run, reason_for
+from lazaret_ml.runs import (
+    Check,
+    Mode,
+    Reason,
+    RunState,
+    Status,
+    StepId,
+    legacy_reason_for,
+    new_run,
+)
 from lazaret_ml.sandbox.docker import Sandbox
 from lazaret_ml.steps.download import FILES_DIR as QUARANTINE_FILES
 from lazaret_ml.steps.download import files_to_download, run_download
@@ -223,7 +232,7 @@ def legacy_reason_kind(label: str, status: str = "failed") -> str:
     (:func:`lazaret_ml.runs.reason_for`): a "not run" detail is ``not-run`` on any check."""
     name, _, detail = label.partition(": ")
     check = name.rpartition("/")[2]
-    kind = reason_for(check, Status(status if status == "failed" else "warning"), detail)
+    kind = legacy_reason_for(check, Status(status if status == "failed" else "warning"), detail)
     return (kind or Reason.FINDING).value
 
 

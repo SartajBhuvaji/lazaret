@@ -523,3 +523,163 @@ def test_check_summary_catches_a_bad_file() -> None:
     assert "the summary is not the one the samples give" in problems
     assert "x: caught and category disagree" in problems
     assert "x: a downstream not-run counted as a cause" in problems
+
+
+class Answers:
+    """A sandbox whose every task gives ``output``: a timeout, a crash, a bad result."""
+
+    def __init__(self, output: Any) -> None:
+        self.output = output
+
+    def run_task(self, *_: Any, **__: Any) -> Any:
+        return self.output
+
+
+def scan_part(part: str, output: Any, *paths: str) -> Check:
+    """One of the scan step's structural checks, run against ``output``, as a check."""
+    from lazaret_ml.runs import PinnedFile
+    from lazaret_ml.steps import scan
+
+    kinds = {".onnx": "onnx", ".safetensors": "safetensors", ".json": "data"}
+    files = [PinnedFile(path=p, size=1, blob_id="b", kind=kinds[Path(p).suffix]) for p in paths]
+    covered: dict[str, set[str]] = {p: set() for p in paths}
+    sandbox: Any = Answers(output)
+    activity = scan._Activity()
+    if part == "onnx":
+        outcome = scan._onnx(files, sandbox, Path("q"), activity, covered, set())
+    elif part == "safetensors":
+        outcome = scan._safetensors(files, sandbox, Path("q"), activity, covered)
+    else:
+        outcome = scan._data_files(files, sandbox, Path("q"), activity, covered)
+    assert outcome is not None
+    return outcome.check("headers")
+
+
+def kind_of(*checks: Check) -> tuple[str, dict[str, Any]]:
+    run = new_run(parse_model_ref("bench/x"), Mode.NORMAL)
+    run.step("scan").checks = list(checks)
+    run.step("scan").finish()
+    result, _, _, found = harness.assess(run, harness.CORPUS_STEPS)
+    return result, harness.outcomes(result, found, None)
+
+
+def operational_checks() -> list[Check]:
+    from lazaret_ml.sandbox.docker import TaskOutput
+
+    return [
+        scan_part("onnx", TaskOutput(None, error="timeout"), "m.onnx"),
+        scan_part("onnx", TaskOutput({"task": "onnx", "ok": True}), "m.onnx"),  # malformed
+        scan_part("safetensors", TaskOutput(None, error="timed out"), "m.safetensors"),
+        scan_part("data", TaskOutput(None, error="worker crashed: exit 139"), "d.json"),
+        Check(
+            name="modelscan", status=Status.FAILED, detail="anything", reason=Reason.SCANNER_ERROR
+        ),
+        Check(
+            name="sandbox",
+            status=Status.FAILED,
+            detail="setup: gVisor is not installed",
+            reason=Reason.SETUP,
+        ),
+        Check(
+            name="activity",
+            status=Status.FAILED,
+            detail="monitor is blind: no events",
+            reason=Reason.SETUP,
+        ),
+        Check(
+            name="coverage",
+            status=Status.FAILED,
+            detail="not fully scanned: a.bin",
+            reason=Reason.COVERAGE,
+        ),
+        Check(
+            name="rebuild",
+            status=Status.FAILED,
+            detail="not run: scan step is failed",
+            reason=Reason.NOT_RUN,
+        ),
+    ]
+
+
+@pytest.mark.parametrize("index", range(9))
+def test_a_check_that_could_not_finish_earns_no_detection(index: int) -> None:
+    check = operational_checks()[index]
+    assert check.why() is not Reason.FINDING, check.detail
+    result, found = kind_of(check)
+    assert result == "refused"
+    assert found["detected"] is False and found["blocked_by_finding"] is False
+
+
+def test_the_reviewers_onnx_timeout_is_an_error() -> None:
+    from lazaret_ml.sandbox.docker import TaskOutput
+
+    check = scan_part("onnx", TaskOutput(None, error="timeout"), "m.onnx")
+    assert check.detail == "ONNX check did not finish: timeout"
+    assert check.why() is Reason.ERROR
+
+
+def test_unknown_words_from_a_live_check_are_never_a_finding() -> None:
+    # A check its step gave no reason, with words no rule knows: the step's finish
+    # records the fail-closed reason, so it cannot count as a detection.
+    run = new_run(parse_model_ref("bench/x"), Mode.NORMAL)
+    run.step("scan").checks = [Check(name="headers", status=Status.FAILED, detail="boom")]
+    run.step("scan").finish()
+    assert run.step("scan").checks[0].reason is Reason.ERROR
+    assert kind_of(*run.step("scan").checks)[1]["detected"] is False
+
+
+def test_genuine_findings_and_refusals_keep_their_kind() -> None:
+    from lazaret_ml.sandbox.docker import TaskOutput
+    from lazaret_ml.steps import scan
+    from lazaret_ml.steps.scanners import Finding, ScanReport
+
+    report = ScanReport(
+        "modelscan", "0.8", findings=[Finding("modelscan", "fail", "a.bin", "os.system")]
+    )
+    found = scan._scanner_outcome(report).check("modelscan")
+    assert found.why() is Reason.FINDING
+    assert kind_of(found) == ("blocked", kind_of(found)[1])
+    bad_header = scan_part(
+        "safetensors",
+        TaskOutput(
+            {
+                "task": "headers",
+                "ok": False,
+                "index_errors": [],
+                "files": [{"path": "m.safetensors", "ok": False, "errors": ["trailing bytes"]}],
+            }
+        ),
+        "m.safetensors",
+    )
+    assert bad_header.why() is Reason.FINDING
+    policy = Check(name="formats", status=Status.FAILED, detail="x", reason=Reason.POLICY)
+    assert kind_of(policy)[1]["detected"] is False
+
+
+def test_a_finding_beside_an_infrastructure_failure_still_counts() -> None:
+    finding = Check(name="fickling", status=Status.FAILED, detail="x", reason=Reason.FINDING)
+    result, found = kind_of(finding, *operational_checks())
+    assert result == "blocked" and found["detected"] is True
+
+
+def test_the_same_reason_in_other_words_scores_the_same() -> None:
+    a = Check(name="headers", status=Status.FAILED, detail="did not finish", reason=Reason.ERROR)
+    b = Check(name="headers", status=Status.FAILED, detail="kaputt", reason=Reason.ERROR)
+    c = Check(name="headers", status=Status.FAILED, detail="trailing", reason=Reason.FINDING)
+    d = Check(name="headers", status=Status.FAILED, detail="did not finish", reason=Reason.FINDING)
+    assert kind_of(a) == kind_of(b)
+    assert kind_of(c) == kind_of(d)
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_infrastructure_failures_alone_never_give_detection_credit(seed: int) -> None:
+    import random
+
+    pick = random.Random(seed)  # noqa: S311 (test data, not secrets)
+    checks = pick.sample(operational_checks(), pick.randint(1, 9))
+    for check in checks:
+        if pick.random() < 0.3:
+            check.status = Status.WARNING
+    result, found = kind_of(*checks)
+    assert found["detected"] is False and found["blocked_by_finding"] is False
+    assert result in ("refused", "noted")
