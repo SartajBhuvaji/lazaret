@@ -20,10 +20,38 @@ says how), and None when there was nothing to compare.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
 MAX_ERROR = 300
+# "[ONNXRuntimeError] : 10 : INVALID_GRAPH : ...": the status code onnxruntime gives.
+_ORT_CODE = re.compile(r"\[ONNXRuntimeError\] : \d+ : ([A-Z_]+)")
+
+
+def described(exc: BaseException, places: dict[Path, str]) -> str:
+    """``exc`` as one bounded line. Each absolute path in ``places`` is replaced by its
+    short name first, since onnxruntime puts the full model path in front of the reason
+    it failed, and a long folder name would otherwise push the reason past the limit.
+    What is still too long keeps its start (the error type and status code) and its end
+    (the reason), with the middle left out."""
+    text = f"{type(exc).__name__}: {exc}"
+    for path, name in sorted(places.items(), key=lambda p: -len(str(p[0]))):
+        for spelling in {str(path), path.as_posix()}:
+            text = text.replace(spelling, name)
+    text = " ".join(text.split())
+    if len(text) <= MAX_ERROR:
+        return text
+    half = (MAX_ERROR - 5) // 2
+    return f"{text[:half]} ... {text[-half:]}"
+
+
+def error_code(exc: BaseException) -> str:
+    """onnxruntime's status code for ``exc`` (INVALID_GRAPH, FAIL, ...), else its type."""
+    found = _ORT_CODE.search(str(exc))
+    return found[1] if found else type(exc).__name__
+
+
 THREADS = 2
 
 # onnxruntime type strings for the inputs we can make, as numpy dtype names.
@@ -108,17 +136,19 @@ def load(
     files: list[dict[str, Any]] = []
     for rel in paths:
         item: dict[str, Any] = {"path": rel, "loaded": False, "ran": False, "error": ""}
-        item.update(run_error="", inputs=0, outputs=0, unsupported=False)
+        item.update(error_code="", run_error="", inputs=0, outputs=0, unsupported=False)
         item.update(matches=None, difference="")
         files.append(item)
         path = (root / rel).resolve()
+        places = {path: rel, base: "rebuilt", root: "rebuilt"}
         if base not in path.parents or not path.is_file():
             item["error"] = "not a file under rebuilt/"
             continue
         try:
             session = _session(ort, path)
         except Exception as exc:
-            item["error"] = f"{type(exc).__name__}: {exc}"[:MAX_ERROR]
+            item["error"] = described(exc, places)
+            item["error_code"] = error_code(exc)
             continue
         item["loaded"] = True
         inputs = session.get_inputs()
@@ -131,7 +161,7 @@ def load(
         try:
             outputs = session.run(None, feeds)
         except Exception as exc:
-            item["run_error"] = f"{type(exc).__name__}: {exc}"[:MAX_ERROR]
+            item["run_error"] = described(exc, places)
             continue
         item["ran"] = True
         item["outputs"] = len(outputs)
@@ -146,9 +176,8 @@ def load(
             reference = _session(ort, original).run(None, feeds)
         except Exception as exc:
             item["matches"] = False
-            item["difference"] = f"the original did not run: {type(exc).__name__}: {exc}"[
-                :MAX_ERROR
-            ]
+            places[original] = source
+            item["difference"] = "the original did not run: " + described(exc, places)
             continue
         item["matches"], item["difference"] = compare_outputs(outputs, reference)
     return {

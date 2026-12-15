@@ -918,7 +918,8 @@ size and minutes go to `runs/gpu_sessions.jsonl`, not to run state.
 
 ## Usage
 
-Copy `lazaret.example.yaml` to `lazaret.yaml` and `.env.example` to `.env`, then:
+Copy `lazaret.example.yaml` to `lazaret.yaml` and `.env.example` to `.env`, then
+(upgrading? see [docs/migration.md](docs/migration.md)):
 
 ```bash
 lazaret config                                    # loaded settings, and which secrets are set
@@ -1031,7 +1032,7 @@ environment it was started in.
 | `src/lazaret_ml/data/` | `known_templates.json`, `worker-requirements.txt` (image packages, hash-locked) |
 | `scripts/` | `setup-wsl-sandbox.sh`, `gvisor-trace.json` (what gVisor reports), `known-templates.py` |
 | `tests/` | pytest suite; `tox -e sandbox` runs the tests that start real containers |
-| `docs/` | `evaluation.md` (benchmark write-up) and `results/` (the results files it is built from) |
+| `docs/` | `evaluation.md` (benchmark write-up), `results/` (the results files it is built from), `migration.md` (upgrade notes) |
 
 ## Development
 

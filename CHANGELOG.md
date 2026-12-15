@@ -5,6 +5,19 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `docs/migration.md`: what to change when upgrading past the review fixes.
+
+### Fixed
+
+- Upgrade notes for the fourth round of review fixes to status records.
+- Upgrade notes for the latest review fixes to status records and scanner results.
+- The ONNX load test cut onnxruntime's error at 300 characters with the full model
+  path in front, so in a long folder the reason a model was refused was lost. Paths are
+  now shortened before the error is bounded, a long error keeps its start and end, and
+  onnxruntime's status code is recorded on its own.
+
 ## [0.50.0] - 2026-12-15
 
 ### Added

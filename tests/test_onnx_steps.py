@@ -649,3 +649,35 @@ def test_other_modelaudit_gaps_still_fail(
     run = scan_onnx(tmp_path, audit(checks, reasons), runtime_op_model())
     assert scanned(run)["modelaudit"][0] is Status.FAILED
     assert scanned(run)["coverage"][0] is Status.FAILED
+
+
+def test_a_long_folder_name_does_not_hide_why_onnxruntime_refused(tmp_path: Path) -> None:
+    pytest.importorskip("onnxruntime")
+    # Long enough that the full path used up the old 300-character limit on its own.
+    deep = tmp_path / ("x" * 60) / ("y" * 60) / ("z" * 40)
+    deep.mkdir(parents=True)
+    run, quarantine = place(deep, proto=one_node("Relu", onnx.TensorProto.STRING))
+    run_rebuild(run, FakeSandbox(), quarantine)
+    load = details(run)["load"]
+    assert rebuilt(run)["load"] is Status.FAILED, load
+    assert "Type Error" in load
+    assert "x" * 60 not in load  # the folder is not in the report
+
+
+def test_onnxruntime_errors_stay_bounded_and_keep_their_reason() -> None:
+    from lazaret_ml.worker.onnxload import MAX_ERROR, described, error_code
+
+    where = Path("/very") / ("long" * 100) / "model.onnx"
+    exc = RuntimeError(
+        f"[ONNXRuntimeError] : 10 : INVALID_GRAPH : Load model from {where} failed:"
+        + " padding" * 80
+        + " Type Error: Type 'tensor(string)' of input parameter (x) of operator (Relu)"
+    )
+    text = described(exc, {where: "onnx/model.onnx"})
+    assert len(text) <= MAX_ERROR
+    assert text.startswith("RuntimeError: [ONNXRuntimeError] : 10 : INVALID_GRAPH")
+    assert "of operator (Relu)" in text
+    assert error_code(exc) == "INVALID_GRAPH"
+    assert error_code(ValueError("x")) == "ValueError"
+    # A path with nothing to shorten is still bounded.
+    assert len(described(RuntimeError("a" * 5000), {})) <= MAX_ERROR
