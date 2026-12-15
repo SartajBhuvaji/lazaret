@@ -343,12 +343,21 @@ def sandbox_check(ctx: typer.Context, json_out: JsonOption = False) -> None:
 def promote(
     ctx: typer.Context,
     run_id: Annotated[str, typer.Argument(help="Run id from `lazaret request`.")],
+    new_attempt: Annotated[
+        bool,
+        typer.Option(
+            "--new-attempt",
+            help="Sign again when an unfinished attempt lost signed files before uploading "
+            "them. Objects of that attempt already in the bucket are kept as they are.",
+        ),
+    ] = False,
     json_out: JsonOption = False,
 ) -> None:
     """Promote a run whose checks have all passed or been signed off.
 
     The run is read back from disk, so its MAC must match: set LAZARET_STATE_KEY before
-    the run starts and keep it set."""
+    the run starts and keep it set. An interrupted promotion is finished by running this
+    again; it uploads the same signed files."""
     settings = _settings(ctx, json_out)
     try:
         store = _store(settings)
@@ -364,6 +373,7 @@ def promote(
             run_dir / "quarantine",
             run_dir / "promote",
             store=store,
+            new_attempt=new_attempt,
         )
     finally:
         store.save(run)

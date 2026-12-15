@@ -142,6 +142,15 @@ class Bucket(Protocol):
         there but cannot be compared."""
         ...
 
+    def has(self, key: str, sha256: str) -> bool | None:
+        """Whether the object at ``key`` has the SHA-256 ``sha256``, with no local copy to
+        compare: None if there is no object. Raises BucketError if it cannot tell."""
+        ...
+
+    def get(self, key: str, dest: Path, sha256: str) -> None:
+        """Download ``key`` to ``dest``; BucketError unless it is there with ``sha256``."""
+        ...
+
     def url(self, key: str) -> str: ...
 
 
@@ -185,6 +194,15 @@ class FileBucket:
             while chunk := handle.read(1024 * 1024):
                 digest.update(chunk)
         return digest.hexdigest() == sha256
+
+    def has(self, key: str, sha256: str) -> bool | None:
+        return self.matches(key, Path(), sha256)
+
+    def get(self, key: str, dest: Path, sha256: str) -> None:
+        if self.has(key, sha256) is not True:
+            raise BucketError(f"{key} is not in the bucket with the expected hash")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes((self.root / key).read_bytes())
 
     def url(self, key: str) -> str:
         return self.root.resolve().as_uri().rstrip("/") + "/" + key
@@ -270,6 +288,33 @@ class S3Bucket:
         if "-" in checksum:  # a multipart object: a checksum of its parts' checksums
             return checksum == _parts_checksum(path)
         return checksum == _sha256_b64(sha256)
+
+    def has(self, key: str, sha256: str) -> bool | None:
+        try:
+            head = self.client.head_object(
+                Bucket=self.bucket, Key=self.prefix + key, ChecksumMode="ENABLED"
+            )
+        except Exception as exc:
+            if reason(exc).split(":")[0] in {"404", "NoSuchKey", "NotFound"}:
+                return None
+            raise BucketError(f"cannot check {key}: {reason(exc)}") from None
+        checksum = head.get("ChecksumSHA256")
+        if not isinstance(checksum, str):
+            raise BucketError(f"{key} is in the bucket without a SHA-256 checksum")
+        if "-" in checksum:
+            raise BucketError(f"{key} was uploaded in parts; it needs the file to compare")
+        return checksum == _sha256_b64(sha256)
+
+    def get(self, key: str, dest: Path, sha256: str) -> None:
+        try:
+            body = self.client.get_object(Bucket=self.bucket, Key=self.prefix + key)["Body"]
+            data = body.read()
+        except Exception as exc:
+            raise BucketError(f"cannot read {key}: {reason(exc)}") from None
+        if hashlib.sha256(data).hexdigest() != sha256:
+            raise BucketError(f"{key} in the bucket is not the planned file")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
 
     def _if_absent(self) -> dict[str, str]:
         """Write only if no object has the key."""

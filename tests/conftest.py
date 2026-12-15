@@ -27,10 +27,6 @@ def fake_sandbox(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeSandbox]:
 # expectation is still checked, and a fix that makes one pass fails the suite until its
 # entry here is removed. Never add to this list to hide a regression.
 REVIEW_OPEN = {
-    "test_interrupted_promotion_can_resume[4]": "D: retry reuses the signed bundle",
-    "test_interrupted_promotion_can_resume[5]": "D: retry reuses the signed bundle",
-    "test_interrupted_promotion_can_resume[6]": "D: retry reuses the signed bundle",
-    "test_already_promoted_retry_remains_consistent": "D: a repeated success stays a success",
     "test_partial_match_is_not_identity": "E1: weight diff denominators",
     "test_mixed_format_still_tests_the_supported_variant": "E2: GPU test per variant",
     "test_marker_retained_is_not_neutralisation": "F: benchmark outcomes",

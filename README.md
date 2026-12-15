@@ -466,9 +466,38 @@ It is the only step with bucket credentials or the signing key, and it needs
   problem, since the signature could not be checked.
 - Every object is written once (`If-None-Match: *`) with the SHA-256 taken when it was
   staged, so the bucket refuses bytes that changed after staging. Model files go first,
-  then the manifest, the provenance, the signature and the marker. If an upload stops partway, run
-  `lazaret promote` again: objects already there are kept when their hashes match, and the
-  run fails if any differs.
+  then the manifest, the provenance, the signature and the marker.
+- Before the first write, promotion fixes its upload plan: every object's key and SHA-256
+  and the order they go up in. The plan is saved in the run state, under its MAC, and the
+  signed files stay in the run's `promote` folder. If an upload stops partway, run
+  `lazaret promote` again: it uploads exactly those files, never newly signed ones, keeps
+  objects already there when their hashes match, and fails if any differs. A write whose
+  acknowledgement was lost is found on the next attempt; a marker from the same plan
+  counts as finished. If the `promote` folder is gone (a wiped disk, another machine),
+  the plan in run state is enough for whatever is already uploaded: those objects are
+  confirmed in the bucket by hash, model files are copied again from quarantine, and the
+  marker is written again from the plan, which fixes every byte of it. Only a manifest,
+  provenance or signature that was lost before it was uploaded cannot be recovered: it is
+  never rebuilt and passed off as the first attempt's. The retry then fails and names
+  them. Nothing in the bucket depends on those files, so `lazaret promote RUN
+  --new-attempt` signs again: it keeps every object the first attempt uploaded as it is
+  (an uploaded manifest or provenance is fetched and signed over again, not rebuilt),
+  records the abandoned attempt in run state, and refuses to run while the first attempt
+  can still be finished. An object in the bucket that differs from the plan stops both.
+- A plan is dropped, so the next attempt signs afresh, only by the attempt that made it
+  and only if none of its writes landed: no other attempt ever wrote those signed files.
+  A plan from an earlier attempt is never dropped, whatever went wrong: no bucket client,
+  a failed `describe`, repeated outages or a restart all leave it to be finished later.
+- Evidence and recovery: the run's evidence is out of date when it was checked under
+  another scan policy (the `scan` and `policy` config, by digest). Where a step ran (the
+  sandbox, GPU engine or review model) is recorded but does not make it out of date.
+  Finishing a signed plan is allowed with out-of-date evidence, because those exact
+  signed bytes may already be in the bucket. `--new-attempt` signs again, so it needs
+  current evidence and current sign-off, checked before anything changes: if it is
+  refused or fails, the first attempt stays the one on record and can be tried again.
+- A second promotion of the same run that read it before the plan was saved is refused
+  at the reservation, before it writes. Running `promote` on a run that is already
+  promoted changes nothing and leaves its result as it was.
 - S3 uploads need versioning. With `require_object_lock`, they also need object lock with a
   default retention rule and a bucket policy that holds write-once for everyone, not only
   for Lazaret. Lazaret checks the policy has these two statements (from AWS's guidance on

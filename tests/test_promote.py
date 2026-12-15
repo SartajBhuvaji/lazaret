@@ -31,6 +31,7 @@ from lazaret_ml.trust import bucket as bucket_module
 from lazaret_ml.trust import provenance
 from lazaret_ml.trust.bucket import (
     WRITE_ONCE_POLICY,
+    Bucket,
     BucketError,
     FileBucket,
     S3Bucket,
@@ -130,6 +131,7 @@ def promote(
     config: Config,
     secrets: Secrets | None = None,
     bucket_factory: Any = None,
+    new_attempt: bool = False,
 ) -> RunState:
     extra = {"bucket_factory": bucket_factory} if bucket_factory else {}
     run_promote(
@@ -139,6 +141,7 @@ def promote(
         tmp_path / "quarantine",
         tmp_path / "stage",
         now=datetime(2026, 12, 13, tzinfo=UTC),
+        new_attempt=new_attempt,
         **extra,
     )
     return run
@@ -408,8 +411,11 @@ def test_promotion_is_write_once(tmp_path: Path, key: Path) -> None:
 def test_already_promoted_run_is_not_uploaded_again(tmp_path: Path, key: Path) -> None:
     run = promote(tmp_path, passed_run(tmp_path), config_for(tmp_path, key))
     assert run.promoted is not None
+    before = run.step("promote").model_copy(deep=True)
     promote(tmp_path, run, config_for(tmp_path, key))
-    assert checks(run)["gate"] == (Status.PASSED, f"already promoted to {run.promoted.location}")
+    # The original success stands as it was; nothing turns into "not run".
+    assert run.step("promote") == before
+    assert run.step("promote").status is Status.PASSED
 
 
 def test_file_bucket_never_replaces(tmp_path: Path) -> None:
@@ -765,3 +771,578 @@ def test_each_step_gives_its_warnings_identities_before_sign_off(tmp_path: Path,
     run.sign_off("reviewer", "looked")
     assert run.approvals[0].findings == check.findings
     assert run.promotion_blockers(1, ["reviewer"]) == []
+
+
+UPLOADS = 6  # model files (config.json, README.md, model.safetensors), manifest,
+# provenance, signature; then the marker.
+
+
+@pytest.mark.parametrize("limit", range(UPLOADS + 1))
+def test_an_interrupted_promotion_finishes_with_the_same_signed_files(
+    tmp_path: Path, key: Path, limit: int
+) -> None:
+    run = passed_run(tmp_path)
+    config = config_for(tmp_path, key)
+    promote(tmp_path, run, config, None, lambda *_: FailingAfter(tmp_path / "bucket", limit))
+    assert run.promoted is None
+    plan = run.publication
+    if limit == 0:
+        assert plan is None  # nothing landed, so a retry may sign again
+    else:
+        assert plan is not None
+    done = promote(tmp_path, run, config)
+    assert done.promoted is not None, checks(done)
+    if plan is not None:
+        assert done.publication == plan
+        assert done.promoted.manifest_sha256 == plan.objects["model/lazaret.cdx.json"]
+    marker = json.loads((target(tmp_path) / MARKER).read_text(encoding="utf-8"))
+    for key_, sha256 in marker["objects"].items():
+        assert sha((target(tmp_path) / key_).read_bytes()) == sha256
+
+
+class LostAck(FileBucket):
+    """Writes the object, then reports the write as failed, once at write ``at``."""
+
+    def __init__(self, root: Path, at: int) -> None:
+        super().__init__(root)
+        self.at = at
+
+    def put(self, key: str, path: Path, sha256: str) -> None:
+        super().put(key, path, sha256)
+        self.at -= 1
+        if self.at == 0:
+            raise BucketError("timed out")
+
+
+@pytest.mark.parametrize("at", [1, UPLOADS + 1])
+def test_a_lost_acknowledgement_is_reconciled(tmp_path: Path, key: Path, at: int) -> None:
+    run = passed_run(tmp_path)
+    config = config_for(tmp_path, key)
+    promote(tmp_path, run, config, None, lambda *_: LostAck(tmp_path / "bucket", at))
+    assert run.promoted is None and run.publication is not None
+    assert "1 object(s) were written and stay" in checks(run)["upload"][1] or at > 1
+    promote(tmp_path, run, config)
+    assert run.promoted is not None, checks(run)
+
+
+def test_a_missing_signed_file_is_never_signed_again(tmp_path: Path, key: Path) -> None:
+    run = passed_run(tmp_path)
+    config = config_for(tmp_path, key)
+    promote(tmp_path, run, config, None, lambda *_: FailingAfter(tmp_path / "bucket", 4))
+    (tmp_path / "stage" / "model.sig").unlink()
+    promote(tmp_path, run, config)
+    status, detail = checks(run)["files"]
+    assert status is Status.FAILED
+    assert detail.startswith("the files signed by the first attempt cannot be restored: model.sig.")
+    assert detail.endswith("run promote with --new-attempt")
+    assert run.promoted is None and not (target(tmp_path) / MARKER).exists()
+
+
+def test_a_missing_model_file_is_staged_again(tmp_path: Path, key: Path) -> None:
+    run = passed_run(tmp_path)
+    config = config_for(tmp_path, key)
+    promote(tmp_path, run, config, None, lambda *_: FailingAfter(tmp_path / "bucket", 4))
+    (tmp_path / "stage" / "model" / "README.md").unlink()
+    promote(tmp_path, run, config)
+    assert run.promoted is not None, checks(run)
+
+
+def test_a_conflicting_object_stops_the_retry(tmp_path: Path, key: Path) -> None:
+    run = passed_run(tmp_path)
+    config = config_for(tmp_path, key)
+    promote(tmp_path, run, config, None, lambda *_: FailingAfter(tmp_path / "bucket", 3))
+    planted = target(tmp_path) / "model" / "lazaret.cdx.json"
+    planted.write_text("{}", encoding="utf-8")
+    promote(tmp_path, run, config)
+    status, detail = checks(run)["upload"]
+    assert status is Status.FAILED and "differs" in detail
+    assert run.promoted is None and not (target(tmp_path) / MARKER).exists()
+
+
+def test_a_second_publisher_is_refused_before_writing(tmp_path: Path, key: Path) -> None:
+    from lazaret_ml.runs import RunStore
+
+    store_key = "s" * 40
+    runs = tmp_path / "runs"
+    run = passed_run(tmp_path)
+    RunStore(runs, store_key).save(run)
+    first = RunStore(runs, store_key).load(run.run_id, require_mac=True)
+    second = RunStore(runs, store_key).load(run.run_id, require_mac=True)
+    config = config_for(tmp_path, key)
+    run_promote(
+        first,
+        config,
+        Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "stage",
+        bucket_factory=lambda *_: FailingAfter(tmp_path / "bucket", 2),
+        store=RunStore(runs, store_key),
+    )
+    assert first.publication is not None
+    run_promote(
+        second,
+        config,
+        Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "other",
+        store=RunStore(runs, store_key),
+    )
+    # Its copy is older than the saved plan, so it cannot even take the reservation.
+    status, detail = checks(second)["gate"]
+    assert status is Status.FAILED and "saved by another process" in detail
+    assert checks(second)["upload"] == (Status.FAILED, "not run: publication was not reserved")
+    assert second.promoted is None and not (tmp_path / "other").exists()
+    # The first publisher finishes with its own plan.
+    run_promote(
+        first,
+        config,
+        Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "stage",
+        store=RunStore(runs, store_key),
+    )
+    assert first.promoted is not None, checks(first)
+
+
+# Recovery when the staging folder is gone (a crash on a disk that was wiped, a restart on
+# another machine): the authenticated plan in run state, the bucket and quarantine are
+# what is left.
+
+ORDER = [
+    "model/README.md",
+    "model/config.json",
+    "model/model.safetensors",
+    "model/lazaret.cdx.json",
+    "model/lazaret.intoto.json",
+    "model.sig",
+    "promoted.json",
+]
+SIGNED = {"model/lazaret.cdx.json", "model/lazaret.intoto.json", "model.sig"}
+
+
+def bucket_bytes(tmp_path: Path) -> dict[str, bytes]:
+    root = target(tmp_path)
+    return {
+        str(p.relative_to(root)).replace("\\", "/"): p.read_bytes()
+        for p in root.rglob("*")
+        if p.is_file()
+    }
+
+
+@pytest.mark.parametrize("limit", range(1, UPLOADS + 1))
+def test_a_lost_staging_folder_is_recovered_or_needs_a_new_attempt(
+    tmp_path: Path, key: Path, limit: int
+) -> None:
+    import shutil
+
+    from lazaret_ml.trust.verify import FileReader, Signer, verify_promoted
+
+    run = passed_run(tmp_path)
+    config = config_for(tmp_path, key)
+    promote(tmp_path, run, config, None, lambda *_: FailingAfter(tmp_path / "bucket", limit))
+    plan = run.publication
+    assert plan is not None and plan.order == ORDER
+    uploaded = set(ORDER[:limit])
+    before = bucket_bytes(tmp_path)
+    assert set(before) == uploaded
+    shutil.rmtree(tmp_path / "stage")
+    lost = sorted(SIGNED - uploaded)
+    promote(tmp_path, run, config)
+    if not lost:
+        # Everything signed is in the bucket; the marker is rebuilt from the plan.
+        assert run.promoted is not None, checks(run)
+        assert run.publication == plan and run.abandoned_publications == []
+    else:
+        assert run.promoted is None
+        status, detail = checks(run)["files"]
+        assert status is Status.FAILED and "--new-attempt" in detail
+        for name in lost:
+            assert name in detail
+        assert bucket_bytes(tmp_path) == before  # nothing written or replaced
+        again = promote(tmp_path, run, config, new_attempt=True)
+        assert again.promoted is not None, checks(again)
+        [abandoned] = again.abandoned_publications
+        assert abandoned.plan == plan and sorted(abandoned.lost) == lost
+        assert again.publication is not None and again.publication != plan
+    after = bucket_bytes(tmp_path)
+    for name, data in before.items():
+        assert after[name] == data, name  # what the first attempt uploaded stays as it was
+    result = verify_promoted(
+        target(tmp_path).resolve().as_uri() + "/",
+        FileReader(target(tmp_path)),
+        Signer(public_key=key.parent / "public.pem"),
+        tmp_path / "verified",
+    )
+    assert result.verified, [(c.name, c.detail) for c in result.checks]
+
+
+def test_the_marker_is_rebuilt_from_the_plan_even_without_quarantine(
+    tmp_path: Path, key: Path
+) -> None:
+    import shutil
+
+    run = passed_run(tmp_path)
+    config = config_for(tmp_path, key)
+    promote(tmp_path, run, config, None, lambda *_: FailingAfter(tmp_path / "bucket", UPLOADS))
+    assert run.promoted is None
+    shutil.rmtree(tmp_path / "stage")
+    shutil.rmtree(tmp_path / "quarantine")
+    promote(tmp_path, run, config)
+    assert run.promoted is not None, checks(run)
+
+
+def test_a_new_attempt_is_refused_while_the_first_can_finish(tmp_path: Path, key: Path) -> None:
+    run = passed_run(tmp_path)
+    config = config_for(tmp_path, key)
+    promote(tmp_path, run, config, new_attempt=True)
+    assert checks(run)["files"][1] == "--new-attempt refused: there is no attempt"
+    promote(tmp_path, run, config, None, lambda *_: FailingAfter(tmp_path / "bucket", 2))
+    plan = run.publication
+    promote(tmp_path, run, config, new_attempt=True)
+    status, detail = checks(run)["files"]
+    assert status is Status.FAILED and detail.startswith("--new-attempt refused: the first")
+    assert run.publication == plan
+    promote(tmp_path, run, config)
+    assert run.promoted is not None
+
+
+def test_a_bucket_object_that_differs_from_the_plan_stops_recovery(
+    tmp_path: Path, key: Path
+) -> None:
+    import shutil
+
+    run = passed_run(tmp_path)
+    config = config_for(tmp_path, key)
+    promote(tmp_path, run, config, None, lambda *_: FailingAfter(tmp_path / "bucket", 4))
+    shutil.rmtree(tmp_path / "stage")
+    planted = target(tmp_path) / "model" / "lazaret.cdx.json"
+    planted.chmod(0o644)
+    planted.write_text("{}", encoding="utf-8")
+    for new_attempt in (False, True):
+        promote(tmp_path, run, config, new_attempt=new_attempt)
+        status, detail = checks(run)["files"]
+        assert status is Status.FAILED and "differs from the planned file" in detail
+        assert run.promoted is None and not (target(tmp_path) / MARKER).exists()
+
+
+def test_a_crash_after_the_plan_was_saved_is_recovered(tmp_path: Path, key: Path) -> None:
+    """The process died after saving the plan and before any upload: run state holds the
+    plan, the stage is gone with the machine, nothing is in the bucket."""
+    import shutil
+
+    from lazaret_ml.runs import RunStore
+
+    store = RunStore(tmp_path / "runs", "s" * 40)
+    run = passed_run(tmp_path)
+    store.save(run)
+    config = config_for(tmp_path, key)
+
+    class Dies(FileBucket):
+        def put(self, key: str, path: Path, sha256: str) -> None:
+            raise SystemExit("killed")
+
+    with pytest.raises(SystemExit):
+        run_promote(
+            run,
+            config,
+            Secrets(),
+            tmp_path / "quarantine",
+            tmp_path / "stage",
+            bucket_factory=lambda *_: Dies(tmp_path / "bucket"),
+            store=store,
+        )
+    shutil.rmtree(tmp_path / "stage")
+    restarted = store.load(run.run_id, require_mac=True)
+    assert restarted.publication is not None and restarted.reservation is not None
+    run_promote(
+        restarted, config, Secrets(), tmp_path / "quarantine", tmp_path / "stage", store=store
+    )
+    assert "--new-attempt" in checks(restarted)["files"][1]
+    run_promote(
+        restarted,
+        config,
+        Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "stage",
+        store=store,
+        new_attempt=True,
+    )
+    assert restarted.promoted is not None, checks(restarted)
+
+
+def unpublished(run: RunState) -> bool:
+    return run.publication is None
+
+
+def unpromoted(run: RunState) -> bool:
+    """Not promoted (a function, so the type checker does not narrow the field)."""
+    return run.promoted is None
+
+
+class Outage(FileBucket):
+    """A file bucket whose storage can be down: ``describe`` and ``put`` fail while
+    ``down`` is set, and ``put`` fails after ``limit`` writes."""
+
+    def __init__(self, root: Path, *, down: bool = False, limit: int = -1) -> None:
+        super().__init__(root)
+        self.down, self.limit = down, limit
+
+    def describe(self) -> str:
+        if self.down:
+            raise BucketError("storage unavailable")
+        return super().describe()
+
+    def put(self, key: str, path: Path, sha256: str) -> None:
+        if self.down or self.limit == 0:
+            raise BucketError("connection lost")
+        self.limit -= 1
+        super().put(key, path, sha256)
+
+
+def no_bucket(*_: Any) -> Bucket:
+    raise BucketError("cannot reach the storage endpoint")
+
+
+def outage(tmp_path: Path, **kwargs: Any) -> Any:
+    return lambda *_: Outage(tmp_path / "bucket", **kwargs)
+
+
+def finished_with(run: RunState, plan: Any, tmp_path: Path) -> None:
+    assert run.promoted is not None, checks(run)
+    assert run.publication == plan and run.abandoned_publications == []
+    assert run.promoted.manifest_sha256 == plan.objects["model/lazaret.cdx.json"]
+    marker = json.loads((target(tmp_path) / MARKER).read_text(encoding="utf-8"))
+    for key_, sha256 in marker["objects"].items():
+        assert sha((target(tmp_path) / key_).read_bytes()) == sha256
+
+
+@pytest.mark.parametrize(
+    "failures",
+    [
+        ["describe"],  # partial upload, then the bucket cannot be described
+        ["factory"],  # partial upload, then the bucket client cannot be made
+        ["describe", "factory", "put", "describe"],  # repeated outages
+    ],
+)
+def test_a_partial_publication_survives_any_number_of_outages(
+    tmp_path: Path, key: Path, failures: list[str]
+) -> None:
+    run = passed_run(tmp_path)
+    config = config_for(tmp_path, key)
+    promote(tmp_path, run, config, None, outage(tmp_path, limit=4))
+    plan = run.publication
+    assert plan is not None and run.promoted is None
+    for failure in failures:
+        factory = {
+            "describe": outage(tmp_path, down=True),
+            "factory": no_bucket,
+            "put": outage(tmp_path, limit=0),
+        }[failure]
+        promote(tmp_path, run, config, None, factory)
+        assert unpromoted(run)
+        assert run.publication == plan, failure  # never dropped while objects may be there
+    promote(tmp_path, run, config)
+    finished_with(run, plan, tmp_path)
+
+
+def test_a_restart_then_an_outage_keeps_the_publication(tmp_path: Path, key: Path) -> None:
+    from lazaret_ml.runs import RunStore
+
+    store = RunStore(tmp_path / "runs", "s" * 40)
+    run = passed_run(tmp_path)
+    store.save(run)
+    config = config_for(tmp_path, key)
+    stage = tmp_path / "stage"
+
+    def attempt(state: RunState, factory: Any) -> None:
+        run_promote(state, config, Secrets(), tmp_path / "quarantine", stage, factory, store=store)
+        store.save(state)
+
+    attempt(run, outage(tmp_path, limit=4))
+    plan = run.publication
+    restarted = store.load(run.run_id, require_mac=True)
+    attempt(restarted, outage(tmp_path, down=True))
+    again = store.load(run.run_id, require_mac=True)
+    assert again.publication == plan and again.reservation is not None
+    attempt(again, lambda *_: FileBucket(tmp_path / "bucket"))
+    finished_with(again, plan, tmp_path)
+
+
+def test_a_lost_acknowledgement_then_an_outage(tmp_path: Path, key: Path) -> None:
+    run = passed_run(tmp_path)
+    config = config_for(tmp_path, key)
+    promote(tmp_path, run, config, None, lambda *_: LostAck(tmp_path / "bucket", 1))
+    plan = run.publication
+    assert plan is not None
+    promote(tmp_path, run, config, None, outage(tmp_path, down=True))
+    assert run.publication == plan
+    promote(tmp_path, run, config)
+    finished_with(run, plan, tmp_path)
+
+
+def test_a_lost_staging_folder_and_an_outage(tmp_path: Path, key: Path) -> None:
+    import shutil
+
+    run = passed_run(tmp_path)
+    config = config_for(tmp_path, key)
+    promote(tmp_path, run, config, None, outage(tmp_path, limit=UPLOADS))
+    plan = run.publication
+    shutil.rmtree(tmp_path / "stage")
+    promote(tmp_path, run, config, None, no_bucket)
+    promote(tmp_path, run, config, None, outage(tmp_path, down=True))
+    assert run.publication == plan
+    promote(tmp_path, run, config)
+    finished_with(run, plan, tmp_path)
+
+
+def test_a_conflicting_object_is_left_alone_and_the_plan_kept(tmp_path: Path, key: Path) -> None:
+    run = passed_run(tmp_path)
+    config = config_for(tmp_path, key)
+    promote(tmp_path, run, config, None, outage(tmp_path, limit=2))
+    plan = run.publication
+    planted = target(tmp_path) / ORDER[0]
+    planted.chmod(0o644)  # the file bucket keeps objects read-only
+    planted.write_bytes(b"someone else's bytes")
+    planted.chmod(0o444)
+    before = bucket_bytes(tmp_path)
+    promote(tmp_path, run, config)
+    assert unpromoted(run) and run.publication == plan
+    assert bucket_bytes(tmp_path) == before
+
+
+def test_a_fresh_attempt_that_wrote_nothing(tmp_path: Path, key: Path) -> None:
+    # A plan made by this attempt, none of whose writes landed: nothing of it can be in the
+    # bucket, whether the write failed or the bucket could not even be reached. The plan
+    # is dropped and the reservation given back, so the next attempt signs afresh.
+    for factory in (outage(tmp_path, limit=0), outage(tmp_path, down=True), no_bucket):
+        run = passed_run(tmp_path)
+        promote(tmp_path, run, config_for(tmp_path, key), None, factory)
+        assert unpublished(run) and bucket_bytes(tmp_path) == {}
+    # Once an earlier attempt made the plan, the same failures keep it.
+    run = passed_run(tmp_path)
+    config = config_for(tmp_path, key)
+    promote(tmp_path, run, config, None, lambda *_: LostAck(tmp_path / "bucket", 1))
+    plan = run.publication
+    assert plan is not None
+    promote(tmp_path, run, config, None, no_bucket)
+    assert run.publication == plan
+    promote(tmp_path, run, config)
+    finished_with(run, plan, tmp_path)
+
+
+def stricter(config: Config) -> Config:
+    return config.model_copy(
+        update={"policy": config.policy.model_copy(update={"recent_days": 365})}
+    )
+
+
+def scanned_run(tmp_path: Path, config: Config) -> RunState:
+    from lazaret_ml.findings import policy_digest
+    from lazaret_ml.runs import Execution
+
+    run = passed_run(tmp_path)
+    run.executions["scan"] = Execution(
+        step="scan", status="executed", at=run.created_at, policy=policy_digest(config)
+    )
+    return run
+
+
+def test_finishing_the_signed_plan_is_allowed_after_a_policy_change(
+    tmp_path: Path, key: Path
+) -> None:
+    config = config_for(tmp_path, key)
+    run = scanned_run(tmp_path, config)
+    promote(tmp_path, run, config, None, outage(tmp_path, limit=2))
+    plan = run.publication
+    promote(tmp_path, run, stricter(config))
+    finished_with(run, plan, tmp_path)
+
+
+@pytest.mark.parametrize("limit", [2, 4, 5])  # model files only; with manifest; and provenance
+def test_a_new_attempt_needs_current_evidence(tmp_path: Path, key: Path, limit: int) -> None:
+    import shutil
+
+    config = config_for(tmp_path, key)
+    run = scanned_run(tmp_path, config)
+    promote(tmp_path, run, config, None, outage(tmp_path, limit=limit))
+    plan = run.publication
+    shutil.rmtree(tmp_path / "stage")
+    before = bucket_bytes(tmp_path)
+    promote(tmp_path, run, stricter(config), new_attempt=True)
+    assert unpromoted(run)
+    status, detail = checks(run)["files"]
+    assert status is Status.FAILED and "evidence out of date" in detail, detail
+    # Nothing changed: the first attempt is still the one on record, the bucket as it was.
+    assert run.publication == plan and run.abandoned_publications == []
+    assert bucket_bytes(tmp_path) == before
+    # Under the policy it was checked with, the new attempt goes ahead.
+    promote(tmp_path, run, config, new_attempt=True)
+    assert run.promoted is not None, checks(run)
+    [abandoned] = run.abandoned_publications
+    assert abandoned.plan == plan
+
+
+def test_a_new_attempt_needs_current_approvals(tmp_path: Path, key: Path) -> None:
+    import shutil
+
+    config = config_for(tmp_path, key, ["reviewer", "second"])
+    run = scanned_run(tmp_path, config)
+    run.step("resolve").checks.append(Check(name="author", status=Status.WARNING, detail="new"))
+    run.step("resolve").finish()
+    run.sign_off("reviewer", "looked")
+    promote(tmp_path, run, config, None, outage(tmp_path, limit=2))
+    plan = run.publication
+    assert plan is not None
+    shutil.rmtree(tmp_path / "stage")
+    two = config.model_copy(
+        update={"approvals": config.approvals.model_copy(update={"required": 2})}
+    )
+    promote(tmp_path, run, two, new_attempt=True)
+    assert unpromoted(run)
+    assert checks(run)["gate"][0] in (Status.PENDING, Status.FAILED)  # waiting or blocked
+    assert "(1/2)" in checks(run)["gate"][1]
+    assert run.publication == plan and run.abandoned_publications == []
+
+
+def test_a_failed_new_attempt_keeps_the_first_on_record(tmp_path: Path, key: Path) -> None:
+    import shutil
+
+    from lazaret_ml.runs import RunStore
+
+    store = RunStore(tmp_path / "runs", "s" * 40)
+    config = config_for(tmp_path, key)
+    run = scanned_run(tmp_path, config)
+    store.save(run)
+
+    def attempt(state: RunState, cfg: Config, **kwargs: Any) -> None:
+        run_promote(
+            state,
+            cfg,
+            Secrets(),
+            tmp_path / "quarantine",
+            tmp_path / "stage",
+            store=store,
+            now=datetime(2026, 12, 13, tzinfo=UTC),
+            **kwargs,
+        )
+        store.save(state)
+
+    attempt(run, config, bucket_factory=outage(tmp_path, limit=2))
+    plan = run.publication
+    shutil.rmtree(tmp_path / "stage")
+    # Rejected for stale evidence, then reloaded after a restart.
+    attempt(run, stricter(config), new_attempt=True)
+    restarted = store.load(run.run_id, require_mac=True)
+    assert restarted.publication == plan and restarted.reservation is not None
+    # A new attempt whose signing fails (the quarantine is gone) leaves the first on record.
+    moved = tmp_path / "quarantine-away"
+    (tmp_path / "quarantine").rename(moved)
+    attempt(restarted, config, new_attempt=True)
+    restarted = store.load(run.run_id, require_mac=True)
+    assert unpromoted(restarted)
+    assert restarted.publication == plan and restarted.abandoned_publications == []
+    assert restarted.reservation is not None
+    moved.rename(tmp_path / "quarantine")
+    attempt(restarted, config, new_attempt=True)
+    assert restarted.promoted is not None, checks(restarted)
+    assert [a.plan for a in restarted.abandoned_publications] == [plan]

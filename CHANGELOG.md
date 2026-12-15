@@ -5,6 +5,27 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- An unfinished promotion could lose its plan: a retry that failed before writing (no
+  bucket client, a failed `describe`) dropped the plan though an earlier attempt had
+  uploaded objects, and the next attempt signed a manifest that conflicted with them. A
+  plan is now dropped only by the attempt that made it, when none of its writes landed. `--new-attempt` also needed no current evidence: it now refuses evidence from
+  another scan policy and checks before changing anything, so a refused or failed new
+  attempt keeps the first on record.
+- An unfinished promotion whose `promote` folder was lost could not be finished. A retry
+  now confirms uploaded objects in the bucket by hash and rebuilds the marker from the
+  plan; a signed file lost before upload is never rebuilt, and `promote --new-attempt`
+  signs again while keeping everything already uploaded.
+- An upload that failed after the manifest, provenance or signature was written left the
+  commit folder unfinishable: a retry signed new files that differed from those already
+  in the bucket. Promotion now fixes its upload plan before the first write, saves it in
+  the authenticated run state, keeps the signed files, and reuses them on every retry.
+  Lost acknowledgements are reconciled, and a second publisher is refused before it
+  writes.
+- Running `promote` again on a promoted run turned its checks into "not run" failures.
+  The original result now stands.
+
 ## [0.46.0] - 2026-12-15
 
 ### Fixed
