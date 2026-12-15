@@ -22,6 +22,11 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   and provenance left that file out of its sources. Pinned inputs are now `source:`
   components, a `dependencies` section maps each rebuilt file to all of its inputs, and
   `verify` refuses repeated or dangling refs.
+
+## [0.45.0] - 2026-12-15
+
+### Fixed
+
 - `lazaret rescan` passed a changed warning when the same check had any signed-off
   warning at promotion. Warnings are now made of findings with versioned identities
   (file and its hash, evidence, tool version, policy digest); approvals record the
@@ -40,6 +45,15 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   warnings was lost and the check only warned. Status is now decided over every finding;
   only the stored lines are capped, with a count and a digest of the rest. The fickling
   worker no longer stops at 200 findings, and one with too many to report fails.
+
+## [0.44.0] - 2026-12-15
+
+### Changed
+
+- CI and release jobs now run on Jog.
+
+### Fixed
+
 - A rejection could be lost: a pipeline process that read the run before the rejection
   and saved after it wrote the old state back. Decisions now live in an append-only,
   MAC-chained log (`decisions.jsonl`) that pipeline saves never rewrite, `run.json` carries
