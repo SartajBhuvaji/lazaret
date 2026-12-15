@@ -107,6 +107,9 @@ exclude_lines = ["pragma: no cover", "if TYPE_CHECKING:", "raise NotImplementedE
 line-length = 100
 target-version = "py311"
 src = ["src", "tests"]
+# The independent review's regression cases, kept byte for byte as evidence. Their
+# expectations are also ported, typed, into the regular test modules.
+extend-exclude = ["tests/test_review_independent.py"]
 
 [tool.ruff.lint]
 select = [
@@ -144,6 +147,10 @@ plugins = ["pydantic.mypy"]
 [[tool.mypy.overrides]]
 module = ["fickling", "fickling.*", "onnxruntime", "onnxruntime.*", "boto3", "boto3.*", "botocore.*", "pydo", "pydo.*", "vllm", "vllm.*", "sglang", "sglang.*", "transformers", "transformers.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["test_review_independent"]
+ignore_errors = true
 
 [[tool.mypy.overrides]]
 module = ["lazaret_ml.steps.promote", "lazaret_ml.trust.verify", "test_promote", "test_verify"]

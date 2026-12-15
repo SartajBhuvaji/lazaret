@@ -15,7 +15,7 @@ concurrency:
 jobs:
   lint:
     name: Lint and format
-    runs-on: ubuntu-latest
+    runs-on: jog
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,7 +36,7 @@ jobs:
 
   type:
     name: Types
-    runs-on: ubuntu-latest
+    runs-on: jog
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,7 +56,7 @@ jobs:
 
   test:
     name: Tests on ${{ matrix.python-version }}
-    runs-on: ubuntu-latest
+    runs-on: jog
     strategy:
       fail-fast: false
       matrix:
@@ -83,7 +83,7 @@ jobs:
 
   sandbox:
     name: Sandbox (Docker + gVisor)
-    runs-on: ubuntu-latest
+    runs-on: jog
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -108,7 +108,18 @@ jobs:
           sudo install -m 0644 scripts/gvisor-trace.json /etc/lazaret/gvisor-trace.json
           sudo install -d -m 0750 -o "$USER" -g "$(id -gn)" /var/lib/lazaret
           sudo runsc install --runtime=runsc-monitor -- --directfs=false --pod-init-config=/etc/lazaret/gvisor-trace.json
-          sudo systemctl restart docker
+          # Reload the runner's Docker daemon in place, then wait for both runtimes.
+          sudo pkill -HUP -x dockerd
+          for attempt in {1..15}; do
+            if docker info --format '{{json .Runtimes}}' | jq -e 'has("runsc") and has("runsc-monitor")' >/dev/null; then
+              break
+            fi
+            if [ "$attempt" = 15 ]; then
+              docker info --format '{{json .Runtimes}}'
+              exit 1
+            fi
+            sleep 1
+          done
           docker run --rm --runtime=runsc alpine uname -r
 
       - name: Install tox
@@ -119,7 +130,7 @@ jobs:
 
   build:
     name: Build distributions
-    runs-on: ubuntu-latest
+    runs-on: jog
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

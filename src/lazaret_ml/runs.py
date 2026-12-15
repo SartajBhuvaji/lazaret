@@ -1,8 +1,26 @@
-"""Run state: one JSON file per run, at ``<runs_dir>/<run_id>/run.json``.
+"""Run state: one folder per run, at ``<runs_dir>/<run_id>/``.
 
 Run state never holds secrets. It records the mode and every skipped step, so a run
 in testing mode, or with anything skipped, can always be told apart from one that can
 be promoted.
+
+Two files hold it, written by different people at different times:
+
+- ``run.json``: what the pipeline found. It carries a ``revision`` that goes up by one
+  on every save, and its MAC in the same file, so the state and what vouches for it are
+  written in one atomic replace and can never disagree. A save names the revision it
+  read: if another process saved since, the save is refused (:class:`StaleRunError`)
+  rather than overwriting that work.
+- ``decisions.jsonl``: what people decided, as an append-only log. Each entry names the
+  hash of the one before it and carries its own MAC, and ``decisions.head`` records the
+  last one, so an entry cannot be changed, dropped or reordered without the next read
+  failing. Approvals, the rejection and the publication reservation live here only, so
+  a pipeline process holding an old copy of the run can never erase a decision.
+
+Every write takes the run's lock (``.lock``) for the few milliseconds of its
+read-check-write, never for a long job. The publication reservation is the one point
+where decisions stop: from then on a rejection or approval is refused, and promotion
+re-checks the decisions it reserved against (see :meth:`RunStore.reserve_publication`).
 
 Check results:
 
@@ -15,26 +33,35 @@ Check results:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
 import os
 import re
 import secrets
+import sys
 import tempfile
-from collections.abc import Sequence
+import threading
+import time
+import uuid
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from lazaret_ml import __version__
 from lazaret_ml.hub.source import ModelRef
 
 SCHEMA_VERSION = 1
 RUN_FILE = "run.json"
+DECISIONS_FILE = "decisions.jsonl"
+HEAD_FILE = "decisions.head"
+LOCK_FILE = ".lock"
+LOCK_TIMEOUT = 30.0  # seconds; a lock is only ever held for one read-check-write
 
 StepId = Literal[
     "resolve",
@@ -79,6 +106,14 @@ class Status(StrEnum):
 
 class RunStateError(Exception):
     """A run id is invalid, or its state is missing or unreadable."""
+
+
+class StaleRunError(RunStateError):
+    """Another process saved the run after this copy was read; the save was refused."""
+
+
+class DecisionRefused(RunStateError):
+    """A decision the run can no longer take: it is rejected, promoted, or publishing."""
 
 
 class _Model(BaseModel):
@@ -232,6 +267,17 @@ class RebuiltFile(_Model):
     tensor_digest: str = ""  # sha256 over every tensor's name, dtype, shape and hash
 
 
+class Reservation(_Model):
+    """The right to publish this run, taken at one moment against one revision and one
+    set of decisions. From then on no approval or rejection is accepted."""
+
+    id: str
+    at: datetime
+    revision: int
+    decisions: int  # how many decisions the log held when it was taken
+    approvals: list[str] = Field(default_factory=list)  # Approval ids it relied on
+
+
 class Promotion(_Model):
     """Where the run was promoted, and the hashes of what vouches for it."""
 
@@ -265,6 +311,14 @@ class RunState(_Model):
     # Downloaded files the rebuild replaced or made redundant: never promoted.
     dropped: dict[str, str] = Field(default_factory=dict)  # path -> reason
     promoted: Promotion | None = None
+    # Read from the decision log, never saved with the state.
+    reservation: Reservation | None = Field(default=None, exclude=True)
+    _revision: int | None = PrivateAttr(default=None)
+
+    @property
+    def revision(self) -> int | None:
+        """The revision of run.json this copy was read at or last saved as."""
+        return self._revision
 
     def step(self, step_id: StepId) -> Step:
         for step in self.steps:
@@ -427,10 +481,23 @@ STATE_KEY_NAME = "LAZARET_STATE_KEY"
 MIN_STATE_KEY = 32
 
 
+def decision_id(kind: str, data: dict[str, Any]) -> str:
+    """A stable id for a decision: the hash of what it says."""
+    return hashlib.sha256(_canonical({"kind": kind, "data": data})).hexdigest()
+
+
+def _canonical(value: object) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+
 class RunStore:
     def __init__(self, root: Path, key: str | None = None) -> None:
         self.root = root
         self._key = key.encode() if key else None
+
+    @property
+    def keyed(self) -> bool:
+        return self._key is not None
 
     def _mac(self, data: bytes) -> str:
         if self._key is None:
@@ -442,41 +509,141 @@ class RunStore:
             raise RunStateError(f"not a valid run id: {run_id!r}")
         return self.root / run_id / RUN_FILE
 
+    # Locking
+
+    @contextlib.contextmanager
+    def lock(self, run_id: str) -> Iterator[None]:
+        """Hold the run's lock: only for one read-check-write, never for a long job.
+
+        Every read and write of a run's files happens under it, so a reader always sees
+        the state, the decision log and its head as one writer left them. It is not
+        reentrant: code that holds it calls the ``_locked`` readers, never :meth:`load`."""
+        folder = self.path(run_id).parent
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / LOCK_FILE
+        held = _held_locks()
+        key = str(path.resolve())
+        if key in held:
+            raise RunStateError(f"internal error: the lock of run {run_id} is already held")
+        held.add(key)
+        try:
+            with _FileLock(path):
+                yield
+        finally:
+            held.discard(key)
+
+    # Pipeline state
+
     def save(self, run: RunState) -> Path:
-        """Write the run atomically, so a crash never leaves half a file."""
-        run.updated_at = datetime.now(UTC)
+        """Write the pipeline state atomically, with its MAC in the same file.
+
+        Refused with :class:`StaleRunError` if another process saved since this copy was
+        read. Decisions this copy made in memory (approvals, a rejection) are added to
+        the decision log first; decisions it does not know about are kept, never undone.
+        """
         path = self.path(run.run_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        data = (run.model_dump_json(indent=2) + "\n").encode()
-        mac = path.parent / MAC_FILE
-        if self._key is None:
-            mac.unlink(missing_ok=True)  # a stale MAC would vouch for the old state
-        _write_atomic(path, data)
-        if self._key is not None:
-            _write_atomic(mac, (self._mac(data) + "\n").encode())
+        with self.lock(run.run_id):
+            current = self._read_revision(path)
+            if run.revision != current:
+                raise StaleRunError(
+                    f"run {run.run_id} was saved by another process (revision {current}, "
+                    f"this copy has {run.revision}); its results were not written"
+                )
+            log = self._read_log(run.run_id, require_mac=False)
+            self._append_new_decisions(run, log)
+            run.updated_at = datetime.now(UTC)
+            revision = (current or 0) + 1
+            state = json.loads(
+                run.model_dump_json(exclude={"approvals", "rejected", "reservation"})
+            )
+            state["revision"] = revision
+            state["mac"] = self._mac(_canonical(state)) if self._key is not None else None
+            _write_atomic(path, (json.dumps(state, indent=2) + "\n").encode())
+            (path.parent / MAC_FILE).unlink(missing_ok=True)  # the old, separate MAC
+            run._revision = revision
+            self._apply_log(run, self._read_log(run.run_id, require_mac=False), legacy=None)
         return path
 
+    def _read_revision(self, path: Path) -> int | None:
+        try:
+            data = json.loads(path.read_bytes())
+        except FileNotFoundError:
+            return None
+        except ValueError as exc:
+            raise RunStateError(f"run state in {path} is not JSON: {exc}") from None
+        if not isinstance(data, dict):
+            raise RunStateError(f"run state in {path} is not an object")
+        revision = data.get("revision")
+        return revision if isinstance(revision, int) else 0  # 0: saved before revisions
+
     def load(self, run_id: str, require_mac: bool = False) -> RunState:
-        """Read a run. With a key, a MAC that does not match is an error; with
-        ``require_mac``, so is a missing key or MAC."""
+        """Read a run and its decisions, under the run's lock. With a key, a MAC that does
+        not match is an error; with ``require_mac``, so is a missing key or MAC."""
+        self.path(run_id)  # a bad run id is refused before any folder is made
+        if not self.path(run_id).is_file():
+            raise RunStateError(f"no run {run_id} in {self.root}")
+        with self.lock(run_id):
+            return self._load_locked(run_id, require_mac)
+
+    def _load_locked(
+        self, run_id: str, require_mac: bool, log: list[dict[str, Any]] | None = None
+    ) -> RunState:
+        """:meth:`load` for a caller that holds the lock, with the log it already read."""
         path = self.path(run_id)
         try:
-            data = path.read_bytes()
+            raw = path.read_bytes()
         except FileNotFoundError:
             raise RunStateError(f"no run {run_id} in {self.root}") from None
-        self._check_mac(run_id, path, data, require_mac)
-        text = data.decode("utf-8")
         try:
-            run = RunState.model_validate_json(text)
+            data = json.loads(raw)
+        except ValueError:
+            data = None
+        if isinstance(data, dict) and "revision" in data:
+            state, revision = self._check_envelope(run_id, data, require_mac)
+        else:  # saved before revisions: run.json plus a separate run.json.hmac
+            self._check_legacy_mac(run_id, path, raw, require_mac)
+            state, revision = data, 0
+        try:
+            run = RunState.model_validate(state)
         except ValidationError as exc:
             raise RunStateError(
                 f"run state for {run_id} is invalid: {exc.error_count()} errors"
             ) from None
         if run.run_id != run_id:
             raise RunStateError(f"run state in {path} belongs to {run.run_id}")
+        run._revision = revision
+        legacy = (list(run.approvals), run.rejected)
+        if log is None:
+            log = self._read_log(run_id, require_mac)
+        self._apply_log(run, log, legacy=legacy)
         return run
 
-    def _check_mac(self, run_id: str, path: Path, data: bytes, require_mac: bool) -> None:
+    def _check_envelope(
+        self, run_id: str, data: dict[str, Any], require_mac: bool
+    ) -> tuple[dict[str, Any], int]:
+        mac = data.pop("mac", None)
+        revision = data.pop("revision")
+        if not isinstance(revision, int) or revision < 1:
+            raise RunStateError(f"run state for {run_id} has no valid revision")
+        if self._key is None:
+            if require_mac:
+                raise RunStateError(
+                    f"setup: {STATE_KEY_NAME} is not set, so run state cannot be checked"
+                )
+        elif not isinstance(mac, str):
+            if require_mac:
+                raise RunStateError(
+                    f"run state for {run_id} has no MAC; it was saved without {STATE_KEY_NAME}"
+                )
+        else:
+            signed = dict(data, revision=revision)
+            if not hmac.compare_digest(mac, self._mac(_canonical(signed))):
+                raise RunStateError(
+                    f"run state for {run_id} was changed outside Lazaret (MAC does not match)"
+                )
+        return data, revision
+
+    def _check_legacy_mac(self, run_id: str, path: Path, data: bytes, require_mac: bool) -> None:
         if self._key is None:
             if require_mac:
                 raise RunStateError(
@@ -496,6 +663,292 @@ class RunStore:
                 f"run state for {run_id} was changed outside Lazaret (MAC does not match)"
             )
 
+    # Decisions
+
+    def _read_log(self, run_id: str, require_mac: bool) -> list[dict[str, Any]]:
+        """Every decision entry, checked: the hash chain, each MAC, and the head. The
+        caller holds the lock. The head is read before the log: the log is written first,
+        so it can only be ahead of the head (a crash between the two), never behind."""
+        folder = self.path(run_id).parent
+        try:
+            head_raw: bytes | None = (folder / HEAD_FILE).read_bytes()
+        except FileNotFoundError:
+            head_raw = None
+        try:
+            lines = (folder / DECISIONS_FILE).read_bytes().splitlines()
+        except FileNotFoundError:
+            lines = []
+        entries: list[dict[str, Any]] = []
+        prev = ""
+        for number, line in enumerate(lines, 1):
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                if number == len(lines):
+                    break  # a crash cut the last line short before its head was written
+                raise RunStateError(
+                    f"decision log of {run_id} is damaged at line {number}"
+                ) from None
+            if not isinstance(entry, dict) or entry.get("prev") != prev:
+                raise RunStateError(f"decision log of {run_id} was changed at line {number}")
+            if entry.get("seq") != len(entries) + 1:
+                raise RunStateError(f"decision log of {run_id} is out of order at line {number}")
+            self._check_entry_mac(run_id, entry, number, require_mac)
+            entries.append(entry)
+            prev = hashlib.sha256(line).hexdigest()
+        self._check_head(run_id, head_raw, entries, lines, require_mac)
+        return entries
+
+    def _check_entry_mac(
+        self, run_id: str, entry: dict[str, Any], number: int, require_mac: bool
+    ) -> None:
+        mac = entry.get("mac")
+        if self._key is None:
+            if require_mac:
+                raise RunStateError(
+                    f"setup: {STATE_KEY_NAME} is not set, so decisions cannot be checked"
+                )
+            return
+        if not isinstance(mac, str):
+            if require_mac:
+                raise RunStateError(f"decision {number} of {run_id} has no MAC")
+            return
+        body = {k: v for k, v in entry.items() if k != "mac"}
+        if not hmac.compare_digest(mac, self._mac(_canonical(body))):
+            raise RunStateError(f"decision {number} of {run_id} was changed outside Lazaret")
+
+    def _check_head(
+        self,
+        run_id: str,
+        head_raw: bytes | None,
+        entries: list[dict[str, Any]],
+        lines: list[bytes],
+        require_mac: bool,
+    ) -> None:
+        """The head is written (at 0) before the first entry, so a log with entries and no
+        head was cut down or had its head removed: an error, never "no decisions"."""
+        if head_raw is None:
+            if entries and self._key is not None and require_mac:
+                raise RunStateError(f"decision log of {run_id} has no head")
+            return
+        try:
+            head = json.loads(head_raw)
+        except ValueError:
+            raise RunStateError(f"decision head of {run_id} is damaged") from None
+        seq = head.get("seq") if isinstance(head, dict) else None
+        if not isinstance(seq, int) or seq < 0:
+            raise RunStateError(f"decision head of {run_id} is damaged")
+        if self._key is not None and isinstance(head.get("mac"), str):
+            body = {"seq": seq, "hash": head.get("hash")}
+            if not hmac.compare_digest(head["mac"], self._mac(_canonical(body))):
+                raise RunStateError(f"decision head of {run_id} was changed outside Lazaret")
+        elif self._key is not None and require_mac:
+            raise RunStateError(f"decision head of {run_id} has no MAC")
+        if seq > len(entries):
+            raise RunStateError(
+                f"decision log of {run_id} lost entries: the head names {seq}, "
+                f"the log holds {len(entries)}"
+            )
+        if seq:
+            line = [ln for ln in lines if ln.strip()][seq - 1]
+            if head.get("hash") != hashlib.sha256(line).hexdigest():
+                raise RunStateError(f"decision log of {run_id} was changed before its head")
+
+    def _append(
+        self, run_id: str, log: list[dict[str, Any]], kind: str, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Add one entry to the log and move the head. The caller holds the lock.
+
+        Order, for crash safety: the head at 0 before the very first entry; the entry,
+        flushed to disk; then the head moved onto it. A crash leaves the log at most one
+        entry ahead of the head, which reads as that entry having been made."""
+        folder = self.path(run_id).parent
+        log_path = folder / DECISIONS_FILE
+        head_path = folder / HEAD_FILE
+        if not log and not head_path.exists():
+            self._write_head(head_path, 0, "")
+        prev = ""
+        if log:
+            raw = [ln for ln in log_path.read_bytes().splitlines() if ln.strip()]
+            prev = hashlib.sha256(raw[len(log) - 1]).hexdigest()
+            if len(raw) > len(log):  # a torn last line from a crash: drop it
+                _write_atomic(log_path, b"".join(ln + b"\n" for ln in raw[: len(log)]))
+        entry: dict[str, Any] = {
+            "seq": len(log) + 1,
+            "prev": prev,
+            "kind": kind,
+            "id": decision_id(kind, data),
+            "data": data,
+        }
+        entry["mac"] = self._mac(_canonical(entry)) if self._key is not None else None
+        line = json.dumps(entry, sort_keys=True, separators=(",", ":")).encode()
+        with log_path.open("ab") as handle:
+            handle.write(line + b"\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        self._write_head(head_path, entry["seq"], hashlib.sha256(line).hexdigest())
+        log.append(entry)
+        return entry
+
+    def _write_head(self, path: Path, seq: int, digest: str) -> None:
+        head: dict[str, Any] = {"seq": seq, "hash": digest}
+        head["mac"] = self._mac(_canonical(head)) if self._key is not None else None
+        _write_atomic(path, (json.dumps(head) + "\n").encode())
+
+    @staticmethod
+    def _decisions(
+        log: list[dict[str, Any]],
+    ) -> tuple[list[Approval], Rejection | None, Reservation | None, bool]:
+        approvals: list[Approval] = []
+        rejected: Rejection | None = None
+        reservation: Reservation | None = None
+        published = False
+        for entry in log:
+            kind, data = entry.get("kind"), entry.get("data")
+            if not isinstance(data, dict):
+                continue
+            if kind == "approval":
+                approvals.append(Approval.model_validate(data))
+            elif kind == "rejection" and rejected is None:
+                rejected = Rejection.model_validate(data)
+            elif kind == "reserve":
+                reservation = Reservation.model_validate(data)
+            elif kind == "release":
+                reservation = None
+            elif kind == "published":
+                published = True
+        return approvals, rejected, reservation, published
+
+    def _apply_log(
+        self,
+        run: RunState,
+        log: list[dict[str, Any]],
+        legacy: tuple[list[Approval], Rejection | None] | None,
+    ) -> None:
+        """Set the run's decisions from the log. Decisions saved in run.json before the
+        log existed are kept until the next save moves them into it."""
+        approvals, rejected, reservation, _ = self._decisions(log)
+        if legacy is not None:
+            known = {decision_id("approval", a.model_dump(mode="json")) for a in approvals}
+            old_approvals, old_rejected = legacy
+            approvals = [
+                a
+                for a in old_approvals
+                if decision_id("approval", a.model_dump(mode="json")) not in known
+            ] + approvals
+            rejected = rejected or old_rejected
+        run.approvals = approvals
+        run.rejected = rejected
+        run.reservation = reservation
+
+    def _append_new_decisions(self, run: RunState, log: list[dict[str, Any]]) -> None:
+        """Log the decisions this copy holds that the log does not, so a decision made in
+        memory is kept. Refused once publication is reserved or the run is rejected."""
+        _, rejected, _, _ = self._decisions(log)
+        known = {e.get("id") for e in log}
+        new = [
+            ("approval", a.model_dump(mode="json"))
+            for a in run.approvals
+            if decision_id("approval", a.model_dump(mode="json")) not in known
+        ]
+        if run.rejected is not None and rejected is None:
+            new.append(("rejection", run.rejected.model_dump(mode="json")))
+        if not new:
+            return
+        self._refuse_if_closed(run.run_id, log, run.promoted is not None)
+        for kind, data in new:
+            self._append(run.run_id, log, kind, data)
+
+    def _refuse_if_closed(self, run_id: str, log: list[dict[str, Any]], promoted: bool) -> None:
+        _, rejected, reservation, published = self._decisions(log)
+        if promoted or published:
+            raise DecisionRefused("this run is already promoted")
+        if rejected is not None:
+            raise DecisionRefused(f"this run was rejected by {rejected.by}")
+        if reservation is not None:
+            raise DecisionRefused(
+                f"publication of this run started at {reservation.at:%Y-%m-%d %H:%M:%S} UTC; "
+                "it can no longer be approved or rejected"
+            )
+
+    def decide(
+        self,
+        run_id: str,
+        kind: Literal["approval", "rejection"],
+        make: Callable[[RunState], dict[str, Any]],
+    ) -> RunState:
+        """Record one decision in a single critical section: read the run and its log,
+        refuse a run that is promoted, rejected or publishing, build the decision from
+        that same snapshot (``make`` may refuse by raising), append it, read back."""
+        with self.lock(run_id):
+            log = self._read_log(run_id, require_mac=True)
+            run = self._load_locked(run_id, require_mac=True, log=list(log))
+            self._refuse_if_closed(run_id, log, run.promoted is not None)
+            data = make(run)
+            self._append(run_id, log, kind, data)
+            return self._load_locked(run_id, require_mac=True, log=list(log))
+
+    # Publication
+
+    def reserve_publication(
+        self, run: RunState, required: int, approvers: Sequence[str], now: datetime | None = None
+    ) -> tuple[Reservation | None, list[str]]:
+        """Take the right to publish, or say why not. Under the lock: the run's decisions
+        are read again, the saved state must be the revision this copy holds, and nothing
+        may block promotion. A reservation already taken (an earlier attempt that did not
+        finish) is reused. From the moment it is logged, decisions are refused."""
+        with self.lock(run.run_id):
+            current = self._read_revision(self.path(run.run_id))
+            if run.revision != current:
+                raise StaleRunError(
+                    f"run {run.run_id} was saved by another process (revision {current}, "
+                    f"this copy has {run.revision}); read it again before promoting"
+                )
+            log = self._read_log(run.run_id, require_mac=True)
+            self._apply_log(run, log, legacy=(list(run.approvals), run.rejected))
+            if run.reservation is not None:
+                return run.reservation, []
+            blockers = run.promotion_blockers(required, approvers)
+            if blockers:
+                return None, blockers
+            counted = {a for sid, c in run.warnings() for a in run.approvers_of(sid, c, approvers)}
+            data = Reservation(
+                id=uuid.uuid4().hex,
+                at=now or datetime.now(UTC),
+                revision=current or 0,
+                decisions=len(log),
+                approvals=[
+                    decision_id("approval", a.model_dump(mode="json"))
+                    for a in run.approvals
+                    if a.by.strip().lower() in counted
+                ],
+            ).model_dump(mode="json")
+            self._append(run.run_id, log, "reserve", data)
+            run.reservation = Reservation.model_validate(data)
+            return run.reservation, []
+
+    def release_publication(self, run: RunState, reason: str) -> None:
+        """Give the reservation back after an attempt that wrote nothing, so the run can
+        be decided on again."""
+        with self.lock(run.run_id):
+            log = self._read_log(run.run_id, require_mac=True)
+            _, _, reservation, published = self._decisions(log)
+            if reservation is None or published:
+                return
+            self._append(run.run_id, log, "release", {"id": reservation.id, "reason": reason})
+            run.reservation = None
+
+    def mark_published(self, run: RunState) -> None:
+        with self.lock(run.run_id):
+            log = self._read_log(run.run_id, require_mac=True)
+            _, _, reservation, published = self._decisions(log)
+            if not published:
+                self._append(
+                    run.run_id, log, "published", {"id": reservation.id if reservation else ""}
+                )
+
     def list_ids(self) -> list[str]:
         if not self.root.is_dir():
             return []
@@ -504,6 +957,70 @@ class RunStore:
             for p in self.root.iterdir()
             if _RUN_ID.fullmatch(p.name) and (p / RUN_FILE).is_file()
         )
+
+
+_HELD = threading.local()
+
+
+def _held_locks() -> set[str]:
+    """The run locks this thread holds, to refuse taking one twice (that would wait on
+    itself until the timeout)."""
+    held: set[str] | None = getattr(_HELD, "paths", None)
+    if held is None:
+        held = _HELD.paths = set()
+    return held
+
+
+class _FileLock:
+    """An exclusive lock between processes on one file, for a short critical section."""
+
+    def __init__(self, path: Path, timeout: float = LOCK_TIMEOUT) -> None:
+        self.path = path
+        self.timeout = timeout
+        self._fd: int | None = None
+
+    def __enter__(self) -> None:
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
+        deadline = time.monotonic() + self.timeout
+        while True:
+            try:
+                _lock_fd(fd)
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    os.close(fd)
+                    raise RunStateError(f"run is locked by another process: {self.path}") from None
+                time.sleep(0.01)
+        self._fd = fd
+
+    def __exit__(self, *exc: object) -> None:
+        fd, self._fd = self._fd, None
+        if fd is not None:
+            try:
+                _unlock_fd(fd)
+            finally:
+                os.close(fd)
+
+
+if sys.platform == "win32":
+    import msvcrt
+
+    def _lock_fd(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+
+    def _unlock_fd(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _lock_fd(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def _unlock_fd(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 def _write_atomic(path: Path, data: bytes) -> None:
