@@ -173,7 +173,10 @@ def make_reader(
 ) -> Reader:
     """A reader for the folder; for s3://, a client for the provider's object store."""
     if location.startswith("file://"):
-        return FileReader(file_path(location.rstrip("/")))
+        try:
+            return FileReader(file_path(location.rstrip("/")))
+        except ValueError as exc:
+            raise VerifyError(str(exc)) from None
     bucket, prefix = bucket_and_prefix(location)
     try:
         client = read_client(provider, region, secrets)

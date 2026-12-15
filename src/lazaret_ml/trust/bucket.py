@@ -23,6 +23,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import quote, unquote, urlsplit
 
 from lazaret_ml.config import Secrets, StorageConfig
 from lazaret_ml.paths import linked_part
@@ -205,7 +206,7 @@ class FileBucket:
         dest.write_bytes((self.root / key).read_bytes())
 
     def url(self, key: str) -> str:
-        return self.root.resolve().as_uri().rstrip("/") + "/" + key
+        return self.root.resolve().as_uri().rstrip("/") + "/" + quote(key)
 
 
 class S3Bucket:
@@ -397,7 +398,22 @@ def reason(exc: Exception) -> str:
 
 
 def file_path(url: str) -> Path:
-    path = url[len("file://") :]
+    """The folder a ``file://`` URL names, percent-decoded, so it reads back what
+    :meth:`FileBucket.url` (``Path.as_uri``) wrote: ``%20`` is a space, ``%23`` a ``#``.
+    ``file:///C:/x`` and the shorter ``file://C:/x`` are Windows drives. A ``#`` or ``?``
+    in the path must be written ``%23`` or ``%3F``; a URL with a fragment or query is
+    refused rather than cut short."""
+    parts = urlsplit(url)
+    if parts.scheme != "file":
+        raise ValueError(f"not a file:// URL: {url}")
+    if parts.query or parts.fragment or url.endswith(("#", "?")):
+        raise ValueError(f"{url}: write # as %23 and ? as %3F in a file:// URL")
+    path = unquote(parts.path)
+    host = parts.netloc
+    if re.fullmatch(r"[A-Za-z]:", host):
+        path = host + path
+    elif host not in ("", "localhost"):
+        path = f"//{host}{path}"  # a UNC share
     if re.match(r"/[A-Za-z]:", path):
         path = path[1:]
     return Path(path)
@@ -413,7 +429,10 @@ def make_bucket(storage: StorageConfig, secrets: Secrets) -> Bucket:
     """The trusted bucket, with credentials. Raises BucketError on setup problems."""
     url = storage.trusted_bucket
     if url.startswith("file://"):
-        return FileBucket(file_path(url))
+        try:
+            return FileBucket(file_path(url))
+        except ValueError as exc:
+            raise BucketError(f"setup: storage.trusted_bucket: {exc}") from None
     from lazaret_ml.providers import object_store
 
     return object_store(storage, secrets)
