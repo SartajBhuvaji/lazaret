@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from lazaret_ml import __version__, findings
-from lazaret_ml.runs import RunState
+from lazaret_ml.runs import PinnedFile, RunState
 
 FILE_NAME = "lazaret.cdx.json"
 SPEC_VERSION = "1.6"
@@ -31,6 +31,9 @@ class PromotedFile:
     rebuilt: bool = False
     tensor_digest: str = ""
     kind: str = ""  # the file's role: a weight format, onnx-data, data, docs, ...
+    # Every pinned file it was made from, for a rebuilt file (many to many: an ONNX model
+    # and the data file written beside it both come from the model and all its old data).
+    inputs: tuple[str, ...] = ()
 
 
 def _prop(name: str, value: object) -> dict[str, str]:
@@ -102,14 +105,39 @@ def build(run: RunState, files: list[PromotedFile], now: datetime | None = None)
                 "properties": [_prop("size", file.size), *props],
             }
         )
+    # Pinned files that are not promoted as they are: left out, dropped, or an input of a
+    # rebuilt file. Each appears once, as ``source:<path>``, so a path can be both a
+    # promoted output (``file:``) and an input without two components sharing a ref.
     pinned = {f.path: f for f in run.files}
+    promoted_as_is = {f.path for f in files if not f.rebuilt}
+    sources: dict[str, dict[str, Any]] = {}
+
+    def input_component(path: str) -> dict[str, Any]:
+        if path not in sources:
+            sources[path] = _source(path, pinned.get(path))
+        return sources[path]
+
     for path in run.excluded_files:
         entry = pinned.get(path)
         scanned = ", ".join(entry.scanned_by) if entry and entry.scanned_by else "not scanned"
-        components.append(_not_promoted(path, entry.sha256 if entry else None, "left out", scanned))
+        props = input_component(path)["properties"]
+        props += [_prop("reason", "left out"), _prop("scanned_by", scanned)]
     for path, reason in sorted(run.dropped.items()):
-        entry = pinned.get(path)
-        components.append(_not_promoted(path, entry.sha256 if entry else None, reason, None))
+        input_component(path)["properties"].append(_prop("reason", reason))
+    dependencies = []
+    for file in sorted(files, key=lambda f: f.path):
+        if not file.rebuilt:
+            continue
+        inputs = [i for i in (file.inputs or (file.source,)) if i in pinned]
+        refs = []
+        for path in inputs:
+            if path in promoted_as_is:
+                refs.append(f"file:{path}")
+            else:
+                input_component(path)["properties"].append(_prop("input_of", file.path))
+                refs.append(f"source:{path}")
+        dependencies.append({"ref": f"file:{file.path}", "dependsOn": sorted(set(refs))})
+    components += [sources[path] for path in sorted(sources)]
 
     properties = [
         _prop("run_id", run.run_id),
@@ -180,21 +208,20 @@ def build(run: RunState, files: list[PromotedFile], now: datetime | None = None)
             "component": model,
         },
         "components": components,
+        "dependencies": dependencies,
         "properties": properties,
     }
 
 
-def _not_promoted(
-    path: str, sha256: str | None, reason: str, scanned: str | None
-) -> dict[str, Any]:
+def _source(path: str, entry: PinnedFile | None) -> dict[str, Any]:
     component: dict[str, Any] = {
         "type": "file",
-        "bom-ref": f"file:{path}",
+        "bom-ref": f"source:{path}",
         "name": path,
-        "properties": [_prop("promoted", "false"), _prop("reason", reason)],
+        "properties": [_prop("promoted", "false")],
     }
-    if scanned is not None:
-        component["properties"].append(_prop("scanned_by", scanned))
-    if sha256:
-        component["hashes"] = [{"alg": "SHA-256", "content": sha256}]
+    if entry is not None and entry.sha256:
+        component["hashes"] = [{"alg": "SHA-256", "content": entry.sha256}]
+    elif entry is not None:
+        component["properties"].append(_prop("git_blob", entry.blob_id))
     return component

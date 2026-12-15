@@ -5,6 +5,24 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Provenance still read the sandbox provider and review model from the config at
+  promotion, and named only the promoting Lazaret version. It now holds only what steps
+  recorded when they ran (the code review records the reviewer that answered, or that it
+  failed or was not sent), names the intake and promotion versions and the signing tool,
+  and promotion refuses a run checked under another scan policy.
+- Provenance named the GPU test's serving image from the config at promote time, so it
+  could name an engine that never ran, and claimed one for a GGUF model the test did
+  not apply to. Scan, rebuild and the GPU test now record what they ran (images and
+  digests, tools, policy digest, the files read) when they run, and provenance is built
+  from those records. Promotion refuses a run whose GPU test loaded other files than the
+  ones it uploads, and `verify` checks the recorded files against the subjects.
+- The manifest gave an ONNX external data file two components with the same bom-ref,
+  and provenance left that file out of its sources. Pinned inputs are now `source:`
+  components, a `dependencies` section maps each rebuilt file to all of its inputs, and
+  `verify` refuses repeated or dangling refs.
+
 ## [0.45.0] - 2026-12-15
 
 ### Fixed

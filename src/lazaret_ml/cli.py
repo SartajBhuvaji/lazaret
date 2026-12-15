@@ -198,7 +198,7 @@ def request(
             lambda: run_weight_diff(
                 run, settings.config, settings.secrets, hub, sandbox, quarantine
             ),
-            lambda: run_rebuild(run, sandbox, quarantine),
+            lambda: run_rebuild(run, sandbox, quarantine, settings.config.sandbox.provider),
             lambda: run_gpu_test(run, settings.config, settings.secrets, quarantine, store.root),
             lambda: run_promote(
                 run,

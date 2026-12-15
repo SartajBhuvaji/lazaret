@@ -280,6 +280,43 @@ class RebuiltFile(_Model):
     sha256: str
     tensors: int = 0
     tensor_digest: str = ""  # sha256 over every tensor's name, dtype, shape and hash
+    # Every pinned file it was made from: an ONNX model and its external data both come
+    # from the model and all of its old external data. Empty in older runs: ``source``.
+    inputs: list[str] = Field(default_factory=list)
+
+
+class ExecutedImage(_Model):
+    role: str  # worker, serving
+    ref: str  # as configured, with its digest when pinned
+    digest: str = ""  # sha256 hex, when the reference pins one
+
+
+def image_digest(ref: str) -> str:
+    """The sha256 hex an image reference pins (``name@sha256:...``), else empty."""
+    found = re.search(r"@sha256:([0-9a-f]{64})$", ref)
+    return found.group(1) if found else ""
+
+
+class Execution(_Model):
+    """What a step actually ran, recorded when it ran, so provenance never has to read it
+    back from the config at promote time (which may have changed since).
+
+    ``status``: ``executed`` (it ran to the end), ``failed`` (it was attempted and did not
+    finish: a setup problem, a service error), ``inapplicable`` (it could not apply to this
+    model, and ran nothing), or ``not-run`` (it was not attempted: an earlier problem, or
+    a rule, stopped it). A setting in the config is never an execution. Never the GPU
+    rental provider: ``machine`` says only ``local`` or ``rented``."""
+
+    step: str
+    status: Literal["executed", "failed", "inapplicable", "not-run"]
+    at: datetime
+    machine: str = ""
+    sandbox: str = ""  # the sandbox provider, for sandboxed steps
+    images: list[ExecutedImage] = Field(default_factory=list)
+    tools: dict[str, str] = Field(default_factory=dict)  # name -> version or setting
+    policy: str = ""  # lazaret_ml.findings.policy_digest
+    inputs: dict[str, str] = Field(default_factory=dict)  # path -> sha256 it ran on
+    detail: str = ""
 
 
 class Reservation(_Model):
@@ -323,6 +360,7 @@ class RunState(_Model):
     scanners: dict[str, str] = Field(default_factory=dict)  # name -> version used
     templates: list[TemplateRecord] = Field(default_factory=list)
     rebuilt: list[RebuiltFile] = Field(default_factory=list)
+    executions: dict[str, Execution] = Field(default_factory=dict)  # step id -> record
     # Downloaded files the rebuild replaced or made redundant: never promoted.
     dropped: dict[str, str] = Field(default_factory=dict)  # path -> reason
     promoted: Promotion | None = None

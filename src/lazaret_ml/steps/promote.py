@@ -90,6 +90,11 @@ def run_promote(
         record("gate", _Outcome(Status.PASSED, f"already promoted to {run.promoted.location}"))
         not_run("already promoted")
         return
+    stale = provenance.stale_evidence(run, identities.policy_digest(config))
+    if stale:
+        record("gate", _Outcome(Status.FAILED, "evidence out of date: " + _listed(stale)))
+        not_run("the run was checked under another scan policy")
+        return
     blockers = run.promotion_blockers(config.approvals.required, config.approvals.approvers)
     if not blockers and store is not None:
         try:
@@ -125,6 +130,21 @@ def run_promote(
         not_run("the files could not be staged")
         give_back("the files could not be staged")
         return
+    tested = run.executions.get("gpu-test")
+    if tested is not None and tested.status == "executed":
+        # The GPU test must have loaded exactly these bytes, or its result is about
+        # another model.
+        staged = {f.path: f.sha256 for f in files}
+        if tested.inputs != staged:
+            differ = sorted(set(staged.items()) ^ set(tested.inputs.items()))
+            names = sorted({path for path, _ in differ})
+            record(
+                "files",
+                _Outcome(Status.FAILED, "the GPU test ran on other files: " + _listed(names)),
+            )
+            not_run("the files could not be staged")
+            give_back("the GPU test ran on other files")
+            return
     size = sum(f.size for f in files)
     record("files", _Outcome(Status.PASSED, f"{len(files)} file(s), {size} bytes, hashes match"))
 
@@ -293,6 +313,7 @@ def stage_files(
                     source_sha256=source_sha256,
                     rebuilt=True,
                     kind=record.format,
+                    inputs=tuple(record.inputs or ([record.source] if record.source else [])),
                     tensor_digest=record.tensor_digest,
                 )
             )

@@ -54,7 +54,7 @@ from lazaret_ml.gpu.machine import (
     rented,
     run_session,
 )
-from lazaret_ml.runs import Check, RunState, Status
+from lazaret_ml.runs import Check, ExecutedImage, Execution, RunState, Status, image_digest
 from lazaret_ml.steps.promote import promoted_files
 
 CHECKS = ("machine", "files", "load", "prompts", "activity", "teardown")
@@ -98,15 +98,21 @@ def run_gpu_test(
     def record(name: str, status: Status, detail: str, routine: bool = False) -> None:
         step.checks.append(Check(name=name, status=status, detail=detail, routine=routine))
 
+    def executed(status: str, **fields: object) -> None:
+        data = {"step": "gpu-test", "status": status, "at": datetime.now(UTC), **fields}
+        run.executions["gpu-test"] = Execution.model_validate(data)
+
     if run.step("rebuild").status not in (Status.PASSED, Status.WARNING):
         for name in CHECKS:
             record(name, Status.FAILED, "not run: the rebuild did not pass")
+        executed("not-run", detail="the rebuild did not pass")
         step.finish()
         return
 
     chosen = promoted_files(run)
     not_applicable = _not_applicable([path for path, _ in chosen])
     if not_applicable:
+        executed("inapplicable", detail=not_applicable)
         record(
             "machine",
             Status.WARNING,
@@ -124,6 +130,7 @@ def run_gpu_test(
     except OSError as exc:
         for name in CHECKS:
             record(name, Status.FAILED, f"not run: a promoted file cannot be read: {exc}")
+        executed("not-run", detail="a promoted file cannot be read")
         step.finish()
         return
 
@@ -152,6 +159,13 @@ def run_gpu_test(
         if gpu.provider != "local":
             _log_session(runs_dir, run.run_id, gpu, session)
 
+    executed(
+        "executed",
+        machine="local" if gpu.provider == "local" else "rented",
+        images=[ExecutedImage(role="serving", ref=job.image, digest=image_digest(job.image))],
+        tools={"engine": job.engine, "gpus": str(job.gpus)},
+        inputs={path: sha256 for path, _, sha256 in files},
+    )
     _judge(session, job, record)
     step.finish()
 
