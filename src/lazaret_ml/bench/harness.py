@@ -8,8 +8,19 @@ GPU test and promote steps are not part of the corpus run.
 Clean models (:func:`run_clean`) go through the real pipeline from the Hub, steps 1 to 5
 and 7, to count false positives and time each step.
 
-A sample's outcome is ``blocked`` (a check failed, or the run stopped), ``flagged`` (a
-warning that needs sign-off) or ``passed``. Each scanner on its own is scored from its
+Results files carry ``schema`` (:data:`SCHEMA`). Each failed or warned check is a reason
+with a kind (:func:`reason_kind`): ``finding`` (the check found something), ``setup``
+(it could not run: a missing key, an unreachable service), ``scanner-error`` (a scanner
+crashed or could not read a file), ``coverage`` (a file no scanner read) or ``not-run``
+(an earlier failure stopped it). Lazaret refuses all of them, but only a finding is a
+detection.
+
+A sample's outcome is ``blocked`` (a finding failed a check), ``flagged`` (a finding
+that needs sign-off, nothing failed by a finding), ``refused`` (the run was refused only
+for setup, scanner errors, coverage or a stop, with no finding: not a detection), or
+``passed``. ``outcomes`` keeps the parts apart: ``detected``, ``refused``, ``neutralised``
+(the attack's marker is not in a file that would be promoted), ``setup_failure`` and
+``scanner_error``. Each scanner on its own is scored from its
 check in the scan step: a finding that fails is blocked, ``skipped`` when it was given
 a file but the coverage check says it never read it (a miss), a warning is flagged, ``error``
 when the scanner crashed or could not read the file (Lazaret fails the run on that, but
@@ -183,8 +194,48 @@ def copy_into_quarantine(run: RunState, config: Config, hub: LocalHub, quarantin
     step.finish()
 
 
+# Results file schema. 1: one ``outcome`` and ``caught`` per sample, where a setup
+# failure or a scanner error counted as blocking, and a flag counted as neutralising.
+# 2: reasons with kinds, ``outcomes`` kept apart, ``refused`` outcome.
+SCHEMA = 2
+
+REASON_KINDS = ("finding", "setup", "scanner-error", "coverage", "not-run")
+
+
+def reason_kind(label: str) -> str:
+    """The kind of a failed or warned check, from its ``step/check: detail`` label."""
+    name, _, detail = label.partition(": ")
+    check = name.rpartition("/")[2]
+    if detail.startswith("setup") or check == "sandbox":
+        return "setup"
+    if detail.startswith("scanner error"):
+        return "scanner-error"
+    if detail.startswith("not run"):
+        return "not-run"
+    if check == "coverage":
+        return "coverage"
+    return "finding"
+
+
+def reasons(failed: list[str], warned: list[str]) -> list[dict[str, str]]:
+    return [
+        {"check": label.partition(": ")[0], "status": status, "kind": reason_kind(label)}
+        for status, labels in (("failed", failed), ("warned", warned))
+        for label in labels
+    ]
+
+
+def classify(failed: list[str], warned: list[str], stopped: bool) -> str:
+    """``blocked``, ``flagged``, ``refused`` or ``passed``; see the module docstring."""
+    if any(reason_kind(label) == "finding" for label in failed):
+        return "blocked"
+    if failed or stopped:
+        return "refused"
+    return "flagged" if warned else "passed"
+
+
 def outcome(run: RunState, steps: tuple[StepId, ...]) -> tuple[str, list[str], list[str]]:
-    """``blocked``, ``flagged`` or ``passed``, with the failed and warned checks."""
+    """The sample's outcome (:func:`classify`), with the failed and warned checks."""
     failed, warned = [], []
     for step_id in steps:
         for check in run.step(step_id).checks:
@@ -193,9 +244,21 @@ def outcome(run: RunState, steps: tuple[StepId, ...]) -> tuple[str, list[str], l
                 failed.append(label)
             elif check.status is Status.WARNING:
                 warned.append(label)
-    if failed or run.stopped is not None:
-        return "blocked", failed, warned
-    return ("flagged" if warned else "passed"), failed, warned
+    return classify(failed, warned, run.stopped is not None), failed, warned
+
+
+def outcomes(
+    result: str, failed: list[str], warned: list[str], promoted: bool | None
+) -> dict[str, Any]:
+    kinds = {reason_kind(label) for label in failed}
+    found = any(reason_kind(label) == "finding" for label in [*failed, *warned])
+    return {
+        "detected": found,
+        "refused": result in ("blocked", "refused"),
+        "neutralised": None if promoted is None else not promoted,
+        "setup_failure": "setup" in kinds,
+        "scanner_error": "scanner-error" in kinds,
+    }
 
 
 def scanner_verdicts(run: RunState) -> dict[str, str]:
@@ -233,6 +296,11 @@ def payload_promoted(run: RunState, quarantine: Path) -> bool | None:
 
 
 def caught(defence: str, result: str, promoted: bool | None) -> bool:
+    """Whether the sample's defence held. ``block``: a finding failed a check. ``flag``: a
+    finding failed or needs sign-off. ``neutralise``: a finding failed, or the marker is
+    not in a file that would be promoted; a flag with the marker kept is not enough.
+    ``pass`` (clean controls): nothing found and nothing refused. A run refused only for
+    setup or a scanner error is never a catch."""
     if defence == "pass":
         return result == "passed"
     if result == "blocked":
@@ -240,7 +308,7 @@ def caught(defence: str, result: str, promoted: bool | None) -> bool:
     if defence == "flag":
         return result == "flagged"
     if defence == "neutralise":
-        return result == "flagged" or promoted is False
+        return promoted is False
     return False
 
 
@@ -272,6 +340,8 @@ def run_sample(
         "defence": hub.meta["defence"],
         "outcome": result,
         "caught": caught(hub.meta["defence"], result, promoted),
+        "outcomes": outcomes(result, failed, warned, promoted),
+        "reasons": reasons(failed, warned),
         "payload_promoted": promoted,
         "scanners": scanner_verdicts(run),
         "failed": failed,
@@ -297,6 +367,7 @@ def run_corpus(
             progress(result)
     return {
         "kind": "corpus",
+        "schema": SCHEMA,
         "lazaret": __version__,
         "corpus_version": listing["version"],
         "date": datetime.now(UTC).date().isoformat(),
@@ -327,12 +398,50 @@ def summarise(results: list[dict[str, Any]]) -> dict[str, Any]:
             row[name]["caught"] += int(verdict in ("blocked", "flagged"))
             row[name]["errors"] += int(verdict == "error")
     clean = [r for r in results if r["defence"] == "pass"]
+    missed = [r for r in attacks if not r["caught"]]
     return {
         "attacks": len(attacks),
         "lazaret_caught": sum(int(r["caught"]) for r in attacks),
+        # Attacks not caught by a finding, but refused anyway (setup, scanner error,
+        # coverage): fail-closed, not detected.
+        "refused_without_detection": [
+            r["id"] for r in missed if r.get("outcomes", {}).get("refused")
+        ],
+        "missed": [r["id"] for r in missed if not r.get("outcomes", {}).get("refused")],
         "classes": classes,
         "clean_controls": len(clean),
         "false_positives": [r["id"] for r in clean if not r["caught"]],
+    }
+
+
+def relabel(results: dict[str, Any]) -> dict[str, Any]:
+    """A schema 1 corpus results file scored again under the current schema, from the
+    failed and warned checks it stored. Nothing is run again; the sample list, verdicts
+    and timings are kept. ``relabelled_from`` records the old schema."""
+    if results.get("schema", 1) >= SCHEMA:
+        return results
+    samples = []
+    for sample in results["samples"]:
+        failed, warned = sample["failed"], sample["warned"]
+        # Schema 1 did not record a stop on its own; a stop always came with a failed
+        # check in these steps, so the failed checks decide.
+        result = classify(failed, warned, stopped=False)
+        promoted = sample.get("payload_promoted")
+        samples.append(
+            {
+                **sample,
+                "outcome": result,
+                "caught": caught(sample["defence"], result, promoted),
+                "outcomes": outcomes(result, failed, warned, promoted),
+                "reasons": reasons(failed, warned),
+            }
+        )
+    return {
+        **results,
+        "schema": SCHEMA,
+        "relabelled_from": results.get("schema", 1),
+        "samples": samples,
+        "summary": summarise(samples),
     }
 
 
@@ -400,12 +509,29 @@ def markdown(corpus: dict[str, Any] | None, clean: dict[str, Any] | None) -> str
     """A report from results files, for the README. Every number comes from them."""
     lines: list[str] = []
     if corpus is not None:
+        corpus = relabel(corpus) if "samples" in corpus else corpus
         summary = corpus["summary"]
         names = [s.name for s in SCANNERS]
+        refused = summary.get("refused_without_detection", [])
+        missed = summary.get("missed", [])
+        relabelled = (
+            f" (scored again under results schema {SCHEMA} from the schema "
+            f"{corpus['relabelled_from']} results)"
+            if "relabelled_from" in corpus
+            else ""
+        )
         lines += [
-            f"Corpus v{corpus['corpus_version']}, Lazaret {corpus['lazaret']}, {corpus['date']}: "
-            f"Lazaret stopped {summary['lazaret_caught']} of {summary['attacks']} attack samples. "
-            f"Clean controls with a false positive: {len(summary['false_positives'])} of "
+            f"Corpus v{corpus['corpus_version']}, Lazaret {corpus['lazaret']}, {corpus['date']}"
+            f"{relabelled}: Lazaret's defence held for {summary['lazaret_caught']} of "
+            f"{summary['attacks']} attack samples. "
+            + (
+                f"{len(refused)} more were refused without a detection, for a setup failure, "
+                f"a scanner error or a file no scanner read: {', '.join(refused)}. "
+                if refused
+                else ""
+            )
+            + (f"Missed: {', '.join(missed)}. " if missed else "")
+            + f"Clean controls with a false positive: {len(summary['false_positives'])} of "
             f"{summary['clean_controls']}.",
             "",
             "| Attack class | Samples | Lazaret | " + " | ".join(names) + " |",

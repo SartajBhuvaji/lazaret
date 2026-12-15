@@ -860,6 +860,24 @@ def bench_report(
     typer.echo(harness.markdown(read(corpus_file), read(clean_file)))
 
 
+@bench_app.command("relabel")
+def bench_relabel(
+    corpus_file: Annotated[Path, typer.Argument(help="A corpus results file, rewritten.")],
+) -> None:
+    """Score an older corpus results file again under the current schema, in place. Uses
+    the checks the file stored; nothing is run again."""
+    from lazaret_ml.bench import harness
+
+    results = json.loads(corpus_file.read_text(encoding="utf-8"))
+    updated = harness.relabel(results)
+    corpus_file.write_text(json.dumps(updated, indent=2) + "\n", encoding="utf-8", newline="\n")
+    summary = updated["summary"]
+    typer.echo(
+        f"{corpus_file}: schema {updated['schema']}, defence held for "
+        f"{summary['lazaret_caught']} of {summary['attacks']}"
+    )
+
+
 def _settings(ctx: typer.Context, json_out: bool) -> Settings:
     paths = cast(_Paths, ctx.obj)
     try:
