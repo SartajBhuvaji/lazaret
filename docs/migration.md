@@ -98,3 +98,22 @@ you; the ones below change behaviour you may rely on.
 - An unfinished promotion is kept across outages and restarts and finished with its
   signed plan. `--new-attempt` is refused when the run's evidence or approvals no longer
   match the current config; the first attempt stays on record.
+
+## Third round of review fixes
+
+- Status records now note, for each rescan, whether it came from a scanner or from one of
+  Lazaret's own checks and which verified files the scanner read. A scanner with nothing
+  to read is left out. Records signed before still verify, but their clean rescans no
+  longer meet `require_rescan`: run `lazaret rescan --record` again for models whose
+  consumers require rescans.
+- Any trusted rescan finding about the verified files now fails verify, in both modes,
+  whether or not the scanner is in `require_rescan`, until a later completed clean rescan
+  by the same scanner clears it. Models with an old finding in their status will start
+  failing.
+- Status times must carry a time zone. A record or rescan more than five minutes ahead
+  of the verifying clock is wrongly dated: in strict mode verify fails, in report-only
+  mode it warns. Check the clock of the machine that publishes records.
+- A scanner that found something and also could not finish now keeps both facts. Run
+  state checks may carry `facts`; older run state loads as before. Benchmark results keep
+  their schema, with one reason per fact, and per-scanner columns can read
+  `flagged+error` or `blocked+error`.

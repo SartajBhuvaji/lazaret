@@ -52,6 +52,7 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - A clean run of one of Lazaret's own checks could not clear that check's earlier
   finding. It now does, when it finished; a check that had nothing to apply to is left
   out of status records.
+- Upgrade notes for the latest review fixes to status records and scanner results.
 - Status records could not tell a scanner that had nothing to scan from one that ran
   clean, so an inapplicable scanner met `require_rescan`. Rescan entries now record
   whether they come from a scanner or from one of Lazaret's own checks and which verified
