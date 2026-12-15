@@ -22,6 +22,25 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   recorded when they ran (the code review records the reviewer that answered, or that it
   failed or was not sent), names the intake and promotion versions and the signing tool,
   and promotion refuses a run checked under another scan policy.
+- The weight diff said a model was "derived from" a base when it held a few of the base's
+  tensors, and "identical to the base" when it compared only some. Lineage now counts
+  coverage on both sides, base tensors missing from the model are a warning, and
+  "identical" is said only of the same complete set.
+- The GPU test reported "not applicable" for a model that had both GGUF and safetensors
+  weights, and left a GGUF-only model waiting on a GPU when no provider was set. It now
+  tests the safetensors variant, lists the GGUF files it did not load as a warning,
+  binds only the tested files, and decides applicability before the provider.
+- The ONNX load test only showed a rebuilt model runs. The original is now run on the
+  same inputs and the outputs must be equal; a difference fails. A model whose inputs
+  cannot be made up is a routine "not run" warning, apart from a run that crashed.
+- The GGUF tensor check said tensor hashes were unchanged while the bytes under a zero
+  scale had changed. It now says GGUF tensors are compared in canonical form.
+- A chat template matched a known family's once all whitespace was dropped, so a
+  template with a changed string or extra output passed as known. A family match now
+  needs the same bytes, or the same rendered output for fixed test conversations.
+  `known_templates.json` entries gain a `render_sha256`; rebuild it with
+  `scripts/known-templates.py`.
+
 - An upload that failed after the manifest, provenance or signature was written left the
   commit folder unfinishable: a retry signed new files that differed from those already
   in the bucket. Promotion now fixes its upload plan before the first write, saves it in
