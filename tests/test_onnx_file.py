@@ -382,3 +382,65 @@ def test_encode_packs_numbers_and_reads_spans() -> None:
     assert out.startswith(b"\x0a\x02\x02\x03")  # field 1, packed
     with pytest.raises(OnnxError, match="unknown TensorProto"):
         onnx_file.encode("TensorProto", {"bogus": 1})
+
+
+def structure(tmp_path: Path, proto: Any) -> str:
+    parsed = onnx_file.parse(write(tmp_path, proto))
+    try:
+        return onnx_file.structure_digest(parsed)
+    finally:
+        parsed.close()
+
+
+def test_the_graph_digest_ignores_only_doc_strings_and_where_bytes_are(
+    tmp_path: Path,
+) -> None:
+    plain = structure(tmp_path, model())
+    assert structure(tmp_path, model(doc_string="notes")) == plain
+    # The same tensor kept outside the file: the same graph.
+    proto = model()
+    (tmp_path / "ext").mkdir()
+    onnx.save_model(
+        proto,
+        str(tmp_path / "ext" / "model.onnx"),
+        save_as_external_data=True,
+        location="model.onnx_data",
+        size_threshold=0,
+    )
+    parsed = onnx_file.parse(tmp_path / "ext" / "model.onnx")
+    try:
+        assert onnx_file.structure_digest(parsed) == plain
+    finally:
+        parsed.close()
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        lambda: model(graph([helper.make_node("Sub", ["x", "w"], ["y"])])),
+        lambda: model(graph([helper.make_node("Add", ["w", "x"], ["y"])])),
+        lambda: model(opsets=[("", 18)]),
+        lambda: model(graph(inputs=("x", "extra"))),
+        lambda: model(producer_name="someone else"),
+    ],
+)
+def test_any_graph_change_changes_the_digest(tmp_path: Path, changed: Any) -> None:
+    assert structure(tmp_path, changed()) != structure(tmp_path, model())
+
+
+def test_the_rebuild_keeps_the_graph(tmp_path: Path) -> None:
+    proto = model(doc_string="dropped")
+    src = write(tmp_path, proto)
+    parsed = onnx_file.parse(src)
+    out = tmp_path / "out"
+    out.mkdir()
+    try:
+        files = {"model.onnx": src.stat().st_size}
+        _, _, before = onnx_file.write_canonical(
+            parsed, "model.onnx", tmp_path, files, out / "model.onnx", out / "model.onnx_data"
+        )
+    finally:
+        parsed.close()
+    files = {"model.onnx": (out / "model.onnx").stat().st_size}
+    _, problems, after = onnx_file.verify_canonical(out / "model.onnx", "model.onnx", out, files)
+    assert problems == [] and before == after == structure(tmp_path, model())

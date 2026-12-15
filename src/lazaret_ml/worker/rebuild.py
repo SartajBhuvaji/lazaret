@@ -117,13 +117,14 @@ def rebuild_one(files: Path, out: Path, job: dict[str, Any]) -> dict[str, Any]:
             sizes = _sizes(files, [str(p) for p in job.get("external", [])])
             model = onnx_file.parse(src)
             try:
-                found_onnx, onnx_cleanup = onnx_file.write_canonical(
+                found_onnx, onnx_cleanup, structure = onnx_file.write_canonical(
                     model, source, files, sizes, dst, data_dst
                 )
             finally:
                 model.close()
             result["ok"] = True
             result["tensors"] = found_onnx
+            result["structure"] = structure
             result["cleanup"] = onnx_cleanup
             result["data_written"] = data_dst.is_file()
             return result
@@ -173,6 +174,7 @@ def hash_one(files: Path, job: dict[str, Any]) -> dict[str, Any]:
                     t.key: onnx_file.hash_entry(t, onnx_file.tensor_bytes(model, t, files))
                     for t in report.tensors
                 }
+                result["structure"] = onnx_file.structure_digest(model)
             finally:
                 model.close()
             result["ok"] = True
@@ -202,7 +204,10 @@ def verify_one(out: Path, job: dict[str, Any]) -> dict[str, Any]:
             found, problems = gguf_file.verify_canonical(path)
         elif target.endswith(".onnx"):
             data = [str(job["data"])] if (out / str(job["data"])).is_file() else []
-            found_onnx, problems = onnx_file.verify_canonical(path, target, out, _sizes(out, data))
+            found_onnx, problems, structure = onnx_file.verify_canonical(
+                path, target, out, _sizes(out, data)
+            )
+            result["structure"] = structure
             result["ok"] = not problems
             result["problems"] = problems[:MAX_ERRORS]
             result["tensors"] = found_onnx

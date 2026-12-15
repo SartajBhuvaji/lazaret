@@ -431,6 +431,15 @@ def _tensors_outcome(
             problems.append(f"{target}: gained {len(added)} tensor(s), e.g. {added[0][:100]}")
         if changed:
             problems.append(f"{target}: {len(changed)} tensor(s) changed, e.g. {changed[0][:100]}")
+        if target.lower().endswith(".onnx"):
+            # The graph itself: nodes, attributes, inputs, outputs, opsets, tensor names,
+            # types and shapes, from the source's own container and from the read-back.
+            graphs = {first.get("structure"), second.get("structure")}
+            graphs.add(reported.get(target, {}).get("structure"))
+            if None in graphs or len(graphs) != 1:
+                problems.append(
+                    f"{target}: the graph differs from the source's, or was not compared"
+                )
     if problems:
         return _Outcome(Status.FAILED, _listed(problems))
     digest = _digest(t for r in before.values() for t in r["tensors"].items())

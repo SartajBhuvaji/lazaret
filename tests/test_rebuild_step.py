@@ -383,3 +383,22 @@ def test_leftover_quants_under_a_zero_sub_scale_are_a_note(tmp_path: Path) -> No
         "1 block(s) had leftover quants under a zero sub-scale, cleared"
         in (details(run)["canonical"])
     )
+
+
+def test_an_onnx_graph_that_changed_in_the_rebuild_fails() -> None:
+    from lazaret_ml.runs import Status
+    from lazaret_ml.steps.rebuild import _tensors_outcome
+
+    tensors = {"w": ["FLOAT", [4], "a" * 64]}
+
+    def results(source: str | None, rebuilt: str | None, read_back: str | None) -> Any:
+        before = {"m.onnx": {"ok": True, "tensors": tensors, "structure": source}}
+        reported = {"m.onnx": {"ok": True, "tensors": tensors, "structure": rebuilt}}
+        after = {"m.onnx": {"ok": True, "tensors": tensors, "structure": read_back}}
+        return _tensors_outcome(before, after, reported)
+
+    assert results("g", "g", "g").status is Status.PASSED
+    for case in (("g", "g", "h"), ("g", "h", "h"), ("g", "g", None), (None, None, None)):
+        outcome = results(*case)
+        assert outcome.status is Status.FAILED, case
+        assert "the graph differs from the source's" in outcome.detail
