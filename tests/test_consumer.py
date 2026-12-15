@@ -437,3 +437,33 @@ def test_the_manifest_records_the_findings_the_signature_covers(team: Path, key:
     statement = json.loads(base64.b64decode(props["lazaret:approval:1:statement"]))
     listed = props.get("lazaret:approval:1:findings", "").split()
     assert sorted(listed) == sorted(statement["findings"])
+
+
+def test_a_signed_approval_of_real_findings_verifies_end_to_end(tmp_path: Path, key: Path) -> None:
+    """Identities given by the step, approved and signed, written to the manifest by
+    promote, then checked by a consumer that holds only the approver's public key."""
+    from lazaret_ml.findings import assign_all
+
+    run = warned(tmp_path)
+    check = run.step("scan").checks[-1]
+    check.items = ["odd global in a.pkl", "odd global in b.pkl"]
+    config = team_config(tmp_path, key)
+    assign_all(run, tmp_path / "quarantine", config)
+    assert len(check.identities()) == 2
+    approval = run.sign_off("ana@example.com", "checked")
+    approval.signature = approver_keys.sign(run, approval, ANA_PRIVATE)
+    promote(tmp_path, run, config)
+    assert run.promoted is not None
+    policy = ConsumerPolicy(signed_approvals=True, approver_keys=ANA_KEYS)
+    result = verify(tmp_path, key, policy)
+    assert policy_check(result) == (Status.PASSED, "the manifest meets the consumer policy")
+    path, props = _manifest_props(tmp_path)
+    listed = [k for k in props if k.startswith("lazaret:finding:")]
+    assert len(listed) == 2
+    # A finding added to the manifest after the approver signed is not covered.
+    bom = json.loads(path.read_text("utf-8"))
+    bom["properties"].append({"name": "lazaret:finding:ffff", "value": "scan/modelaudit: new"})
+    path.write_text(json.dumps(bom), encoding="utf-8")
+    assert _signed_check(path, ANA_KEYS) == [
+        "warning scan/modelaudit has 0 signed approver(s), the policy needs 1"
+    ]

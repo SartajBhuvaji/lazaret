@@ -753,6 +753,12 @@ included, but only until the newest record left visible is older than
 `max_status_age_days`; without a maximum age a hidden revocation goes unnoticed, so set
 one and publish a record (a rescan, say) more often than that.
 
+Rotating the status key: a new key carries forward only what it signed itself, not the
+old key's revocations. Add the new public key to consumers' `status_keys` beside the old
+one, run `lazaret revoke` again with the new key for every model the old key revoked, and
+only then drop the old key. A consumer that drops it early still fails in strict mode (on
+a record it cannot check), but in `--report-only` mode that is only a warning.
+
 ### What verify proves, and what it does not
 
 `verify` proves that the files are exactly what a Lazaret promote step signed with your

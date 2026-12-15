@@ -413,3 +413,31 @@ def test_an_unreachable_status_store_is_not_an_empty_one(tmp_path: Path, promote
             )
     # Nothing was written past the revocation, which still holds.
     assert sorted(p.name for p in status_dir(promoted).glob("*.json")) == ["000001.json"]
+
+
+def test_a_revocation_survives_a_status_key_rotation(
+    tmp_path: Path, key: Path, promoted: Path
+) -> None:
+    """The old key revoked; the gate then moves to a new key and records a rescan. Records
+    by the new key do not carry the old key's revocation (publish only reads its own).
+    While consumers trust both keys the revocation fails verify. A consumer that trusts
+    only the new key still fails in strict mode, on the record it cannot check, but in
+    report-only mode that is a warning: so the new key must revoke again before the old
+    key is dropped (README, rotating the status key)."""
+    later = NOW + timedelta(days=1)
+    publish(tmp_path, promoted, GATE_PRIVATE, revoke="leaks data")
+    newer = publish(tmp_path, promoted, OTHER_PRIVATE, at=later)
+    assert newer.sequence == 2 and not newer.revoked
+    both = ConsumerPolicy(status_keys=[GATE_PUBLIC, OTHER_PUBLIC])
+    for report_only in (False, True):
+        found = status_check(verify(tmp_path, key, promoted, both, report_only, later))
+        assert found[0] is Status.FAILED and "leaks data" in found[1]
+    only_new = ConsumerPolicy(status_keys=[OTHER_PUBLIC])
+    strict = status_check(verify(tmp_path, key, promoted, only_new, False, later))
+    assert strict[0] is Status.FAILED and "not signed by a trusted status key" in strict[1]
+    lenient = status_check(verify(tmp_path, key, promoted, only_new, True, later))
+    assert lenient[0] is Status.WARNING
+    publish(tmp_path, promoted, OTHER_PRIVATE, at=later, revoke="leaks data")
+    for report_only in (False, True):
+        found = status_check(verify(tmp_path, key, promoted, only_new, report_only, later))
+        assert found[0] is Status.FAILED and "leaks data" in found[1]
