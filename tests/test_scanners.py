@@ -169,7 +169,8 @@ def test_modelaudit_partial_scan_does_not_count() -> None:
     )
     report = ModelAudit().parse(ProgramOutput(0, out, ""), ["big.pkl"])
     assert "big.pkl" not in report.scanned
-    assert report.errors == ["big.pkl: scan incomplete (byte_limit)"]
+    assert report.partial == {"big.pkl": "byte_limit"}
+    assert report.errors == []
 
 
 def test_modelaudit_incomplete_coverage_without_a_file_is_an_error() -> None:

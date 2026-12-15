@@ -5,6 +5,13 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A partial ModelAudit scan of a left-out file (an ONNX copy, `training_args.bin`) no
+  longer fails the run, which made clean models such as SmolLM2 fail since 0.39.0. The
+  file counts as not scanned instead. A partial scan of a kept file still fails.
+  `training_args.bin` must still be read fully by ModelScan and fickling.
+
 ## [0.41.0] - 2026-12-14
 
 ### Added

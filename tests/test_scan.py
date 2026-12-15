@@ -589,3 +589,54 @@ def test_warning_on_a_kept_pickle_is_still_a_warning(tmp_path: Path) -> None:
     run = make_run({"model.safetensors": "safetensors", "training_args.bin": "pytorch-pickle"}, ())
     scan(tmp_path, run, FakeSandbox(programs={"modelaudit": audit_on_args("warning")}))
     assert statuses(run)["modelaudit"] is Status.WARNING
+
+
+def audit_partial(*paths: str) -> ProgramOutput:
+    """ModelAudit's report when it could only read ``paths`` in part, as on real models."""
+    audit = {
+        "assets": [
+            {"path": "/quarantine/files/model.safetensors", "type": "safetensors"},
+            *({"path": f"/quarantine/files/{p}", "type": "unknown"} for p in paths),
+        ],
+        "issues": [],
+        "has_errors": False,
+        "incomplete_coverage": True,
+        "file_metadata": {
+            f"/quarantine/files/{p}": {
+                "analysis_incomplete": True,
+                "scan_outcome": "inconclusive",
+                "scan_outcome_reasons": ["onnx_schema_validation_failed"],
+            }
+            for p in paths
+        },
+    }
+    return ProgramOutput(0, json.dumps(audit), "")
+
+
+def test_a_partial_scan_of_a_kept_file_fails(tmp_path: Path) -> None:
+    run = scan(
+        tmp_path, sandbox=FakeSandbox(programs={"modelaudit": audit_partial("model.safetensors")})
+    )
+    assert statuses(run)["modelaudit"] is Status.FAILED
+    assert "model.safetensors: scan incomplete" in details(run)["modelaudit"]
+    assert "model.safetensors (not read by modelaudit)" in details(run)["coverage"]
+
+
+def test_a_partial_scan_of_a_left_out_file_is_not_scanned(tmp_path: Path) -> None:
+    # A clean model with an ONNX copy, as on the Hub: never promoted, so not a failure.
+    run = scan(
+        tmp_path, sandbox=FakeSandbox(programs={"modelaudit": audit_partial("onnx/model.onnx")})
+    )
+    assert statuses(run)["modelaudit"] is Status.PASSED, details(run)
+    assert statuses(run)["coverage"] is Status.WARNING
+    assert "left-out file(s) not scanned: onnx/model.onnx" in details(run)["coverage"]
+
+
+def test_a_partial_modelaudit_scan_of_training_args_passes(tmp_path: Path) -> None:
+    # ModelScan and fickling read it fully; ModelAudit need not finish a file never promoted.
+    sandbox = FakeSandbox(programs={"modelaudit": audit_partial("training_args.bin")})
+    run = scan(tmp_path, args_run(), sandbox)
+    assert statuses(run)["modelaudit"] is Status.PASSED, details(run)
+    assert statuses(run)["coverage"] is Status.PASSED, details(run)
+    by = {f.path: f.scanned_by for f in run.files}
+    assert by["training_args.bin"] == ["fickling", "modelscan"]

@@ -69,6 +69,9 @@ class ScanReport:
     findings: list[Finding] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     scanned: set[str] = field(default_factory=set)
+    # Files the scanner says it could not read fully, with its reasons. They do not count
+    # as scanned; the scan step decides what that means for each file.
+    partial: dict[str, str] = field(default_factory=dict)
 
 
 class Scanner(Protocol):
@@ -272,15 +275,15 @@ class ModelAudit:
                         _text(issue.get("message")),
                     )
                 )
-            # A partial scan is not a scan: the file does not count, and the report fails.
-            # A file that already has a failing finding fails anyway; its finding says more.
+            # A partial scan is not a scan: the file does not count as scanned. A file that
+            # already has a failing finding fails anyway; its finding says more.
             partial = _partial_scans(data.get("file_metadata"))
             failing = {f.path for f in report.findings if f.level == "fail"}
             for path, reasons in partial.items():
                 if path in failing:
                     continue
                 report.scanned.discard(path)
-                report.errors.append(f"{path}: scan incomplete ({reasons})")
+                report.partial[path] = reasons
             if data.get("incomplete_coverage") and not partial:
                 report.errors.append("the scan reported incomplete coverage")
             if data.get("has_errors") or output.exit_code not in self.exit_codes:
