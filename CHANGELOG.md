@@ -7,6 +7,11 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Provenance still read the sandbox provider and review model from the config at
+  promotion, and named only the promoting Lazaret version. It now holds only what steps
+  recorded when they ran (the code review records the reviewer that answered, or that it
+  failed or was not sent), names the intake and promotion versions and the signing tool,
+  and promotion refuses a run checked under another scan policy.
 - Provenance named the GPU test's serving image from the config at promote time, so it
   could name an engine that never ran, and claimed one for a GGUF model the test did
   not apply to. Scan, rebuild and the GPU test now record what they ran (images and

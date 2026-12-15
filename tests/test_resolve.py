@@ -1088,3 +1088,40 @@ def test_an_adapter_base_is_judged_by_policy() -> None:
     ref = AdapterBase(config="a", repo_id="Org/x", revision="main", commit="c" * 40)
     assert trusting(trusted_base_orgs=["org"]).policy.trusts_base(ref.repo_id)
     assert trusting(trusted_base_orgs=["org"]).policy.trusts_base("orgx/y") is None
+
+
+def test_the_code_review_records_what_ran() -> None:
+    run = resolve(FakeHub(info=CODE_INFO, small=dict(PLAIN_CODE)), reviewer=FakeReviewer())
+    record = run.executions["code-review"]
+    assert record.status == "executed"
+    assert record.tools["reviewer"] == "fake/reviewer"
+    assert record.tools["files"] == "1"
+    assert record.detail == "verdict benign"
+
+
+def test_a_review_that_could_not_run_records_no_reviewer() -> None:
+    """No key: the review was never sent, so nothing claims a model answered."""
+    config = CONFIG.model_copy(update={"review_model": "anthropic/claude-opus-5-5"})
+    run = resolve(FakeHub(info=CODE_INFO, small=dict(PLAIN_CODE)), config=config)
+    record = run.executions["code-review"]
+    assert record.status == "not-run"
+    assert "reviewer" not in record.tools
+
+
+def test_a_review_whose_service_failed_is_recorded_as_failed() -> None:
+    from lazaret_ml.review import ReviewError, ReviewVerdict
+
+    class Broken(FakeReviewer):
+        def review(self, repo_id: str, commit: str, files: dict[str, str]) -> ReviewVerdict:
+            raise ReviewError("the review API failed: Timeout")
+
+    run = resolve(FakeHub(info=CODE_INFO, small=dict(PLAIN_CODE)), reviewer=Broken())
+    record = run.executions["code-review"]
+    assert record.status == "failed"
+    assert record.tools["reviewer"] == "fake/reviewer"
+    assert check(run, "code-review")[0] is Status.FAILED
+
+
+def test_no_code_means_the_review_did_not_apply() -> None:
+    run = resolve(FakeHub())
+    assert run.executions["code-review"].status == "inapplicable"

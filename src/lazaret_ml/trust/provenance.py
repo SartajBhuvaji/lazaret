@@ -5,13 +5,21 @@ from what (the Hub repo at the pinned commit, every source file with its hash, p
 adapter bases, the GPU test's serving image), how (the run mode, the checks and their
 results, the approvals), and by which Lazaret version. It is written into the model
 folder next to the CycloneDX manifest, so the model signature covers it: it is not a
-separate DSSE envelope, and needs no second key. Never any secret: only run state and
-non-secret config go in.
+separate DSSE envelope, and needs no second key. Never any secret.
+
+Every claim about how the model was checked comes from what each step recorded when it
+ran (``run.executions``): the sandbox it ran in, its images and tools, the policy it ran
+under, the reviewer that answered. Nothing is read back from the config at promotion,
+which may have changed since; a setting alone is never reported as something done. Two
+Lazaret versions are named: the one that took the run in, and the one promoting it.
+Evidence recorded under another scan policy than the current one is refused at
+promotion (:func:`stale_evidence`), so the policy in the statement is the one in force.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from importlib import metadata
 from typing import Any
 
 from lazaret_ml import __version__
@@ -67,6 +75,30 @@ def record_sandbox_execution(
     )
 
 
+def stale_evidence(run: RunState, policy: str) -> list[str]:
+    """Steps whose result was reached under another scan policy than ``policy`` (the
+    digest of the scan and policy config now). Their evidence no longer says what the
+    current policy would decide, so the run has to be checked again.
+
+    Only the scan and policy settings invalidate evidence: they decide what a check
+    reports. Where a step ran (sandbox, GPU machine, serving engine) and which model gave
+    the advisory review are facts of the run, recorded as such, and changing them later
+    changes nothing that was checked."""
+    return [
+        f"{step}: checked under another scan policy ({record.policy[:12]}, now "
+        f"{policy[:12]}); request the model again"
+        for step, record in sorted(run.executions.items())
+        if record.status == "executed" and record.policy and record.policy != policy
+    ]
+
+
+def _tool_version(package: str) -> str:
+    try:
+        return metadata.version(package)
+    except metadata.PackageNotFoundError:
+        return "not installed"
+
+
 def _repo_uri(repo_id: str, commit: str) -> str:
     return f"git+{HUB}/{repo_id}@{commit}"
 
@@ -78,6 +110,9 @@ def build(
     manifest_sha256: str,
     now: datetime | None = None,
 ) -> dict[str, Any]:
+    """The statement for ``files``. ``config`` is not read: everything about how the run
+    was checked comes from its execution records (the module docstring says why)."""
+    del config
     now = now or datetime.now(UTC)
     source = run.source
     commit = source.commit or ""
@@ -164,15 +199,29 @@ def build(
                         for a in run.approvals
                     ],
                     "scanners": dict(sorted(run.scanners.items())),
-                    "sandboxProvider": config.sandbox.provider,
+                    # Where sandboxed steps ran, as each recorded it: not the config now.
+                    "sandboxProviders": sorted(
+                        {e.sandbox for e in run.executions.values() if e.sandbox}
+                    ),
                     "workerImages": worker_images(run),
                     "executions": _executions(run),
-                    "reviewModel": config.review_model,
+                    "policyDigests": sorted(
+                        {e.policy for e in run.executions.values() if e.policy}
+                    ),
                 },
                 "resolvedDependencies": dependencies,
             },
             "runDetails": {
-                "builder": {"id": BUILDER_ID, "version": {"lazaret-ml": __version__}},
+                "builder": {
+                    "id": BUILDER_ID,
+                    # The version that took the run in (and ran its checks), and the
+                    # one that built this statement and signs the model.
+                    "version": {
+                        "lazaret-ml (intake)": run.lazaret_version,
+                        "lazaret-ml (promotion)": __version__,
+                        "model-signing": _tool_version("model-signing"),
+                    },
+                },
                 "metadata": {
                     "invocationId": run.run_id,
                     "startedOn": run.created_at.isoformat(timespec="seconds"),
@@ -185,7 +234,7 @@ def build(
 
 
 # Steps that record what they ran.
-RECORDED_STEPS = ("scan", "rebuild", "gpu-test")
+RECORDED_STEPS = ("scan", "rebuild", "gpu-test", "code-review")
 
 
 def _executions(run: RunState) -> dict[str, Any]:
@@ -201,6 +250,10 @@ def _executions(run: RunState) -> dict[str, Any]:
                 found[step.id] = {"status": "unrecorded"}
             continue
         found[step.id] = record.model_dump(mode="json", exclude={"step"})
+    # Records that are not a step of their own (the code review, inside resolve).
+    for name, record in sorted(run.executions.items()):
+        if name not in found:
+            found[name] = record.model_dump(mode="json", exclude={"step"})
     return found
 
 

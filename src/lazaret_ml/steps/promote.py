@@ -90,6 +90,11 @@ def run_promote(
         record("gate", _Outcome(Status.PASSED, f"already promoted to {run.promoted.location}"))
         not_run("already promoted")
         return
+    stale = provenance.stale_evidence(run, identities.policy_digest(config))
+    if stale:
+        record("gate", _Outcome(Status.FAILED, "evidence out of date: " + _listed(stale)))
+        not_run("the run was checked under another scan policy")
+        return
     blockers = run.promotion_blockers(config.approvals.required, config.approvals.approvers)
     if not blockers and store is not None:
         try:

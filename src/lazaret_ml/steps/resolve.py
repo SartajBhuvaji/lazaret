@@ -66,7 +66,7 @@ from pathlib import PurePosixPath
 from lazaret_ml.config import Config, PolicyConfig, Secrets
 from lazaret_ml.hub.client import LICENSE_JOIN, HubClient, HubError, ModelInfo, RepoFile
 from lazaret_ml.review import Reviewer, ReviewError, make_reviewer
-from lazaret_ml.runs import AdapterBase, BaseRef, Check, PinnedFile, RunState, Status
+from lazaret_ml.runs import AdapterBase, BaseRef, Check, Execution, PinnedFile, RunState, Status
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 
@@ -200,7 +200,14 @@ def run_resolve(
     remote, code = _check_remote_code(run.source.repo_id, info, hub)
     record("remote-code", remote)
     if code:
-        record("code-review", _check_code_review(info, code, config, secrets, reviewer))
+        outcome, run.executions["code-review"] = _check_code_review(
+            info, code, config, secrets, reviewer, now
+        )
+        record("code-review", outcome)
+    else:
+        run.executions["code-review"] = Execution(
+            step="code-review", status="inapplicable", at=now, detail="no Python code"
+        )
     if info.base_models:
         outcome, run.source.bases = _check_base_models(info, hub, config.policy)
         record("base-model", outcome)
@@ -607,29 +614,50 @@ def _check_code_review(
     config: Config,
     secrets: Secrets,
     reviewer: Reviewer | None,
-) -> _Outcome:
-    """The advisory LLM review. It can fail or warn a run, never clear one."""
+    now: datetime,
+) -> tuple[_Outcome, Execution]:
+    """The advisory LLM review. It can fail or warn a run, never clear one. Also what was
+    done, for provenance: which reviewer actually answered, or why none did."""
     size = sum(len(text) for text in code.values())
+    sent = {"files": str(len(code)), "characters": str(size)}
     if size > MAX_REVIEW_CHARS:
-        return _Outcome(
-            Status.FAILED,
+        detail = (
             f"{len(code)} Python file(s), {size} characters: more than the review takes "
-            f"({MAX_REVIEW_CHARS}); a person has to read them",
+            f"({MAX_REVIEW_CHARS}); a person has to read them"
         )
+        return _Outcome(Status.FAILED, detail), Execution(
+            step="code-review", status="not-run", at=now, tools=sent, detail="too large to send"
+        )
+    name = ""
     try:
         reviewer = reviewer or make_reviewer(config, secrets)
+        name = reviewer.name
         verdict = reviewer.review(info.repo_id, info.commit, code)
     except ReviewError as exc:
-        return _Outcome(Status.FAILED, f"setup: the code review could not run: {exc}")
+        attempted = {"reviewer": name, **sent} if name else sent
+        return _Outcome(Status.FAILED, f"setup: the code review could not run: {exc}"), Execution(
+            step="code-review",
+            status="failed" if name else "not-run",
+            at=now,
+            tools=attempted,
+            detail=str(exc)[:300],
+        )
+    ran = Execution(
+        step="code-review",
+        status="executed",
+        at=now,
+        tools={"reviewer": reviewer.name, **sent},
+        detail=f"verdict {verdict.verdict}",
+    )
     found = "; ".join(f"{f.path} ({f.severity}): {f.issue}" for f in verdict.findings[:5])
     detail = f"{reviewer.name} (advice only): {verdict.verdict}. {verdict.summary}"
     detail = f"{detail} Findings: {found}" if found else detail
     detail = detail[:2000]
     if verdict.verdict == "malicious":
-        return _Outcome(Status.FAILED, detail)
+        return _Outcome(Status.FAILED, detail), ran
     if verdict.verdict == "suspicious":
-        return _Outcome(Status.WARNING, detail)
-    return _Outcome(Status.PASSED, f"{detail} The remote code still needs sign-off.")
+        return _Outcome(Status.WARNING, detail), ran
+    return _Outcome(Status.PASSED, f"{detail} The remote code still needs sign-off."), ran
 
 
 def _check_remote_code(

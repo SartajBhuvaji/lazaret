@@ -491,16 +491,20 @@ with an [SLSA v1 provenance](https://slsa.dev/spec/v1.0/provenance) predicate:
 
 - `subject`: every promoted file, with its SHA-256. The manifest and the provenance itself
   are not subjects.
-- `buildType` is this section's URL, and `builder.id` is the Lazaret repository with the
-  Lazaret version.
+- `buildType` is this section's URL, and `builder.id` is the Lazaret repository. Its
+  version names the Lazaret that took the run in and ran its checks, the Lazaret that
+  promoted it, and the `model-signing` version that signs it.
 - `externalParameters`: the repo, the revision asked for, and the run mode.
 - `internalParameters`: the pinned commit, every step and check result, the warnings
-  digest and each approval, scanner versions, the sandbox provider, the worker images the
-  sandboxed steps ran (name and image id), the review model, and `executions`.
-- `executions`: what the scan, rebuild and GPU test steps actually ran, recorded when
-  they ran: `executed`, `inapplicable` (it could not apply, and ran nothing) or `not-run`,
-  with the images and their digests, tool versions, the policy digest and the files read
-  with their hashes. A step that finished before records were kept shows as
+  digest and each approval, scanner versions, the sandbox providers and policy digests the
+  steps recorded, the worker images the sandboxed steps ran (name and image id), and
+  `executions`. Nothing is read from the config at promotion: a setting is never shown
+  as something that was done.
+- `executions`: what the scan, rebuild and GPU test steps and the code review actually
+  ran, recorded when they ran: `executed`, `failed` (attempted, did not finish),
+  `inapplicable` (it could not apply, and ran nothing) or `not-run` (not attempted),
+  with the images and their digests, tool versions, the reviewer that answered, the
+  policy digest and the files read with their hashes. A step that finished before records were kept shows as
   `unrecorded`. The GPU test's record says only `local` or `rented`, never which
   provider. Promotion refuses a run whose GPU test loaded files other than the ones it
   is about to upload, and `verify` checks that the recorded files match the subjects.
@@ -510,6 +514,12 @@ with an [SLSA v1 provenance](https://slsa.dev/spec/v1.0/provenance) predicate:
   from its record. Nothing is claimed for a GPU test that did not apply.
 - `runDetails`: the run id, when the run started and finished, and the manifest's hash
   as a byproduct.
+
+Changing the `scan` or `policy` settings after a run was checked makes its evidence out
+of date: promotion compares the policy digest each step recorded with the current one
+and refuses the run if they differ, so it has to be requested again. Changing where steps
+run (the sandbox provider, the GPU engine or provider) or the review model changes
+nothing that was checked; the statement keeps what was recorded.
 
 It sits in the model folder, so the model signature covers it. It is not a separate DSSE
 envelope.

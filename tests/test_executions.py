@@ -107,3 +107,83 @@ def test_verify_refuses_repeated_or_dangling_refs(tmp_path: Path, key: Path) -> 
     problems = _check_manifest(copy, "org/model", COMMIT, {}, None)
     assert any(p.startswith("bom-refs used twice: ") for p in problems)
     assert "dependency names unknown components: file:nowhere" in problems
+
+
+# Config changes between the steps and promotion: provenance says what ran, and a
+# different scan policy at promotion means the evidence is out of date.
+
+
+def params(statement: dict[str, Any]) -> dict[str, Any]:
+    result: dict[str, Any] = statement["predicate"]["buildDefinition"]["internalParameters"]
+    return result
+
+
+def test_provenance_reads_nothing_from_the_config_at_promotion(tmp_path: Path) -> None:
+    from lazaret_ml.runs import Execution
+
+    run = ready_run(tmp_path)
+    run.executions["scan"] = Execution(
+        step="scan", status="executed", at=run.created_at, sandbox="local", policy="a" * 64
+    )
+    run.executions["code-review"] = Execution(
+        step="code-review",
+        status="executed",
+        at=run.created_at,
+        tools={"reviewer": "anthropic/claude-opus-5-5"},
+    )
+    # By promotion the config names another sandbox and another review model.
+    later = gpu_config(tmp_path, engine="sglang").model_copy(
+        update={"review_model": "openai/gpt-x"}
+    )
+    later = later.model_copy(
+        update={"sandbox": later.sandbox.model_copy(update={"provider": "remote"})}
+    )
+    statement = provenance.build(run, [], later, "0" * 64)
+    found = params(statement)
+    assert "reviewModel" not in found and "sandboxProvider" not in found
+    assert found["sandboxProviders"] == ["local"]
+    assert found["executions"]["code-review"]["tools"]["reviewer"] == "anthropic/claude-opus-5-5"
+    assert found["policyDigests"] == ["a" * 64]
+    assert "openai/gpt-x" not in json.dumps(statement)
+    version = statement["predicate"]["runDetails"]["builder"]["version"]
+    assert version["lazaret-ml (intake)"] == run.lazaret_version
+    assert set(version) == {"lazaret-ml (intake)", "lazaret-ml (promotion)", "model-signing"}
+
+
+def test_a_changed_scan_policy_makes_the_evidence_stale(tmp_path: Path, key: Path) -> None:
+    from lazaret_ml.findings import policy_digest
+    from lazaret_ml.runs import Execution
+    from test_promote import checks, passed_run
+
+    config = config_for(tmp_path, key)
+    run = passed_run(tmp_path)
+    run.executions["scan"] = Execution(
+        step="scan", status="executed", at=run.created_at, policy=policy_digest(config)
+    )
+    stricter = config.model_copy(
+        update={"policy": config.policy.model_copy(update={"recent_days": 365})}
+    )
+    assert provenance.stale_evidence(run, policy_digest(config)) == []
+    promote(tmp_path, run, stricter)
+    assert run.promoted is None
+    status, detail = checks(run)["gate"]
+    assert status is Status.FAILED
+    assert detail.startswith("evidence out of date: scan: checked under another scan policy")
+    # Under the policy it was checked with, it promotes.
+    promote(tmp_path, run, config)
+    assert run.promoted is not None
+
+
+def test_where_a_step_ran_does_not_make_evidence_stale(tmp_path: Path) -> None:
+    """A different sandbox, GPU engine or review model later changes no checked result."""
+    from lazaret_ml.runs import Execution
+
+    run = ready_run(tmp_path)
+    run.executions["scan"] = Execution(
+        step="scan", status="executed", at=run.created_at, sandbox="local", policy="p" * 64
+    )
+    assert provenance.stale_evidence(run, "p" * 64) == []
+    run.executions["code-review"] = Execution(
+        step="code-review", status="failed", at=run.created_at, policy="q" * 64
+    )
+    assert provenance.stale_evidence(run, "p" * 64) == []  # failed: nothing it claims

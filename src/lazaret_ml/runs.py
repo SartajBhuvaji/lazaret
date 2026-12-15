@@ -301,12 +301,14 @@ class Execution(_Model):
     """What a step actually ran, recorded when it ran, so provenance never has to read it
     back from the config at promote time (which may have changed since).
 
-    ``status``: ``executed`` (it ran), ``inapplicable`` (it could not apply to this model,
-    and ran nothing), or ``not-run`` (an earlier problem stopped it). Never the GPU
+    ``status``: ``executed`` (it ran to the end), ``failed`` (it was attempted and did not
+    finish: a setup problem, a service error), ``inapplicable`` (it could not apply to this
+    model, and ran nothing), or ``not-run`` (it was not attempted: an earlier problem, or
+    a rule, stopped it). A setting in the config is never an execution. Never the GPU
     rental provider: ``machine`` says only ``local`` or ``rented``."""
 
     step: str
-    status: Literal["executed", "inapplicable", "not-run"]
+    status: Literal["executed", "failed", "inapplicable", "not-run"]
     at: datetime
     machine: str = ""
     sandbox: str = ""  # the sandbox provider, for sandboxed steps
