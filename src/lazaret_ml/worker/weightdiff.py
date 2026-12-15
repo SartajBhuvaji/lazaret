@@ -11,12 +11,19 @@ name the two share with the same shape and a float dtype, the result gives:
   fine-tune spreads its change over many directions; a rank-one edit, the way ROME-style
   model edits plant a fact or a trigger, puts it in one.
 
+It also says what was not compared, so coverage is known by count and by bytes: tensors
+whose dtypes differ between the two sides (compared as values, never called identical),
+tensors with NaN or infinite values, tensors whose base or candidate is all zeros (where
+a relative change is undefined), and shared tensors of other dtypes (integer, 8-bit
+float, ...), which are compared byte for byte only.
+
 Nothing here decides anything: the host reads these numbers (see
 :mod:`lazaret_ml.steps.weight_diff`).
 """
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -105,12 +112,20 @@ def _pairs(
         buffer = buffer[chunk.size :]
 
 
-def compare_tensor(a: Entry, b: Entry) -> tuple[float | None, float | None]:
-    """(relative change, cosine) of ``a`` against ``b``; None where undefined."""
+@dataclass(frozen=True)
+class Compared:
+    rel: float | None  # |a - b| / |b|; None when |b| is 0 and they differ, or not finite
+    cos: float | None  # None when either side is all zeros, or not finite
+    finite: bool
+    zero: bool  # either side is all zeros
+
+
+def compare_tensor(a: Entry, b: Entry) -> Compared:
+    """``a`` against ``b``, value by value."""
     ab = aa = bb = dd = 0.0
     for x, y in _pairs(a, b):
         if not (np.isfinite(x).all() and np.isfinite(y).all()):
-            return None, None
+            return Compared(None, None, finite=False, zero=False)
         ab += float(np.dot(x, y))
         aa += float(np.dot(x, x))
         bb += float(np.dot(y, y))
@@ -118,7 +133,27 @@ def compare_tensor(a: Entry, b: Entry) -> tuple[float | None, float | None]:
         dd += float(np.dot(d, d))
     rel = math.sqrt(dd / bb) if bb > 0 else (0.0 if dd == 0 else None)
     cos = ab / math.sqrt(aa * bb) if aa > 0 and bb > 0 else None
-    return rel, cos
+    return Compared(rel, cos, finite=True, zero=aa == 0 or bb == 0)
+
+
+def same_bytes(a: Entry, b: Entry) -> bool:
+    """Whether two tensors hold the same bytes (for dtypes not compared as values)."""
+    if a.nbytes != b.nbytes:
+        return False
+    digests = []
+    for entry in (a, b):
+        digest = hashlib.sha256()
+        with entry.path.open("rb") as handle:
+            handle.seek(entry.offset)
+            left = entry.nbytes
+            while left:
+                chunk = handle.read(min(left, 1024 * 1024))
+                if not chunk:
+                    raise TensorError("file ends inside a tensor")
+                digest.update(chunk)
+                left -= len(chunk)
+        digests.append(digest.digest())
+    return digests[0] == digests[1]
 
 
 def top_share(a: Entry, b: Entry) -> float | None:
@@ -156,17 +191,36 @@ def compare(
     theirs = index(base, base_files)
     tensors: dict[str, list[float | int | None]] = {}
     shape_differs: dict[str, list[list[int]]] = {}
+    dtype_differs: dict[str, list[str]] = {}
+    nonfinite: list[str] = []
+    zero_norm: list[str] = []
+    other_same: list[str] = []
+    other_changed: list[str] = []
     not_float = sorted(n for n, e in ours.items() if e.dtype not in FLOATS)
+    compared_bytes = 0
     for name in sorted(set(ours) & set(theirs)):
         a, b = ours[name], theirs[name]
-        if a.dtype not in FLOATS or b.dtype not in FLOATS:
-            continue
         if a.shape != b.shape:
             shape_differs[name] = [list(a.shape), list(b.shape)]
             continue
-        rel, cos = compare_tensor(a, b)
-        share = top_share(a, b) if len(a.shape) >= 2 and rel else None
-        tensors[name] = [rel, cos, len(a.shape), share]
+        if a.dtype not in FLOATS or b.dtype not in FLOATS:
+            # Not values this worker can read: equal only if the bytes and dtype are.
+            same = a.dtype == b.dtype and same_bytes(a, b)
+            (other_same if same else other_changed).append(name)
+            compared_bytes += a.nbytes if same else 0
+            if a.dtype != b.dtype:
+                dtype_differs[name] = [a.dtype, b.dtype]
+            continue
+        if a.dtype != b.dtype:
+            dtype_differs[name] = [a.dtype, b.dtype]
+        found = compare_tensor(a, b)
+        if not found.finite:
+            nonfinite.append(name)
+        elif found.zero:
+            zero_norm.append(name)
+        share = top_share(a, b) if len(a.shape) >= 2 and found.rel else None
+        tensors[name] = [found.rel, found.cos, len(a.shape), share]
+        compared_bytes += a.nbytes
     return {
         "ok": True,
         "tensors": tensors,
@@ -176,4 +230,12 @@ def compare(
         "not_float": not_float,
         "candidate_count": len(ours),
         "base_count": len(theirs),
+        "candidate_bytes": sum(e.nbytes for e in ours.values()),
+        "base_bytes": sum(e.nbytes for e in theirs.values()),
+        "compared_bytes": compared_bytes,
+        "dtype_differs": dtype_differs,
+        "nonfinite": nonfinite,
+        "zero_norm": zero_norm,
+        "other_same": other_same,
+        "other_changed": other_changed,
     }

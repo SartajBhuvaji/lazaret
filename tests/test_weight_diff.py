@@ -110,6 +110,88 @@ def test_compare_lists_what_does_not_line_up(tmp_path: Path) -> None:
     assert result["only_base"] == ["gone"]
     assert result["not_float"] == ["qweight"]
     assert result["tensors"]["nan"] == [None, None, 1, None]
+    assert result["nonfinite"] == ["nan"]
+    assert result["zero_norm"] == []
+
+
+def test_an_all_zero_base_tensor_is_not_called_nan(tmp_path: Path) -> None:
+    """A bias that starts at zero and is trained has no relative change; that is not a
+    NaN, and must not be reported as one."""
+    base = {"bias": np.zeros(4), "w": np.ones((2, 2))}
+    ours = {"bias": np.ones(4), "w": np.ones((2, 2))}
+    write(tmp_path / "b" / "m.safetensors", base)
+    write(tmp_path / "c" / "m.safetensors", ours)
+    result = weightdiff.compare(
+        tmp_path / "c", ["m.safetensors"], tmp_path / "b", ["m.safetensors"]
+    )
+    assert result["nonfinite"] == [] and result["zero_norm"] == ["bias"]
+    found = changes(result)
+    assert "NaN" not in found.detail
+    assert "all-zero tensor(s) on one side" in found.detail
+
+
+def test_coverage_is_counted_in_bytes_too(tmp_path: Path) -> None:
+    """Most tensors match, but the one holding most of the bytes does not: that is not a
+    model derived from the base."""
+    base = layers()
+    ours = dict(base)
+    big = np.ones((400, 8))
+    base["model.embed_tokens.weight"] = big
+    ours["model.embed.weight"] = big
+    del ours["model.embed_tokens.weight"]
+    write(tmp_path / "b" / "m.safetensors", base)
+    write(tmp_path / "c" / "m.safetensors", ours)
+    result = weightdiff.compare(
+        tmp_path / "c", ["m.safetensors"], tmp_path / "b", ["m.safetensors"]
+    )
+    assert len(result["tensors"]) == 12 and result["candidate_count"] == 13
+    assert result["compared_bytes"] < result["candidate_bytes"] / 2
+    assert lineage(result, BASE).status is Status.WARNING
+    assert "of its bytes" in lineage(result, BASE).detail
+
+
+def test_a_dtype_change_is_never_called_identical(tmp_path: Path) -> None:
+    values = {"w": np.full((2, 2), 0.5)}  # exact in bfloat16 too
+    write(tmp_path / "b" / "m.safetensors", values)
+    write(tmp_path / "c" / "m.safetensors", values, bf16)
+    result = weightdiff.compare(
+        tmp_path / "c", ["m.safetensors"], tmp_path / "b", ["m.safetensors"]
+    )
+    assert result["dtype_differs"] == {"w": ["BF16", "F32"]}
+    assert result["tensors"]["w"][0] == 0
+    found = changes(result)
+    assert found.status is Status.PASSED
+    assert "identical" not in found.detail
+    assert "1 tensor(s) with another dtype" in found.detail
+
+
+def test_other_dtypes_are_compared_byte_for_byte(tmp_path: Path) -> None:
+    for side, data in (("b", b"\1" * 8), ("c", b"\1" * 8)):
+        safetensors(
+            tmp_path / side / "q.safetensors", {"q": ("I32", [2], data), "z": ("I8", [2], b"\0\0")}
+        )
+    same = weightdiff.compare(tmp_path / "c", ["q.safetensors"], tmp_path / "b", ["q.safetensors"])
+    assert same["other_same"] == ["q", "z"] and same["compared_bytes"] == same["candidate_bytes"]
+    safetensors(
+        tmp_path / "c" / "q.safetensors", {"q": ("I32", [2], b"\2" * 8), "z": ("I8", [2], b"\0\0")}
+    )
+    changed = weightdiff.compare(
+        tmp_path / "c", ["q.safetensors"], tmp_path / "b", ["q.safetensors"]
+    )
+    assert changed["other_changed"] == ["q"]
+    found = changes({**changed, "tensors": {"w": [0.01, 0.99, 2, None]}})
+    assert found.status is Status.WARNING
+    assert "dtype not compared as values changed bytes: q" in found.detail
+
+
+def test_a_result_from_an_older_worker_still_reads() -> None:
+    from lazaret_ml.steps.weight_diff import _parse
+
+    old = result_for({"w": [0.0, 1.0, 2, None]}) | {"ok": True}
+    parsed, error = _parse(old, None)
+    assert error is None and changes(parsed).detail == "all 1 tensors identical to the base"
+    half = old | {"nonfinite": []}  # some new fields without the rest: malformed
+    assert _parse(half, None)[1] == "the diff result is malformed"
 
 
 # -- judging the numbers ----------------------------------------------------------------
@@ -287,7 +369,7 @@ def test_a_fine_tune_of_its_base_passes(tmp_path: Path) -> None:
     assert run.step("weight-diff").status is Status.PASSED, found
     assert found["base"] == (Status.PASSED, f"{BASE} @ {BASE_COMMIT}: 1 file(s), 0.0 GB")
     assert found["lineage"][1].startswith(f"derived from {BASE}: ")
-    assert "(100% of the model's, 100% of the base's)" in found["lineage"][1]
+    assert "(100% of the model's, 100% of its bytes, 100% of the base's)" in found["lineage"][1]
     assert "no layer stands out" in found["changes"][1]
     assert not (tmp_path / "q" / "base").exists()  # the base is deleted afterwards
     download = next(j for j in sandbox.jobs if j["task"] == "download")

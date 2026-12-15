@@ -16,7 +16,9 @@ Checks:
   larger than ``weight_diff.max_base_gb``.
 - ``download``: the base was fetched in the sandbox and matches its pinned commit, with
   the same checks as step 2 (self-test, hashes, files, egress, activity).
-- ``diff``: the comparison ran, and how many tensors it covered.
+- ``diff``: the comparison ran, and what it covered, by tensor count and by bytes: tensors
+  compared as values, tensors of other dtypes compared byte for byte, and what was not
+  compared (only on one side, another shape).
 - ``lineage``: the weights measurably come from the named base: most tensors match by
   name and shape, and the median cosine similarity of the matrices is high. A model that
   names a base it was not trained from is a warning.
@@ -24,8 +26,11 @@ Checks:
   matrix in other layers, or whose change is concentrated in one direction while the same
   matrix in other layers is not (a rank-one edit of one layer is how ROME-style model
   edits plant a fact or a trigger),
-  tensors added beyond the base, shape changes other than a resized vocabulary, and NaN
-  or infinite values are warnings.
+  tensors added beyond the base, shape changes other than a resized vocabulary, NaN or
+  infinite values, and tensors of other dtypes whose bytes changed are warnings. Tensors
+  are called identical only when every tensor of both sides was compared, with the same
+  dtype, and none changed; a dtype change (say F32 to BF16) is reported, never called
+  identical.
 - ``activity``: what the monitor saw in the diff container.
 - ``onnx`` (only when ONNX models are kept): they are not compared with the base, so
   they are a warning that needs sign-off.
@@ -290,6 +295,15 @@ def _parse(result: dict[str, Any] | None, error: str | None) -> tuple[dict[str, 
         return {}, f"the diff failed: {str(result.get('error'))[:300]}"
     tensors = result.get("tensors")
     lists = ("only_candidate", "only_base", "not_float")
+    # Added later; a result without them is read as before (nothing known about them).
+    newer_lists = ("nonfinite", "zero_norm", "other_same", "other_changed")
+    newer_ints = ("candidate_bytes", "base_bytes", "compared_bytes")
+    if any(k in result for k in (*newer_lists, *newer_ints, "dtype_differs")) and not (
+        all(isinstance(result.get(k), list) for k in newer_lists)
+        and all(type(result.get(k)) is int for k in newer_ints)
+        and isinstance(result.get("dtype_differs"), dict)
+    ):
+        return {}, "the diff result is malformed"
     if not (
         isinstance(tensors, dict)
         and all(
@@ -308,15 +322,32 @@ def _parse(result: dict[str, Any] | None, error: str | None) -> tuple[dict[str, 
     return result, None
 
 
+def byte_coverage(result: dict[str, Any]) -> float | None:
+    """The share of the model's tensor bytes that were compared; None for old results."""
+    total = result.get("candidate_bytes")
+    if not isinstance(total, int):
+        return None
+    return result["compared_bytes"] / total if total else 0.0
+
+
 def _diff_outcome(result: dict[str, Any]) -> _Outcome:
-    notes = [f"{len(result['tensors'])} of {result['candidate_count']} tensor(s) compared"]
+    exact = len(result.get("other_same", [])) + len(result.get("other_changed", []))
+    compared = len(result["tensors"]) + exact
+    notes = [f"{compared} of {result['candidate_count']} tensor(s) compared"]
+    share = byte_coverage(result)
+    if share is not None:
+        notes[0] += f" ({share:.1%} of {result['candidate_bytes']} bytes)"
+    if exact:
+        notes.append(f"{exact} of another dtype compared byte for byte")
+    if result.get("dtype_differs"):
+        notes.append(f"{len(result['dtype_differs'])} with another dtype")
     if result["only_candidate"]:
         notes.append(f"{len(result['only_candidate'])} only in the fine-tune")
     if result["only_base"]:
         notes.append(f"{len(result['only_base'])} only in the base")
     if result["shape_differs"]:
         notes.append(f"{len(result['shape_differs'])} with another shape")
-    if result["not_float"]:
+    if result["not_float"] and share is None:
         notes.append(f"{len(result['not_float'])} not float, not compared")
     return _Outcome(Status.PASSED, "; ".join(notes))
 
@@ -330,11 +361,16 @@ def lineage(result: dict[str, Any], base: str) -> _Outcome:
     ours = matched / count if count else 0.0
     theirs = matched / base_count if base_count else 0.0
     coverage = min(ours, theirs)
+    by_bytes = byte_coverage(result)
+    if by_bytes is not None:
+        # A few big tensors can hold most of a model: count bytes too.
+        coverage = min(coverage, by_bytes)
     cosines = [v[1] for v in result["tensors"].values() if v[2] >= 2 and v[1] is not None]
     median = statistics.median(cosines) if cosines else 0.0
+    bytes_note = f", {by_bytes:.0%} of its bytes" if by_bytes is not None else ""
     shown = (
-        f"{matched} tensor(s) match by name and shape ({ours:.0%} of the model's, "
-        f"{theirs:.0%} of the base's), median cosine {median:.3f}"
+        f"{matched} tensor(s) match by name and shape ({ours:.0%} of the model's"
+        f"{bytes_note}, {theirs:.0%} of the base's), median cosine {median:.3f}"
     )
     if coverage < MIN_COVERAGE or median < UNRELATED_COSINE:
         return _Outcome(Status.WARNING, f"not derived from the named base {base}: {shown}")
@@ -352,7 +388,10 @@ def changes(result: dict[str, Any]) -> _Outcome:
     """Where the weights changed, and what looks out of place."""
     tensors: dict[str, list[Any]] = result["tensors"]
     problems: list[str] = []
-    broken = sorted(n for n, v in tensors.items() if v[0] is None and v[1] is None)
+    if "nonfinite" in result:
+        broken = sorted(result["nonfinite"])
+    else:  # older results marked them by leaving both numbers out
+        broken = sorted(n for n, v in tensors.items() if v[0] is None and v[1] is None)
     if broken:
         problems.append(f"{len(broken)} tensor(s) with NaN or infinite values: {_names(broken)}")
     added = result["only_candidate"]
@@ -368,6 +407,12 @@ def changes(result: dict[str, Any]) -> _Outcome:
             reshaped.append(f"{name[:80]} {ours} vs {theirs}")
     if reshaped:
         problems.append(f"{len(reshaped)} tensor(s) changed shape: {'; '.join(reshaped[:SHOWN])}")
+    changed_other = result.get("other_changed", [])
+    if changed_other:
+        problems.append(
+            f"{len(changed_other)} tensor(s) of a dtype not compared as values changed "
+            f"bytes: {_names(changed_other)}"
+        )
     outliers = _outliers(tensors)
     if outliers:
         problems.append(
@@ -385,19 +430,37 @@ def changes(result: dict[str, Any]) -> _Outcome:
         return _Outcome(Status.WARNING, "; ".join(problems))
     if not rels:
         return _Outcome(Status.WARNING, "no tensor could be compared with the base")
-    # "Identical" only for the same complete set of tensors, every one unchanged.
-    same_set = not result["shape_differs"] and len(rels) == len(tensors) == result["base_count"]
+    # "Identical" only for the same complete set of tensors, every one compared with the
+    # same dtype and unchanged.
+    exact = len(result.get("other_same", []))
+    complete = len(rels) + exact == result["candidate_count"] == result["base_count"]
+    same_set = (
+        not result["shape_differs"]
+        and not result.get("dtype_differs")
+        and complete
+        and (exact == 0 or "other_same" in result)
+        and not (result["not_float"] and "other_same" not in result)
+    )
+    notes = []
+    if result.get("dtype_differs"):
+        notes.append(f"{len(result['dtype_differs'])} tensor(s) with another dtype")
+    if result.get("zero_norm"):
+        notes.append(
+            f"{len(result['zero_norm'])} all-zero tensor(s) on one side, relative change undefined"
+        )
+    extra = ("; " + "; ".join(notes)) if notes else ""
     if max(rels) == 0 and same_set:
-        return _Outcome(Status.PASSED, f"all {len(tensors)} tensors identical to the base")
+        total = len(tensors) + exact
+        return _Outcome(Status.PASSED, f"all {total} tensors identical to the base")
     if max(rels) == 0:
-        return _Outcome(Status.PASSED, f"the {len(rels)} compared tensor(s) are unchanged")
+        return _Outcome(Status.PASSED, f"the {len(rels)} compared tensor(s) are unchanged{extra}")
     biggest = max((v[0], n) for n, v in tensors.items() if v[0] is not None)
     vocab = sum(1 for n in result["shape_differs"] if _VOCAB.search(n))
     resized = f"; vocabulary resized in {vocab} tensor(s)" if vocab else ""
     return _Outcome(
         Status.PASSED,
         f"median relative change {statistics.median(rels):.4f}, largest {biggest[0]:.4f} "
-        f"in {biggest[1][:80]}; no layer stands out{resized}",
+        f"in {biggest[1][:80]}; no layer stands out{resized}{extra}",
     )
 
 
