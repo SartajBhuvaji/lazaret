@@ -678,13 +678,62 @@ after the signature, as a `policy` check:
 warnings: routine          # any (default), routine (only checks that could not apply), or none
 forbid_warnings: [resolve/remote-code]
 min_approvers: 2           # distinct approvers recorded for each warning
-signed_approvals: true     # only approvals signed with the approver's key (team mode)
+signed_approvals: true     # count only approvals whose signature checks against approver_keys
+approver_keys:             # your own copy of the approvers' public keys
+  ana@example.com: "ed25519:..."
 passed_steps: [gpu-test]   # these steps passed, not merely warned
 allowed_kinds: [safetensors, data, docs]
+status_keys: ["ed25519:..."]   # whose status records (revocation, rescans) count
+max_status_age_days: 30        # the newest trusted record must be this recent
+require_rescan: [modelscan]    # a trusted rescan of these exact files by these scanners
+max_rescan_age_days: 30
 ```
 
 The policy lives with the consumer, not in the bucket, so nothing promoted can loosen
 it. A manifest from before a rule's data was recorded fails that rule.
+
+`signed_approvals` checks each approval itself. The manifest carries every signed
+approval's statement and signature; verify checks the signature with the key your policy
+holds for that approver, and that the statement names this repo, commit and run, the
+approver it is recorded under, and the warning it is counted for. The gate's own
+`signed: true` is not taken on trust, so `signed_approvals` needs `approver_keys`.
+
+### Revocation and status records
+
+A promoted folder is write-once, so it cannot say later that a model was revoked or
+scanned again. Status records do. They sit beside the folder, in
+`<org>/<model>/<commit>.status/`, each a small JSON file with a detached Ed25519 signature,
+numbered `000001.json`, `000002.json`, ... Each names the manifest digest of the promotion
+it is about, so it cannot be moved to another model. Records are written once too: a new
+one takes the next free number, the signature goes up before the record, and a number
+already taken is never overwritten, so two publishers cannot clobber each other.
+
+```bash
+lazaret approver-key --out status.key        # an Ed25519 key pair; give consumers the public key
+export LAZARET_STATUS_KEY="$(cat status.key)"
+lazaret revoke s3://your-bucket/models/org/model/<commit>/ --reason "leaks a key"
+lazaret rescan s3://your-bucket/models/org/model/<commit>/ --record
+```
+
+`revoke` and `rescan --record` need write access to the trusted bucket. A revocation is
+carried into every later record and cannot be taken back.
+
+With `status_keys` in your policy, verify adds a `status` check:
+
+| Evidence | Strict (default) | `--report-only` |
+| --- | --- | --- |
+| A trusted record revokes the model (any record, not just the newest) | fails | fails |
+| A trusted rescan of these files found something | fails | fails |
+| No record, or the status folder cannot be read | fails | warns |
+| A record not signed by a trusted key, changed, or about another promotion | fails | warns |
+| The newest trusted record, or a required rescan, is older than the policy allows | fails | warns |
+| No trusted rescan of these exact files by a required scanner | fails | warns |
+
+A rescan counts only if it lists the same promoted files, with the same hashes, as the
+folder being verified. Whoever controls the bucket can hide newer records, a revocation
+included, but only until the newest record left visible is older than
+`max_status_age_days`; without a maximum age a hidden revocation goes unnoticed, so set
+one and publish a record (a rescan, say) more often than that.
 
 ### What verify proves, and what it does not
 
@@ -701,8 +750,12 @@ every step passed or warned. It does not prove more than that:
 - A promoted model had no failed check and every warning signed off. That is not the
   same as safe: each check has limits, described in its own section above, and the
   evaluation below shows what they were tested against.
-- Approvals in the manifest are names, not signatures. See
-  [Approving and rejecting](#approving-and-rejecting).
+- Approvals in the manifest are names unless the gate ran in team mode. In team mode
+  each approval's signed statement is in the manifest, and a policy with
+  `signed_approvals` and your own `approver_keys` checks it independently of the gate.
+  See [Approving and rejecting](#approving-and-rejecting).
+- Without a status policy it says nothing about what happened after promotion: a
+  revocation or a newer rescan is only seen through status records.
 
 So keep the signing key or identity with the promote step only, and treat `verify` as
 proof that the model is the one your gate passed, not as an independent audit.

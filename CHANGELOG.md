@@ -23,6 +23,13 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Status records beside a promoted folder: `lazaret revoke` and `lazaret rescan --record`
+  publish signed, write-once records, and `verify` checks them with the status keys,
+  maximum ages and required rescans in the consumer policy. `--report-only` turns
+  missing or stale evidence into a warning; a trusted revocation always fails.
+- The manifest carries each signed approval's statement and signature, and
+  `signed_approvals` now checks them with the consumer's own `approver_keys` instead of
+  trusting the gate's `signed` flag.
 - `lazaret verify --policy FILE`: the consumer's own rules (no warnings, forbidden
   checks, approver count, signed approvals, steps that must pass, file kinds), checked
   against the signed manifest. The manifest records each approval's approver, the
