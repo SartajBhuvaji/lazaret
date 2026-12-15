@@ -7,6 +7,11 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The weight diff counted byte coverage on the fine-tune's side only, so a small model
+  missing the base's largest tensor could pass as derived from it. Coverage is now counted
+  by tensors and by bytes on both sides, tensors with NaN or infinite values no longer
+  count as compared, and a pass says the weights are close to the base, not that they
+  were trained from it.
 - An unfinished promotion could lose its plan: a retry that failed before writing (no
   bucket client, a failed `describe`) dropped the plan though an earlier attempt had
   uploaded objects, and the next attempt signed a manifest that conflicted with them. A

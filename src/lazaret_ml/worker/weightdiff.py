@@ -197,7 +197,9 @@ def compare(
     other_same: list[str] = []
     other_changed: list[str] = []
     not_float = sorted(n for n, e in ours.items() if e.dtype not in FLOATS)
-    compared_bytes = 0
+    # Bytes meaningfully compared, on each side in its own dtype: float tensors whose
+    # values were read and are finite, and other tensors whose bytes are equal.
+    compared_bytes = compared_base_bytes = 0
     for name in sorted(set(ours) & set(theirs)):
         a, b = ours[name], theirs[name]
         if a.shape != b.shape:
@@ -207,7 +209,9 @@ def compare(
             # Not values this worker can read: equal only if the bytes and dtype are.
             same = a.dtype == b.dtype and same_bytes(a, b)
             (other_same if same else other_changed).append(name)
-            compared_bytes += a.nbytes if same else 0
+            if same:
+                compared_bytes += a.nbytes
+                compared_base_bytes += b.nbytes
             if a.dtype != b.dtype:
                 dtype_differs[name] = [a.dtype, b.dtype]
             continue
@@ -220,7 +224,9 @@ def compare(
             zero_norm.append(name)
         share = top_share(a, b) if len(a.shape) >= 2 and found.rel else None
         tensors[name] = [found.rel, found.cos, len(a.shape), share]
-        compared_bytes += a.nbytes
+        if found.finite:
+            compared_bytes += a.nbytes
+            compared_base_bytes += b.nbytes
     return {
         "ok": True,
         "tensors": tensors,
@@ -233,6 +239,7 @@ def compare(
         "candidate_bytes": sum(e.nbytes for e in ours.values()),
         "base_bytes": sum(e.nbytes for e in theirs.values()),
         "compared_bytes": compared_bytes,
+        "compared_base_bytes": compared_base_bytes,
         "dtype_differs": dtype_differs,
         "nonfinite": nonfinite,
         "zero_norm": zero_norm,

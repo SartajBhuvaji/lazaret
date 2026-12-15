@@ -266,7 +266,7 @@ def test_identity_needs_the_whole_base() -> None:
     assert "identical" not in changes(reshaped).detail
     found = lineage(partial, BASE)
     assert found.status is Status.WARNING
-    assert "100% of the model's, 15% of the base's" in found.detail
+    assert "100% of the model's tensors; 15% of the base's tensors" in found.detail
 
 
 def test_added_tensors_shapes_and_nan_are_warnings() -> None:
@@ -368,8 +368,11 @@ def test_a_fine_tune_of_its_base_passes(tmp_path: Path) -> None:
     found = diff(tmp_path, run, hub, sandbox)
     assert run.step("weight-diff").status is Status.PASSED, found
     assert found["base"] == (Status.PASSED, f"{BASE} @ {BASE_COMMIT}: 1 file(s), 0.0 GB")
-    assert found["lineage"][1].startswith(f"derived from {BASE}: ")
-    assert "(100% of the model's, 100% of its bytes, 100% of the base's)" in found["lineage"][1]
+    assert found["lineage"][1].startswith(f"close to the named base {BASE}: ")
+    assert (
+        "(100% of the model's tensors, 100% of its bytes; 100% of the base's tensors, "
+        "100% of the base's bytes)"
+    ) in found["lineage"][1]
     assert "no layer stands out" in found["changes"][1]
     assert not (tmp_path / "q" / "base").exists()  # the base is deleted afterwards
     download = next(j for j in sandbox.jobs if j["task"] == "download")
@@ -510,3 +513,106 @@ def test_the_base_is_read_at_its_pinned_commit(tmp_path: Path) -> None:
     diff(tmp_path, run, hub, sandbox)
     assert ("model_info", BASE, "c" * 40) in hub.calls
     assert ("model_info", BASE, "main") not in hub.calls
+
+
+def both_sides(tmp_path: Path, ours: Any, base: Any, ours_encode: Any = f32) -> dict[str, Any]:
+    write(tmp_path / "b" / "m.safetensors", base)
+    write(tmp_path / "c" / "m.safetensors", ours, ours_encode)
+    return weightdiff.compare(tmp_path / "c", ["m.safetensors"], tmp_path / "b", ["m.safetensors"])
+
+
+def test_a_small_model_missing_the_bases_largest_tensor_is_not_its_lineage(
+    tmp_path: Path,
+) -> None:
+    # Every tensor of the candidate matches, but the base holds a large embedding the
+    # candidate lacks: most of the base's bytes were never compared.
+    base = layers()
+    base["model.embed_tokens.weight"] = RNG.normal(size=(4000, 8))
+    ours = {n: v for n, v in base.items() if n != "model.embed_tokens.weight"}
+    result = both_sides(tmp_path, ours, base)
+    assert result["compared_bytes"] == result["candidate_bytes"]
+    assert result["compared_base_bytes"] < result["base_bytes"] / 10
+    found = lineage(result, BASE)
+    assert found.status is Status.WARNING, found.detail
+    assert "of the base's bytes" in found.detail
+
+
+def test_high_byte_coverage_with_low_count_coverage_is_not_lineage(tmp_path: Path) -> None:
+    base = {"big": RNG.normal(size=(400, 8))}
+    ours = dict(base) | {f"extra.{i}": RNG.normal(size=(2, 2)) for i in range(20)}
+    result = both_sides(tmp_path, ours, base)
+    assert result["compared_bytes"] / result["candidate_bytes"] > 0.9
+    assert lineage(result, BASE).status is Status.WARNING
+
+
+def test_coverage_is_counted_on_each_side_in_its_own_dtype(tmp_path: Path) -> None:
+    # bfloat16 against float32: the candidate's bytes are half the base's, and each side
+    # is still fully compared.
+    base = layers()
+    result = both_sides(tmp_path, tuned(base), base, bf16)
+    assert result["compared_bytes"] == result["candidate_bytes"]
+    assert result["compared_base_bytes"] == result["base_bytes"] == 2 * result["candidate_bytes"]
+    assert lineage(result, BASE).status is Status.PASSED
+
+
+def test_other_dtypes_count_as_compared_only_when_equal(tmp_path: Path) -> None:
+    def pair(ours: bytes) -> dict[str, Any]:
+        safetensors(tmp_path / "b" / "q.safetensors", {"q": ("I32", [2], b"\1" * 8)})
+        safetensors(tmp_path / "c" / "q.safetensors", {"q": ("I32", [2], ours)})
+        return weightdiff.compare(
+            tmp_path / "c", ["q.safetensors"], tmp_path / "b", ["q.safetensors"]
+        )
+
+    same = pair(b"\1" * 8)
+    assert same["compared_bytes"] == same["compared_base_bytes"] == 8
+    changed = pair(b"\2" * 8)
+    assert changed["compared_bytes"] == changed["compared_base_bytes"] == 0
+
+
+def test_nonfinite_tensors_do_not_count_as_compared(tmp_path: Path) -> None:
+    base = layers()
+    ours = tuned(base)
+    ours["model.embed_tokens.weight"] = np.full((16, 8), np.nan)
+    result = both_sides(tmp_path, ours, base)
+    embed = 16 * 8 * 4
+    assert result["compared_bytes"] == result["candidate_bytes"] - embed
+    assert result["compared_base_bytes"] == result["base_bytes"] - embed
+
+
+def degenerate(**counts: int) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "tensors": {},
+        "shape_differs": {},
+        "only_candidate": [],
+        "only_base": [],
+        "not_float": [],
+        "candidate_count": 0,
+        "base_count": 0,
+        "candidate_bytes": 0,
+        "base_bytes": 0,
+        "compared_bytes": 0,
+        "compared_base_bytes": 0,
+    }
+    result.update(counts)
+    return result
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [{}, {"candidate_count": 3, "candidate_bytes": 12}, {"base_count": 3, "base_bytes": 12}],
+)
+def test_empty_comparisons_are_never_lineage(counts: dict[str, int]) -> None:
+    found = lineage(degenerate(**counts), BASE)
+    assert found.status is Status.WARNING
+
+
+def test_an_identical_model_and_a_fine_tune_match_the_base(tmp_path: Path) -> None:
+    base = layers()
+    for ours in (base, tuned(base)):
+        result = both_sides(tmp_path, ours, base)
+        found = lineage(result, BASE)
+        assert found.status is Status.PASSED, found.detail
+        assert "100% of the base's bytes" in found.detail
+        # Similarity is evidence, not a record of how the model was trained.
+        assert found.detail.startswith(f"close to the named base {BASE}: ")
+        assert "not proof of how it was trained" in found.detail

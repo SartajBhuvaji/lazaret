@@ -293,11 +293,15 @@ container with quarantine read-only. Then `base/` is deleted.
   bases over `weight_diff.max_base_gb` (80 by default). Leaving `base_model` out of a card
   therefore does not skip the diff quietly.
 
-- `lineage` counts coverage on both sides: the share of the model's tensors found in the
-  base, and the share of the base's tensors found in the model, and also the share of the
-  model's tensor bytes that were compared, since one embedding can hold most of a model.
-  A model holding a few of the base's tensors is not "derived from" it. Base tensors
-  missing from the model are a warning in `changes`.
+- `lineage` counts coverage on both sides, by tensor count and by bytes (each side in its
+  own dtype): the model's tensors and bytes that were compared, and the base's. Compared
+  means float tensors read as finite values, or other tensors whose bytes are equal;
+  tensors with another shape, missing on one side, with NaN or infinite values, or of
+  another dtype with changed bytes do not count. All four shares must reach the minimum,
+  since one embedding can hold most of a model on either side; an empty side counts as
+  0%. A pass says the weights are close to the named base. That is evidence of lineage,
+  not proof of how the model was trained. Base tensors missing from the model are a
+  warning in `changes`.
 - `diff` reports coverage by count and by bytes. Float tensors (F64, F32, F16, BF16) are
   compared as values; shared tensors of other dtypes (integer, 8-bit float, ...) are
   compared byte for byte, and a change in their bytes is a warning. A tensor whose dtype

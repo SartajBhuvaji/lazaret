@@ -297,7 +297,7 @@ def _parse(result: dict[str, Any] | None, error: str | None) -> tuple[dict[str, 
     lists = ("only_candidate", "only_base", "not_float")
     # Added later; a result without them is read as before (nothing known about them).
     newer_lists = ("nonfinite", "zero_norm", "other_same", "other_changed")
-    newer_ints = ("candidate_bytes", "base_bytes", "compared_bytes")
+    newer_ints = ("candidate_bytes", "base_bytes", "compared_bytes", "compared_base_bytes")
     if any(k in result for k in (*newer_lists, *newer_ints, "dtype_differs")) and not (
         all(isinstance(result.get(k), list) for k in newer_lists)
         and all(type(result.get(k)) is int for k in newer_ints)
@@ -322,12 +322,15 @@ def _parse(result: dict[str, Any] | None, error: str | None) -> tuple[dict[str, 
     return result, None
 
 
-def byte_coverage(result: dict[str, Any]) -> float | None:
-    """The share of the model's tensor bytes that were compared; None for old results."""
-    total = result.get("candidate_bytes")
-    if not isinstance(total, int):
+def byte_coverage(result: dict[str, Any], side: str = "candidate") -> float | None:
+    """The share of one side's tensor bytes that were meaningfully compared: finite float
+    tensors, and other tensors with equal bytes. None for results from before it was
+    counted; 0 for a side with no bytes."""
+    total = result.get(f"{side}_bytes")
+    compared = result.get("compared_bytes" if side == "candidate" else "compared_base_bytes")
+    if not isinstance(total, int) or not isinstance(compared, int):
         return None
-    return result["compared_bytes"] / total if total else 0.0
+    return compared / total if total else 0.0
 
 
 def _diff_outcome(result: dict[str, Any]) -> _Outcome:
@@ -354,29 +357,42 @@ def _diff_outcome(result: dict[str, Any]) -> _Outcome:
 
 def lineage(result: dict[str, Any], base: str) -> _Outcome:
     """Whether the weights measurably come from ``base``."""
-    # Coverage on both sides: a model holding only a few of the base's tensors is not
-    # "derived from" it, however close those few are.
-    matched = len(result["tensors"])
+    # Coverage on both sides, by tensor count and by bytes: a model holding a few of the
+    # base's tensors, or missing the few that hold most of its bytes, does not come from
+    # it however close the rest are. Tensors with NaN or infinite values say nothing.
+    broken = set(result.get("nonfinite", []))
+    matched = len([n for n in result["tensors"] if n not in broken])
     count, base_count = result["candidate_count"], result["base_count"]
     ours = matched / count if count else 0.0
     theirs = matched / base_count if base_count else 0.0
-    coverage = min(ours, theirs)
-    by_bytes = byte_coverage(result)
-    if by_bytes is not None:
-        # A few big tensors can hold most of a model: count bytes too.
-        coverage = min(coverage, by_bytes)
-    cosines = [v[1] for v in result["tensors"].values() if v[2] >= 2 and v[1] is not None]
+    coverage = [ours, theirs]
+    ours_bytes, theirs_bytes = byte_coverage(result), byte_coverage(result, "base")
+    coverage += [b for b in (ours_bytes, theirs_bytes) if b is not None]
+    cosines = [
+        v[1]
+        for n, v in result["tensors"].items()
+        if v[2] >= 2 and v[1] is not None and n not in broken
+    ]
     median = statistics.median(cosines) if cosines else 0.0
-    bytes_note = f", {by_bytes:.0%} of its bytes" if by_bytes is not None else ""
+    mine = f"{ours:.0%} of the model's tensors"
+    if ours_bytes is not None:
+        mine += f", {ours_bytes:.0%} of its bytes"
+    base_side = f"{theirs:.0%} of the base's tensors"
+    if theirs_bytes is not None:
+        base_side += f", {theirs_bytes:.0%} of the base's bytes"
     shown = (
-        f"{matched} tensor(s) match by name and shape ({ours:.0%} of the model's"
-        f"{bytes_note}, {theirs:.0%} of the base's), median cosine {median:.3f}"
+        f"{matched} tensor(s) match by name and shape ({mine}; {base_side}), "
+        f"median cosine {median:.3f}"
     )
-    if coverage < MIN_COVERAGE or median < UNRELATED_COSINE:
+    if min(coverage) < MIN_COVERAGE or median < UNRELATED_COSINE:
         return _Outcome(Status.WARNING, f"not derived from the named base {base}: {shown}")
     if median < MIN_COSINE:
         return _Outcome(Status.WARNING, f"far from the named base {base}: {shown}")
-    return _Outcome(Status.PASSED, f"derived from {base}: {shown} over {len(cosines)} matrices")
+    return _Outcome(
+        Status.PASSED,
+        f"close to the named base {base}: {shown} over {len(cosines)} matrices. Weight "
+        "similarity is evidence of lineage, not proof of how it was trained",
+    )
 
 
 def role(name: str) -> str:
