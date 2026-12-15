@@ -5,6 +5,21 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A rejection could be lost: a pipeline process that read the run before the rejection
+  and saved after it wrote the old state back. Decisions now live in an append-only,
+  MAC-chained log (`decisions.jsonl`) that pipeline saves never rewrite, `run.json` carries
+  a revision so a stale save is refused, and the state and its MAC are written in one file.
+  Promotion takes a publication reservation under the run's lock, the single point after
+  which approvals and rejections are refused. Found by an independent review.
+
+### Changed
+
+- Run state written by this version cannot be read by older versions. Runs saved before it
+  are read as they are and move to the new layout on their next save; their approvals and
+  rejection go into the decision log.
+
 ## [0.43.0] - 2026-12-15
 
 ### Changed

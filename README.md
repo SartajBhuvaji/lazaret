@@ -429,10 +429,20 @@ It is the only step with bucket credentials or the signing key, and it needs
 - Each warning needs `approvals.required` distinct people from `approvals.approvers`. An
   approval covers the warnings it names as they were when it was given, so a new or
   changed warning needs a new sign-off.
-- With `LAZARET_STATE_KEY` set, every save of `run.json` writes an HMAC beside it.
+- With `LAZARET_STATE_KEY` set, every save of `run.json` writes an HMAC in the same file,
+  so the state and its MAC are replaced together and cannot disagree after a crash.
   `lazaret promote` reads the run back and refuses it if the HMAC is missing or does not
   match, so a run edited on disk cannot be promoted. Without the key it fails as a setup
   problem. The key never enters a sandbox.
+- `run.json` carries a revision. A save names the revision it read, so a process holding
+  an older copy (a GPU retry next to a running request, say) is refused instead of
+  overwriting newer results.
+- Promotion first takes a publication reservation, under the run's lock: it reads the
+  decisions again, checks nothing blocks the run, and logs the reservation. That is the
+  one moment after which `approve` and `reject` are refused, so a rejection that was
+  accepted always stops the promotion, and one that comes too late is refused rather than
+  ignored. An attempt that fails before writing anything gives the reservation back; a
+  later attempt reuses it.
 - The promoted files are the kept files from the pinned commit that are not weights, plus
   the rebuilt weights. Each is hashed again as it is staged and must match.
 - The manifest lists the source and commit, every promoted file with its SHA-256 (and the
@@ -677,6 +687,12 @@ warning needs `approvals.required` sign-offs from different people.
   approvals of it stop counting and `status` says so.
 - Both commands read the run back with its MAC checked, so `LAZARET_STATE_KEY` must be
   set.
+- Decisions are kept apart from the pipeline's state, in `decisions.jsonl` in the run
+  folder: an append-only log where each entry names the hash of the one before and carries
+  its own MAC, with the last one recorded in `decisions.head`. A pipeline process saving
+  an older copy of the run cannot remove a decision, two people deciding at the same time
+  are both kept, and an entry that is changed or dropped makes the next read fail. A
+  running `request` stops at the next step once the run is rejected.
 - Approvals are not authenticated. `--by` is a name you give, not a login, and nothing
   signs an approval: anyone who can write the run folder and holds the state key can
   approve under any listed name. `approvals.required` above 1 only helps if those
