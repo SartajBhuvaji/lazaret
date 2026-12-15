@@ -56,6 +56,7 @@ from lazaret_ml.steps.resolve import (
     TRAINING_LOG_KIND,
 )
 from lazaret_ml.steps.scanners import MAX_FINDINGS, SCANNERS, Finding, Scanner, ScanReport
+from lazaret_ml.trust import provenance
 
 HEADERS = "headers"
 DATA_KIND = "data"
@@ -226,7 +227,12 @@ def run_scan(
     record("activity", activity.outcome())
     if sources is None:
         sources = identities.intake_sources(run, quarantine)
-    identities.assign(run, "scan", step.checks, sources, identities.policy_digest(config))
+    policy = identities.policy_digest(config)
+    identities.assign(run, "scan", step.checks, sources, policy)
+    inputs = {path: source.sha256 for path, source in sources.items()}
+    provenance.record_sandbox_execution(
+        run, "scan", config.sandbox.provider, dict(run.scanners), inputs, policy
+    )
     step.finish()
 
 

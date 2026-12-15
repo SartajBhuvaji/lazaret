@@ -11,13 +11,12 @@ non-secret config go in.
 
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime
 from typing import Any
 
 from lazaret_ml import __version__
 from lazaret_ml.config import Config
-from lazaret_ml.runs import RunState, Status
+from lazaret_ml.runs import ExecutedImage, Execution, RunState, Status
 from lazaret_ml.sandbox.docker import IMAGE_IN_DESCRIPTION
 from lazaret_ml.trust.manifest import PromotedFile
 
@@ -27,7 +26,6 @@ PREDICATE_TYPE = "https://slsa.dev/provenance/v1"
 BUILD_TYPE = "https://github.com/SartajBhuvaji/lazaret/blob/main/README.md#provenance"
 BUILDER_ID = "https://github.com/SartajBhuvaji/lazaret"
 HUB = "https://huggingface.co"
-_DIGEST = re.compile(r"@sha256:(?P<hex>[0-9a-f]{64})$")
 
 
 def worker_images(run: RunState) -> list[dict[str, str]]:
@@ -40,6 +38,33 @@ def worker_images(run: RunState) -> list[dict[str, str]]:
                 for name, image_id in IMAGE_IN_DESCRIPTION.findall(check.detail):
                     seen.setdefault(image_id, name)
     return [{"image": name, "id": image_id} for image_id, name in sorted(seen.items())]
+
+
+def record_sandbox_execution(
+    run: RunState,
+    step_id: str,
+    sandbox_provider: str,
+    tools: dict[str, str],
+    inputs: dict[str, str],
+    policy: str = "",
+) -> None:
+    """Record what a sandboxed step ran: the sandbox provider, the worker images its
+    sandbox check saw, its tools and the files it read."""
+    images = []
+    for check in run.step(step_id).checks:  # type: ignore[arg-type]
+        if check.name == "sandbox":
+            for name, image_id in IMAGE_IN_DESCRIPTION.findall(check.detail):
+                images.append(ExecutedImage(role="worker", ref=name, digest=image_id[7:]))
+    run.executions[step_id] = Execution(
+        step=step_id,
+        status="executed",
+        at=datetime.now(UTC),
+        sandbox=sandbox_provider,
+        images=images,
+        tools=dict(sorted(tools.items())),
+        policy=policy,
+        inputs=dict(sorted(inputs.items())),
+    )
 
 
 def _repo_uri(repo_id: str, commit: str) -> str:
@@ -68,7 +93,9 @@ def build(
             "digest": {"gitCommit": commit},
         }
     ]
-    used = {f.source for f in files}
+    # Every pinned file a promoted file was made from: an unchanged file is its own
+    # source; a rebuilt one lists all of its inputs (an ONNX model and its old data).
+    used = {path for f in files for path in (f.inputs or (f.source,))}
     for pinned in sorted(run.files, key=lambda f: f.path):
         if pinned.path not in used:
             continue
@@ -88,16 +115,20 @@ def build(
                 "digest": {"gitCommit": base.commit},
             }
         )
-    gpu_ran = any(
-        s.id == "gpu-test" and s.status in (Status.PASSED, Status.WARNING) for s in run.steps
-    )
-    if gpu_ran:
-        image = config.gpu_test.serving_image()
-        found = _DIGEST.search(image)
-        entry: dict[str, Any] = {"name": "gpu-test serving image", "uri": f"docker://{image}"}
-        if found:
-            entry["digest"] = {"sha256": found["hex"]}
-        dependencies.append(entry)
+    # The serving image the GPU test ran, as recorded when it ran: never the config at
+    # promote time, which may name another engine since. Nothing is claimed for a test
+    # that did not apply, or that ran before executions were recorded.
+    gpu = run.executions.get("gpu-test")
+    gpu_passed = run.step("gpu-test").status in (Status.PASSED, Status.WARNING)
+    if gpu is not None and gpu.status == "executed" and gpu_passed:
+        for image in gpu.images:
+            entry: dict[str, Any] = {
+                "name": f"gpu-test {image.role} image",
+                "uri": f"docker://{image.ref}",
+            }
+            if image.digest:
+                entry["digest"] = {"sha256": image.digest}
+            dependencies.append(entry)
 
     checks = {
         f"{step.id}/{check.name}": f"{check.status.value}: {check.detail}"
@@ -135,6 +166,7 @@ def build(
                     "scanners": dict(sorted(run.scanners.items())),
                     "sandboxProvider": config.sandbox.provider,
                     "workerImages": worker_images(run),
+                    "executions": _executions(run),
                     "reviewModel": config.review_model,
                 },
                 "resolvedDependencies": dependencies,
@@ -150,6 +182,26 @@ def build(
             },
         },
     }
+
+
+# Steps that record what they ran.
+RECORDED_STEPS = ("scan", "rebuild", "gpu-test")
+
+
+def _executions(run: RunState) -> dict[str, Any]:
+    """Each step's execution record; ``unrecorded`` for a step that finished before
+    records were kept (so nothing about how it ran is claimed)."""
+    found: dict[str, Any] = {}
+    for step in run.steps:
+        if step.id not in RECORDED_STEPS and step.id not in run.executions:
+            continue
+        record = run.executions.get(step.id)
+        if record is None:
+            if step.status in (Status.PASSED, Status.WARNING):
+                found[step.id] = {"status": "unrecorded"}
+            continue
+        found[step.id] = record.model_dump(mode="json", exclude={"step"})
+    return found
 
 
 def check(statement: Any, repo_id: str, commit: str, files: dict[str, str]) -> list[str]:  # noqa: ANN401
@@ -186,4 +238,8 @@ def check(statement: Any, repo_id: str, commit: str, files: dict[str, str]) -> l
     ]
     if "lazaret.cdx.json" in files and manifest != files["lazaret.cdx.json"]:
         problems.append("the manifest's hash differs from the provenance")
+    executions = build_def.get("internalParameters", {}).get("executions", {})
+    gpu = executions.get("gpu-test") if isinstance(executions, dict) else None
+    if isinstance(gpu, dict) and gpu.get("status") == "executed" and gpu.get("inputs") != subjects:
+        problems.append("the GPU test's files differ from the subjects")
     return problems

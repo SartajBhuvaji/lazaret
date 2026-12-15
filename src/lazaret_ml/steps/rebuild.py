@@ -49,6 +49,7 @@ from lazaret_ml.runs import RebuiltFile, RunState, Status
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.steps.download import _Outcome
 from lazaret_ml.steps.scan import _Activity, prove_sandbox
+from lazaret_ml.trust import provenance
 
 CHECKS = ("sandbox", "rebuild", "tensors", "canonical", "load", "activity")
 # Kept in step with lazaret_ml.worker.rebuild, which runs in the worker and needs numpy.
@@ -141,7 +142,9 @@ def make_plan(run: RunState) -> Plan:
     return plan
 
 
-def run_rebuild(run: RunState, sandbox: Sandbox, quarantine: Path) -> None:
+def run_rebuild(
+    run: RunState, sandbox: Sandbox, quarantine: Path, sandbox_provider: str = ""
+) -> None:
     step = run.step("rebuild")
     if step.status is Status.SKIPPED or run.stopped is not None:
         return
@@ -244,6 +247,9 @@ def run_rebuild(run: RunState, sandbox: Sandbox, quarantine: Path) -> None:
     if results["tensors"].status is not Status.FAILED:
         _record_files(run, plan, before, out)
     run.dropped = dict(plan.dropped)
+    pinned = {f.path: f.sha256 or f"git:{f.blob_id}" for f in run.files}
+    inputs = {job["source"]: pinned.get(job["source"], "") for job in plan.jobs}
+    provenance.record_sandbox_execution(run, "rebuild", sandbox_provider, {}, inputs)
     step.finish()
 
 
@@ -472,10 +478,12 @@ def _record_files(run: RunState, plan: Plan, before: dict[str, dict[str, Any]], 
     for job in plan.jobs:
         path = out / job["target"]
         hashes = before[job["target"]]["tensors"]
+        inputs = [job["source"], *job.get("external", [])]
         run.rebuilt.append(
             RebuiltFile(
                 path=job["target"],
                 source=job["source"],
+                inputs=inputs,
                 format=job["kind"] if job["kind"] in {"gguf", "onnx"} else "safetensors",
                 size=path.stat().st_size,
                 sha256=_sha256(path),
@@ -489,6 +497,7 @@ def _record_files(run: RunState, plan: Plan, before: dict[str, dict[str, Any]], 
                 RebuiltFile(
                     path=job["data"],
                     source="",
+                    inputs=inputs,
                     format="onnx-data",
                     size=data.stat().st_size,
                     sha256=_sha256(data),
