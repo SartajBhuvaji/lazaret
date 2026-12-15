@@ -614,8 +614,9 @@ def rescan(
 ) -> None:
     """Verify a promoted model, then run today's scanners over it again in the sandbox.
 
-    Exits 1 if it does not verify, a check fails, or a check warns that had no
-    signed-off warning when the model was promoted. The bucket is never changed."""
+    Exits 1 if it does not verify, a check fails, or a check raises a finding no approval
+    covered when the model was promoted (findings are compared by identity). The bucket is
+    never changed."""
     from lazaret_ml.trust.rescan import rescan_promoted
 
     settings = _settings(ctx, json_out)
