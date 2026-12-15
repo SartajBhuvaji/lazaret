@@ -55,6 +55,7 @@ because of setup (Hub unreachable, missing token) is failed, and the run continu
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 from collections.abc import Iterable
@@ -187,12 +188,14 @@ def run_resolve(
     run.source.gated = info.gated
     run.source.private = info.private
     run.source.base_models = list(info.base_models)
-    run.files = _pin_files(info.files, config.policy.allowed_formats)
+    run.files = _pin_files(info.files, config.policy.allowed_formats, config.policy.onnx_models)
 
     record("access", _check_access(info, secrets))
     record("author", _check_author(run.source.repo_id, info, hub, config.policy.recent_days, now))
     record("license", _check_license(info, config.policy.allowed_licenses))
-    formats, run.excluded_files = _check_formats(info.files, config.policy.allowed_formats)
+    formats, run.excluded_files = _check_formats(
+        info.files, config.policy.allowed_formats, config.policy.onnx_models
+    )
     record("formats", formats)
     remote, code = _check_remote_code(run.source.repo_id, info, hub)
     record("remote-code", remote)
@@ -418,9 +421,14 @@ def _check_license(info: ModelInfo, allowed: Iterable[str]) -> _Outcome:
     return _Outcome(Status.PASSED, license_)
 
 
-def _check_formats(files: Iterable[RepoFile], allowed: Iterable[str]) -> tuple[_Outcome, list[str]]:
+def _check_formats(
+    files: Iterable[RepoFile],
+    allowed: Iterable[str],
+    onnx_models: Iterable[str] = ("model.onnx",),
+) -> tuple[_Outcome, list[str]]:
     """Return the outcome and the files left out because they are in other formats."""
     allowed_set = set(allowed)
+    onnx_patterns = tuple(onnx_models)
     unsafe: list[str] = []
     unsupported: list[str] = []
     not_allowed: list[str] = []
@@ -440,7 +448,7 @@ def _check_formats(files: Iterable[RepoFile], allowed: Iterable[str]) -> tuple[_
         if PurePosixPath(path).name == TRAINING_ARGS_NAME:
             args.append(path)
             continue
-        kept_onnx = onnx_kind(path) if "onnx" in allowed_set else None
+        kept_onnx = kept_onnx_kind(path, onnx_patterns) if "onnx" in allowed_set else None
         if kept_onnx == ONNX_KIND:
             weights[ONNX_KIND] = weights.get(ONNX_KIND, 0) + 1
             continue
@@ -717,14 +725,19 @@ def _remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> tuple[_Outcom
     return _Outcome(Status.WARNING, detail), texts
 
 
-def _pin_files(files: Iterable[RepoFile], allowed: Iterable[str] = ()) -> list[PinnedFile]:
+def _pin_files(
+    files: Iterable[RepoFile],
+    allowed: Iterable[str] = (),
+    onnx_models: Iterable[str] = ("model.onnx",),
+) -> list[PinnedFile]:
     """Record the commit's file list. Files with unsafe paths are never recorded."""
     pinned = []
     keep_onnx = ONNX_KIND in set(allowed)
+    onnx_patterns = tuple(onnx_models)
     for file in files:
         if not _safe_path(file.path):
             continue
-        kept = onnx_kind(file.path) if keep_onnx else None
+        kept = kept_onnx_kind(file.path, onnx_patterns) if keep_onnx else None
         if kept is not None:
             pinned.append(
                 PinnedFile(
@@ -767,6 +780,22 @@ def onnx_kind(path: str) -> str | None:
     if name.endswith(ONNX_DATA_SUFFIXES):
         return ONNX_DATA_KIND
     return None
+
+
+def kept_onnx_kind(path: str, patterns: Iterable[str]) -> str | None:
+    """:func:`onnx_kind` for an ONNX model whose file name matches one of ``patterns``,
+    or for that model's external data (``model.onnx_data`` goes with ``model.onnx``);
+    None for any other file, which is then left out."""
+    kind = onnx_kind(path)
+    if kind is None:
+        return None
+    name = PurePosixPath(path).name
+    if kind == ONNX_DATA_KIND:
+        for suffix in ONNX_DATA_SUFFIXES:
+            if name.lower().endswith(suffix):
+                name = name[: -len(suffix)] + ".onnx"
+                break
+    return kind if any(fnmatch.fnmatchcase(name, p) for p in patterns) else None
 
 
 def training_log(path: str) -> bool:

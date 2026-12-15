@@ -1,5 +1,6 @@
 """ONNX through the pipeline: kept when allowed, checked by the scan, rebuilt, promoted."""
 
+import json
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -11,10 +12,11 @@ from lazaret_ml.config import Config, Secrets
 from lazaret_ml.formats import onnx_file
 from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
+from lazaret_ml.sandbox.docker import ProgramOutput
 from lazaret_ml.steps.promote import promoted_files
 from lazaret_ml.steps.rebuild import ONNX_DATA, run_rebuild
 from lazaret_ml.steps.resolve import run_resolve
-from lazaret_ml.steps.scan import _Activity, _headers
+from lazaret_ml.steps.scan import _Activity, _headers, run_scan
 from lazaret_ml.steps.weight_diff import run_weight_diff
 from test_resolve import GPT2_FILES
 
@@ -45,10 +47,15 @@ def formats(run: RunState) -> tuple[Status, str]:
     return check.status, check.detail
 
 
+def onnx_models(*patterns: str) -> Config:
+    policy = ONNX_CONFIG.policy.model_copy(update={"onnx_models": list(patterns)})
+    return ONNX_CONFIG.model_copy(update={"policy": policy})
+
+
 def test_onnx_is_left_out_unless_allowed() -> None:
     run = resolve(GPT2_FILES, CONFIG)
     assert "onnx/decoder_model.onnx" in run.excluded_files
-    kept = resolve(GPT2_FILES, ONNX_CONFIG)
+    kept = resolve(GPT2_FILES, onnx_models("decoder_*.onnx"))
     status, detail = formats(kept)
     assert status is Status.PASSED
     assert detail.startswith("3 onnx, 1 pytorch-pickle, 1 safetensors;"), detail
@@ -62,13 +69,40 @@ def test_onnx_is_left_out_unless_allowed() -> None:
 
 
 def test_external_data_is_kept_with_its_model() -> None:
-    run = resolve(["config.json", "model.onnx", "model.onnx_data", "w.onnx.data"], ONNX_CONFIG)
+    files = ["config.json", "model.onnx", "model.onnx_data", "w.onnx", "w.onnx.data"]
+    run = resolve(files, onnx_models("*"))
     status, detail = formats(run)
     assert status is Status.PASSED
-    assert detail == "1 onnx"
+    assert detail == "2 onnx"
     kinds = {f.path: f.kind for f in run.files}
     assert kinds["model.onnx_data"] == kinds["w.onnx.data"] == "onnx-data"
     assert run.excluded_files == []
+
+
+def test_only_the_chosen_onnx_models_are_kept() -> None:
+    # A Hub repo with one model in many precisions: by default only model.onnx is kept.
+    files = [
+        "config.json",
+        "onnx/model.onnx",
+        "onnx/model.onnx_data",
+        "onnx/model_fp16.onnx",
+        "onnx/model_fp16.onnx_data",
+        "onnx/model_q4.onnx",
+    ]
+    run = resolve(files, ONNX_CONFIG)
+    status, detail = formats(run)
+    assert status is Status.PASSED
+    assert detail.startswith("1 onnx;"), detail
+    by_path = {f.path: f for f in run.files}
+    assert by_path["onnx/model.onnx"].kind == "onnx" and not by_path["onnx/model.onnx"].left_out
+    assert by_path["onnx/model.onnx_data"].kind == "onnx-data"
+    for name in ("onnx/model_fp16.onnx", "onnx/model_fp16.onnx_data", "onnx/model_q4.onnx"):
+        assert by_path[name].left_out, name
+        assert name in run.excluded_files
+
+    fp16 = resolve(files, onnx_models("model_fp16.onnx"))
+    kept = {f.path for f in fp16.files if not f.left_out and f.kind.startswith("onnx")}
+    assert kept == {"onnx/model_fp16.onnx", "onnx/model_fp16.onnx_data"}
 
 
 def test_only_onnx_without_permission_still_fails() -> None:
@@ -138,7 +172,7 @@ def place(
 
 def scan_check(run: RunState, quarantine: Path) -> tuple[Status, str, dict[str, set[str]]]:
     covered: dict[str, set[str]] = {f.path: set() for f in run.files}
-    outcome = _headers(run.files, FakeSandbox(), quarantine, _Activity(), covered)
+    outcome = _headers(run.files, FakeSandbox(), quarantine, _Activity(), covered, set())
     return outcome.status, outcome.detail, covered
 
 
@@ -313,11 +347,12 @@ def test_rebuilt_models_are_load_tested(tmp_path: Path) -> None:
 
 def test_model_onnxruntime_cannot_load_fails(tmp_path: Path) -> None:
     pytest.importorskip("onnxruntime")
-    run, quarantine = place(tmp_path, proto=one_node("NoSuchOp"))
+    # Relu exists, so the parser passes it, but not for strings: onnxruntime refuses it.
+    run, quarantine = place(tmp_path, proto=one_node("Relu", onnx.TensorProto.STRING))
     run_rebuild(run, FakeSandbox(), quarantine)
-    assert rebuilt(run)["load"] is Status.FAILED
+    assert rebuilt(run)["load"] is Status.FAILED, details(run)
     assert "1 model(s) did not load in onnxruntime" in details(run)["load"]
-    assert "NoSuchOp" in details(run)["load"]
+    assert "Type Error" in details(run)["load"]
     assert run.step("rebuild").status is Status.FAILED
 
 
@@ -392,6 +427,151 @@ def test_headers_keeps_every_warning_line(tmp_path: Path, monkeypatch: pytest.Mo
     warned = _Outcome(Status.WARNING, listed(lines), items=lines)
     monkeypatch.setattr(scan_module, "_safetensors", lambda *a: None)
     monkeypatch.setattr(scan_module, "_onnx", lambda *a: warned)
-    outcome = _headers([], FakeSandbox(), tmp_path, _Activity(), {})
+    outcome = _headers([], FakeSandbox(), tmp_path, _Activity(), {}, set())
     assert outcome.status is Status.WARNING
     assert outcome.check("headers").items == lines
+
+
+# ModelAudit's own words for the two gaps it has on real ONNX models (SmolLM2's ONNX copies):
+# a model over its 512 MiB whole-file read limit, and one the onnx checker refuses.
+SIZE_CHECKS = [
+    {
+        "name": "Raw Detector Analysis Coverage",
+        "status": "failed",
+        "details": {
+            "findings": [
+                {"coverage_gap": "raw_detector_budget_exceeded", "detector": "raw_file_read"},
+                {
+                    "coverage_gap": "structured_text_unavailable",
+                    "detector": "network_communication",
+                },
+            ]
+        },
+    },
+    {
+        "name": "ONNX Schema Validation",
+        "status": "failed",
+        "details": {"reason": "file_backed_structure_not_full_model_proto"},
+    },
+]
+SCHEMA_CHECKS = [
+    {
+        "name": "ONNX Schema Validation",
+        "status": "failed",
+        "details": {"exception": "<redacted>", "exception_type": "ValidationError"},
+    }
+]
+
+
+def audit(checks: list[dict[str, Any]], reasons: list[str]) -> ProgramOutput:
+    where = "/quarantine/files/onnx/model.onnx"
+    report = {
+        "assets": [{"path": where, "type": "onnx"}],
+        "issues": [],
+        "checks": [{**c, "location": where} for c in checks],
+        "has_errors": False,
+        "incomplete_coverage": True,
+        "file_metadata": {
+            where: {
+                "analysis_incomplete": True,
+                "scan_outcome": "inconclusive",
+                "scan_outcome_reasons": reasons,
+            }
+        },
+    }
+    return ProgramOutput(0, json.dumps(report), "")
+
+
+def runtime_op_model() -> Any:
+    """A model as onnxruntime's exporters write it: SimplifiedLayerNormalization in the
+    standard domain, which only onnxruntime defines."""
+    scale = numpy_helper.from_array(np.ones(4, dtype=np.float32), "scale")
+    graph = helper.make_graph(
+        [helper.make_node("SimplifiedLayerNormalization", ["x", "scale"], ["y"])],
+        "g",
+        [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [1, 4])],
+        [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [1, 4])],
+        [scale],
+    )
+    return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 14)])
+
+
+def scan_onnx(tmp_path: Path, output: ProgramOutput, proto: Any = None) -> RunState:
+    run, quarantine = place(tmp_path, proto=proto)
+    run.step("scan").status = Status.PENDING
+    run_scan(run, ONNX_CONFIG, FakeSandbox(programs={"modelaudit": output}), quarantine)
+    return run
+
+
+def scanned(run: RunState) -> dict[str, tuple[Status, str]]:
+    return {c.name: (c.status, c.detail) for c in run.step("scan").checks}
+
+
+def test_modelaudit_size_gap_on_a_kept_model_is_a_warning(tmp_path: Path) -> None:
+    reasons = ["onnx_raw_detection_analysis_incomplete", "onnx_schema_validation_failed"]
+    run = scan_onnx(tmp_path, audit(SIZE_CHECKS, reasons))
+    checks = scanned(run)
+    assert checks["modelaudit"][0] is Status.WARNING, checks
+    assert "over its whole-file read limit" in checks["modelaudit"][1]
+    assert checks["coverage"][0] is Status.PASSED, checks
+    assert run.step("scan").status is Status.WARNING
+
+
+def test_modelaudit_schema_gap_explained_by_runtime_ops_is_a_warning(tmp_path: Path) -> None:
+    run = scan_onnx(
+        tmp_path, audit(SCHEMA_CHECKS, ["onnx_schema_validation_failed"]), runtime_op_model()
+    )
+    checks = scanned(run)
+    assert checks["headers"][0] is Status.WARNING
+    assert "SimplifiedLayerNormalization" in checks["headers"][1]
+    assert checks["modelaudit"][0] is Status.WARNING, checks
+    assert "the onnx checker refuses ops only onnxruntime defines" in checks["modelaudit"][1]
+    assert checks["coverage"][0] is Status.PASSED, checks
+
+
+def test_modelaudit_schema_gap_without_runtime_ops_fails(tmp_path: Path) -> None:
+    # Lazaret's parser found nothing the checker should refuse: the gap is unexplained.
+    run = scan_onnx(tmp_path, audit(SCHEMA_CHECKS, ["onnx_schema_validation_failed"]))
+    checks = scanned(run)
+    assert checks["modelaudit"][0] is Status.FAILED
+    assert "onnx/model.onnx: scan incomplete" in checks["modelaudit"][1]
+    assert checks["coverage"][0] is Status.FAILED
+
+
+@pytest.mark.parametrize(
+    ("checks", "reasons"),
+    [
+        # Another raw detector gap than the size one.
+        (
+            [
+                {
+                    "name": "Raw Detector Analysis Coverage",
+                    "status": "failed",
+                    "details": {"findings": [{"coverage_gap": "timeout"}]},
+                }
+            ],
+            ["onnx_raw_detection_analysis_incomplete"],
+        ),
+        # A reason ModelAudit gives without a check that explains it.
+        ([], ["onnx_schema_validation_failed"]),
+        # Any other reason.
+        (SIZE_CHECKS, ["onnx_raw_detection_analysis_incomplete", "onnx_structure_incomplete"]),
+        # A schema failure that is not the checker refusing an op.
+        (
+            [
+                {
+                    "name": "ONNX Schema Validation",
+                    "status": "failed",
+                    "details": {"exception_type": "MemoryError"},
+                }
+            ],
+            ["onnx_schema_validation_failed"],
+        ),
+    ],
+)
+def test_other_modelaudit_gaps_still_fail(
+    tmp_path: Path, checks: list[dict[str, Any]], reasons: list[str]
+) -> None:
+    run = scan_onnx(tmp_path, audit(checks, reasons), runtime_op_model())
+    assert scanned(run)["modelaudit"][0] is Status.FAILED
+    assert scanned(run)["coverage"][0] is Status.FAILED

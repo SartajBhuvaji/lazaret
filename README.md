@@ -131,7 +131,7 @@ exactly one unknown piece. Any other data file fails: there is no check for it.
 
 | Check | Fails on | Warns on |
 | --- | --- | --- |
-| `headers` | any malformed safetensors header or shard index; a data file that breaks the rules above; for ONNX, see below | ONNX contrib ops, unused initializers or external bytes, unread external data; control characters or a byte order mark in a text file |
+| `headers` | any malformed safetensors header or shard index; a data file that breaks the rules above; for ONNX, see below | ONNX contrib ops and ops only onnxruntime defines, unused initializers or external bytes, unread external data; control characters or a byte order mark in a text file |
 | `modelscan` | critical or high findings | medium findings |
 | `modelaudit` | critical findings | warnings |
 | `gguf-radar` | malicious verdicts | suspicious or incomplete verdicts |
@@ -344,14 +344,25 @@ Lambda account yet.
 ### ONNX
 
 ONNX models are left out like other runtimes' copies unless `onnx` is in
-`policy.allowed_formats`. Then `.onnx` files and their external data (`.onnx_data`,
-`.onnx.data`) are kept and go through every step. Lazaret reads them with its own parser,
-against a fixed copy of the ONNX schema, in the sandbox. It fails unknown fields, custom op
-domains (they need a native op library), training and sparse features, tensors whose data
-does not match their shape, and external data that leaves the model folder, is not one of
-the pinned files, or overlaps other data. onnxruntime's `com.microsoft` contrib ops are a
-warning that needs sign-off. The weight diff does not compare ONNX models with the base, so
-a kept ONNX model is a warning that needs sign-off too.
+`policy.allowed_formats`. Then the ONNX models named by `policy.onnx_models` (file name
+patterns, `model.onnx` by default) and their external data (`.onnx_data`, `.onnx.data`)
+are kept and go through every step. Other ONNX copies, such as `model_fp16.onnx` or
+`model_q4.onnx`, are left out. Lazaret reads kept models with its own parser, against a
+fixed copy of the ONNX schema, in the sandbox. It fails unknown fields, custom op domains
+(they need a native op library), training and sparse features, tensors whose data does not
+match their shape, and external data that leaves the model folder, is not one of the pinned
+files, or overlaps other data. Every op in a standard domain must exist in the ONNX standard
+at the opset the model imports, from a table built from the pinned `onnx` package
+(`scripts/onnx-ops.py`). onnxruntime's `com.microsoft` contrib ops, and ops only
+onnxruntime defines in the standard domain (`SimplifiedLayerNormalization`, which its
+exporters write), are a warning that needs sign-off. Any other unknown op fails.
+
+ModelAudit cannot finish two kinds of real ONNX model, and these two gaps are a warning that
+needs sign-off instead of a failure: a model over its 512 MiB whole-file read limit (its
+byte and string detectors do not run), and a model the onnx checker refuses because it uses
+ops only onnxruntime defines, when Lazaret's parser found such ops in it. Any other
+incomplete ModelAudit scan of a kept model fails. The weight diff does not compare ONNX
+models with the base, so a kept ONNX model is a warning that needs sign-off too.
 
 ## Rebuild
 

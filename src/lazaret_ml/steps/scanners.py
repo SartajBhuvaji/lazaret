@@ -72,6 +72,9 @@ class ScanReport:
     # Files the scanner says it could not read fully, with its reasons. They do not count
     # as scanned; the scan step decides what that means for each file.
     partial: dict[str, str] = field(default_factory=dict)
+    # Of those, ONNX models whose only gaps are ones ModelAudit's report explains and
+    # Lazaret knows (see :func:`_onnx_gaps`): ``size`` and/or ``schema``.
+    gaps: dict[str, set[str]] = field(default_factory=dict)
 
 
 class Scanner(Protocol):
@@ -117,6 +120,52 @@ def _partial_scans(metadata: object) -> dict[str, str]:
             reasons = entry.get("scan_outcome_reasons") or ["no reason given"]
             partial[_relative(location)] = _text(", ".join(map(str, reasons)))
     return partial
+
+
+# ModelAudit's ONNX coverage gaps Lazaret knows, by the reason it gives in file metadata.
+RAW_REASON = "onnx_raw_detection_analysis_incomplete"
+SCHEMA_REASON = "onnx_schema_validation_failed"
+# Above its whole-file read limit (512 MiB) ModelAudit reads ONNX structure from the file
+# in bounded pieces: no raw byte detectors, no network string scan, no schema check.
+SIZE_GAPS = frozenset({"raw_detector_budget_exceeded", "structured_text_unavailable"})
+SIZE_SCHEMA_REASON = "file_backed_structure_not_full_model_proto"
+
+
+def _onnx_gaps(path: str, reasons: str, checks: object) -> set[str] | None:
+    """What kept ModelAudit from finishing an ONNX model, if every reason is a known gap:
+    ``size`` (over its read limit) and ``schema`` (the onnx checker refused an op).
+    None when any reason or check detail is something else."""
+    if not path.endswith(".onnx") or not isinstance(checks, list):
+        return None
+    wanted = {r.strip() for r in reasons.split(",")}
+    if not wanted or not wanted <= {RAW_REASON, SCHEMA_REASON}:
+        return None
+    gaps: set[str] = set()
+    explained: set[str] = set()
+    for check in checks:
+        if not isinstance(check, dict) or _relative(check.get("location")) != path:
+            continue
+        details = check.get("details")
+        details = details if isinstance(details, dict) else {}
+        name = check.get("name")
+        if name == "Raw Detector Analysis Coverage" and check.get("status") != "passed":
+            found = details.get("findings")
+            if not isinstance(found, list) or not found:
+                return None
+            for item in found:
+                if not isinstance(item, dict) or item.get("coverage_gap") not in SIZE_GAPS:
+                    return None
+            gaps.add("size")
+            explained.add(RAW_REASON)
+        elif name == "ONNX Schema Validation" and check.get("status") != "passed":
+            if details.get("reason") == SIZE_SCHEMA_REASON:
+                gaps.add("size")
+            elif details.get("exception_type") == "ValidationError":
+                gaps.add("schema")
+            else:
+                return None
+            explained.add(SCHEMA_REASON)
+    return gaps if explained == wanted else None
 
 
 def _text(value: object) -> str:
@@ -284,6 +333,9 @@ class ModelAudit:
                     continue
                 report.scanned.discard(path)
                 report.partial[path] = reasons
+                gaps = _onnx_gaps(path, reasons, data.get("checks"))
+                if gaps:
+                    report.gaps[path] = gaps
             if data.get("incomplete_coverage") and not partial:
                 report.errors.append("the scan reported incomplete coverage")
             if data.get("has_errors") or output.exit_code not in self.exit_codes:

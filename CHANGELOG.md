@@ -5,6 +5,21 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- With `onnx` allowed, only the ONNX models named by the new `policy.onnx_models` are kept
+  (file name patterns, `model.onnx` by default). Other copies, such as `model_fp16.onnx`
+  or `model_q4.onnx`, are left out. Use `["*"]` to keep them all as before.
+- The ONNX parser checks every op in a standard domain against the ONNX standard at the
+  model's opset, from a table built from the pinned `onnx` package. Ops only onnxruntime
+  defines there (`SimplifiedLayerNormalization`) are a warning that needs sign-off; any
+  other unknown op, or an opset newer than the table, fails.
+- Two ModelAudit gaps on kept ONNX models are now a warning that needs sign-off instead of
+  a failure: a model over its 512 MiB whole-file read limit, and a schema check refused
+  because of ops only onnxruntime defines, when Lazaret's parser found them. Found on a
+  real model (SmolLM2), whose ONNX copies all failed the scan before. Any other incomplete
+  ModelAudit scan of a kept model still fails.
+
 ## [0.42.0] - 2026-12-15
 
 ### Changed
