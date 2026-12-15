@@ -316,6 +316,8 @@ class Execution(_Model):
     tools: dict[str, str] = Field(default_factory=dict)  # name -> version or setting
     policy: str = ""  # lazaret_ml.findings.policy_digest
     inputs: dict[str, str] = Field(default_factory=dict)  # path -> sha256 it ran on
+    # Files of the promoted set it did not read, and why (a GGUF beside safetensors).
+    not_covered: dict[str, str] = Field(default_factory=dict)
     detail: str = ""
 
 

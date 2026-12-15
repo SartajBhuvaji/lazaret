@@ -293,6 +293,9 @@ def check(statement: Any, repo_id: str, commit: str, files: dict[str, str]) -> l
         problems.append("the manifest's hash differs from the provenance")
     executions = build_def.get("internalParameters", {}).get("executions", {})
     gpu = executions.get("gpu-test") if isinstance(executions, dict) else None
-    if isinstance(gpu, dict) and gpu.get("status") == "executed" and gpu.get("inputs") != subjects:
-        problems.append("the GPU test's files differ from the subjects")
+    if isinstance(gpu, dict) and gpu.get("status") == "executed":
+        skipped = gpu.get("not_covered") or {}
+        loaded = {k: v for k, v in subjects.items() if k not in skipped}
+        if gpu.get("inputs") != loaded or not set(skipped) <= set(subjects):
+            problems.append("the GPU test's files differ from the subjects")
     return problems
