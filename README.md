@@ -484,10 +484,10 @@ It is the only step with bucket credentials or the signing key, and it needs
   (an uploaded manifest or provenance is fetched and signed over again, not rebuilt),
   records the abandoned attempt in run state, and refuses to run while the first attempt
   can still be finished. An object in the bucket that differs from the plan stops both.
-- A plan is dropped, so the next attempt signs afresh, only when the attempt that made it
-  saw the plan's first object absent and its write did not land. A plan from an earlier
-  attempt is never dropped, whatever went wrong: no bucket client, a failed `describe`,
-  repeated outages or a restart all leave it to be finished later.
+- A plan is dropped, so the next attempt signs afresh, only by the attempt that made it
+  and only if none of its writes landed: no other attempt ever wrote those signed files.
+  A plan from an earlier attempt is never dropped, whatever went wrong: no bucket client,
+  a failed `describe`, repeated outages or a restart all leave it to be finished later.
 - Evidence and recovery: the run's evidence is out of date when it was checked under
   another scan policy (the `scan` and `policy` config, by digest). Where a step ran (the
   sandbox, GPU engine or review model) is recorded but does not make it out of date.

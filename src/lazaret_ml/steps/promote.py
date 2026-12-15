@@ -260,9 +260,6 @@ def run_promote(
     order = list(plan.order)
     written = kept = 0
     attempting: str | None = None
-    # Set once this call has seen that the first object of the plan is not in the bucket.
-    # Objects go up in plan order, so then none of the plan can be there.
-    first_absent = False
     try:
         bucket = bucket or bucket_factory(config.storage, secrets)
         described = bucket.describe()
@@ -284,8 +281,6 @@ def run_promote(
                     f"{key} is already in the bucket from an earlier attempt and differs; "
                     "that commit folder cannot be finished"
                 )
-            if key == order[0]:
-                first_absent = True
             attempting = key
             bucket.put(prefix + key, stage / key, hashes[key])
             attempting = None
@@ -313,11 +308,11 @@ def run_promote(
         record("upload", _Outcome(Status.FAILED, detail))
         step.finish()
         # The plan is dropped, so a later call may sign again, only when nothing of it can
-        # be in the bucket: a plan made by this call, whose first object was seen absent
-        # and whose write did not land. A plan from an earlier call is never dropped here,
-        # however this call failed: that call may have written objects, and an outage
-        # that hid them (no client, no describe) proves nothing.
-        if not retry and first_absent and not written and not kept and not landed:
+        # be in the bucket: a plan this call made (no other call ever wrote its signed
+        # files) of which no write landed. A plan from an earlier call is never dropped
+        # here, however this call failed: that call may have written objects, and an
+        # outage that hides them (no client, no describe) proves nothing.
+        if not retry and not written and not landed:
             run.publication = None
             give_back("nothing was uploaded")
         return

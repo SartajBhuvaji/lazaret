@@ -1211,17 +1211,21 @@ def test_a_conflicting_object_is_left_alone_and_the_plan_kept(tmp_path: Path, ke
 
 
 def test_a_fresh_attempt_that_wrote_nothing(tmp_path: Path, key: Path) -> None:
-    # Confirmed empty: the first object was looked for and is not there, and its write
-    # failed without landing. The plan is dropped and the reservation given back.
+    # A plan made by this attempt, none of whose writes landed: nothing of it can be in the
+    # bucket, whether the write failed or the bucket could not even be reached. The plan
+    # is dropped and the reservation given back, so the next attempt signs afresh.
+    for factory in (outage(tmp_path, limit=0), outage(tmp_path, down=True), no_bucket):
+        run = passed_run(tmp_path)
+        promote(tmp_path, run, config_for(tmp_path, key), None, factory)
+        assert unpublished(run) and bucket_bytes(tmp_path) == {}
+    # Once an earlier attempt made the plan, the same failures keep it.
     run = passed_run(tmp_path)
     config = config_for(tmp_path, key)
-    promote(tmp_path, run, config, None, outage(tmp_path, limit=0))
-    assert unpublished(run) and bucket_bytes(tmp_path) == {}
-    # Not confirmed: the bucket could not be described, so nothing was looked at. The
-    # plan is kept, and the retry finishes it.
-    promote(tmp_path, run, config, None, outage(tmp_path, down=True))
+    promote(tmp_path, run, config, None, lambda *_: LostAck(tmp_path / "bucket", 1))
     plan = run.publication
     assert plan is not None
+    promote(tmp_path, run, config, None, no_bucket)
+    assert run.publication == plan
     promote(tmp_path, run, config)
     finished_with(run, plan, tmp_path)
 
