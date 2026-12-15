@@ -8,7 +8,8 @@ storage:
   # require_object_lock is true, object lock with a default retention rule and the
   # write-once bucket policy shown in the README.
   trusted_bucket: s3://your-bucket/models/
-  quarantine_bucket: s3://your-bucket/quarantine/
+  # quarantine_bucket is no longer used: quarantine is a folder under runs_dir. Older
+  # configs that set it still load.
   region: us-west-2
   # aws (S3, the default) or digitalocean (Spaces: then region is a Spaces region such
   # as nyc3, require_object_lock must be false, and there is no promote_role_arn).
@@ -111,8 +112,22 @@ approvals:
   # Warnings need this many distinct people from `approvers` to sign off. An approval
   # covers the warnings as they were when it was given; if they change, it no longer
   # counts. With no approvers listed, no warning can be signed off.
+  #
+  # Single-operator mode (no keys): the approver's name is whatever is typed with --by,
+  # not checked, so `required` must be 1. Team mode: give every approver's public key
+  # (from `lazaret approver-key`); an approval then counts only when signed with that
+  # person's private key, given in LAZARET_APPROVER_KEY when they approve.
   required: 1
   approvers: [you@example.com]
+  # keys:
+  #   you@example.com: ed25519:...
+  #   colleague@example.com: ed25519:...
+
+download:
+  # Step 2 refuses a run whose files add up to more than this before fetching anything,
+  # and one with less free disk than disk_factor times that (download and rebuild).
+  max_total_gb: 200
+  disk_factor: 2.2
 
 # Model for the advisory review of a repo's .py files, as <provider>/<model>. Supported
 # providers: anthropic (install lazaret-ml[review]) and openai, for example
