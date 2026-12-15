@@ -97,6 +97,11 @@ class PolicyConfig(_Strict):
     # model card names that is in neither is pinned and listed but never compared with.
     trusted_base_orgs: list[str] = Field(default_factory=list)
     trusted_bases: list[str] = Field(default_factory=list)
+    # With "onnx" in allowed_formats: which ONNX models to keep, as file name patterns
+    # (fnmatch, case-sensitive). Hub repos often ship one model in many precisions
+    # (model_fp16.onnx, model_q4.onnx, ...); the others are left out like any other
+    # runtime's copy. A model's external data (model.onnx_data) is kept with it.
+    onnx_models: list[str] = Field(default_factory=lambda: ["model.onnx"], min_length=1)
 
     def trusts_base(self, repo_id: str) -> str | None:
         """Why ``repo_id`` is a trusted base, or None."""

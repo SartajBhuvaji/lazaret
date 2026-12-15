@@ -176,10 +176,11 @@ def run_scan(run: RunState, config: Config, sandbox: Sandbox, quarantine: Path) 
 
     activity = _Activity()
     covered: dict[str, set[str]] = {f.path: set() for f in files}
+    runtime_ops: set[str] = set()  # ONNX models using ops only onnxruntime defines
     quiet = {f.path for f in files if f.kind == TRAINING_ARGS_KIND}
     try:
         # 2. Header validation, in the worker.
-        record(HEADERS, _headers(files, sandbox, quarantine, activity, covered))
+        record(HEADERS, _headers(files, sandbox, quarantine, activity, covered, runtime_ops))
         # 3. The scanners, one container each.
         timeout = max(60, config.sandbox.timeout_minutes * 60 - 60)
         if config.scan.detonate_pickles:
@@ -193,6 +194,7 @@ def run_scan(run: RunState, config: Config, sandbox: Sandbox, quarantine: Path) 
             # Only a kept file's partial scan is an error: a left-out file is never
             # promoted, and coverage lists it as not scanned.
             left_out = {f.path for f in files if f.left_out}
+            _accept_onnx_gaps(report, left_out, runtime_ops)
             report.errors += [
                 f"{path}: scan incomplete ({reasons})"
                 for path, reasons in report.partial.items()
@@ -220,11 +222,12 @@ def _headers(
     quarantine: Path,
     activity: _Activity,
     covered: dict[str, set[str]],
+    runtime_ops: set[str],
 ) -> _Outcome:
     """Lazaret's own format checks: safetensors headers, ONNX models, then data files."""
     parts = [
         _safetensors(files, sandbox, quarantine, activity, covered),
-        _onnx(files, sandbox, quarantine, activity, covered),
+        _onnx(files, sandbox, quarantine, activity, covered, runtime_ops),
         _data_files(files, sandbox, quarantine, activity, covered),
     ]
     found = [p for p in parts if p is not None]
@@ -278,9 +281,11 @@ def _onnx(
     quarantine: Path,
     activity: _Activity,
     covered: dict[str, set[str]],
+    runtime_ops: set[str],
 ) -> _Outcome | None:
     """Strict ONNX checks of kept models and their external data. Only kept files are
-    sent, so external data can only point at a kept data file."""
+    sent, so external data can only point at a kept data file. Valid models that use ops
+    only onnxruntime defines are added to ``runtime_ops``."""
     paths = [f.path for f in files if not f.left_out and f.kind in {ONNX_KIND, ONNX_DATA_KIND}]
     if not paths:
         return None
@@ -318,6 +323,8 @@ def _onnx(
         if item.get("ok") is not True:
             errors = item.get("errors") or ["not ok"]
             problems.append(f"{path}: {'; '.join(str(e) for e in errors[:2])}")
+        elif item.get("runtime_ops"):
+            runtime_ops.add(path)
         warnings.extend(f"{path}: {w}" for w in item.get("warnings", []))
     if seen != models:
         return _Outcome(Status.FAILED, "ONNX check skipped a model")
@@ -447,6 +454,32 @@ def _detonate(
         shown = "; ".join(unfinished[:SHOWN])
         return _Outcome(Status.WARNING, f"{head}; nothing seen, but not loaded to the end: {shown}")
     return _Outcome(Status.PASSED, f"{head}; nothing seen")
+
+
+def _accept_onnx_gaps(report: ScanReport, left_out: set[str], runtime_ops: set[str]) -> None:
+    """Turn ModelAudit's known gaps on kept ONNX models into warnings that need sign-off.
+
+    ModelAudit cannot finish two kinds of real ONNX model: one over its whole-file read
+    limit (``size``), and one the onnx checker refuses because it uses an op only
+    onnxruntime defines (``schema``). A schema gap is accepted only where Lazaret's own
+    parser found such an op in that model; any other gap, or any finding, still fails.
+    Lazaret's parser has read every such model in full (the headers check).
+    """
+    for path, gaps in report.gaps.items():
+        if path in left_out or path not in report.partial:
+            continue
+        if "schema" in gaps and path not in runtime_ops:
+            continue
+        why = []
+        if "size" in gaps:
+            why.append("over its whole-file read limit, so no byte or string detectors")
+        if "schema" in gaps:
+            why.append("the onnx checker refuses ops only onnxruntime defines")
+        del report.partial[path]
+        report.scanned.add(path)
+        report.findings.append(
+            Finding(report.scanner, "warn", path, "scan incomplete: " + "; ".join(why))
+        )
 
 
 def _scanner_outcome(report: ScanReport, quiet: set[str] | None = None) -> _Outcome:
