@@ -5,6 +5,11 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `docs/evaluation-roadmap.md`: how the evaluation would have to change before it could
+  say anything about backdoors in the weights, following Yan et al. (EMNLP 2025).
+
 ### Fixed
 
 - The weight diff counted byte coverage on the fine-tune's side only, so a small model

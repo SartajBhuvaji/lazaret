@@ -138,6 +138,11 @@ Clean models, Lazaret 0.27.0 (run from source, before the noise fixes), 2026-12-
 - The GPU test (step 6) and promotion are not part of either benchmark.
 - Timings are from one laptop run (WSL2, gVisor) and include the time to pull models
   from the Hub.
+- Every sample tests a structural defect (unsafe code, a lying header, a poisoned
+  template). None is a backdoor trained into the weights, so these numbers are not a
+  backdoor detection rate. [evaluation-roadmap.md](evaluation-roadmap.md) plans how that
+  could be measured: held-out recipes, varied training conditions, clean-model false
+  positives, per-scanner baselines and confidence intervals.
 
 ## Reproducing
 
