@@ -20,7 +20,7 @@ concurrency:
 jobs:
   label:
     name: Exactly one version label
-    runs-on: ubuntu-latest
+    runs-on: jog
     steps:
       - name: Check
         env:
