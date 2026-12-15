@@ -484,8 +484,17 @@ It is the only step with bucket credentials or the signing key, and it needs
   (an uploaded manifest or provenance is fetched and signed over again, not rebuilt),
   records the abandoned attempt in run state, and refuses to run while the first attempt
   can still be finished. An object in the bucket that differs from the plan stops both.
-  Only when nothing of the plan can be in the bucket is it dropped, so the next attempt
-  signs afresh.
+- A plan is dropped, so the next attempt signs afresh, only when the attempt that made it
+  saw the plan's first object absent and its write did not land. A plan from an earlier
+  attempt is never dropped, whatever went wrong: no bucket client, a failed `describe`,
+  repeated outages or a restart all leave it to be finished later.
+- Evidence and recovery: the run's evidence is out of date when it was checked under
+  another scan policy (the `scan` and `policy` config, by digest). Where a step ran (the
+  sandbox, GPU engine or review model) is recorded but does not make it out of date.
+  Finishing a signed plan is allowed with out-of-date evidence, because those exact
+  signed bytes may already be in the bucket. `--new-attempt` signs again, so it needs
+  current evidence and current sign-off, checked before anything changes: if it is
+  refused or fails, the first attempt stays the one on record and can be tried again.
 - A second promotion of the same run that read it before the plan was saved is refused
   at the reservation, before it writes. Running `promote` on a run that is already
   promoted changes nothing and leaves its result as it was.

@@ -138,6 +138,11 @@ def run_promote(
 
     prefix = f"{run.source.repo_id}/{run.source.commit}/"
     plan = run.publication
+    # A retry finishes a plan saved by an earlier call; a fresh plan is made by this one.
+    retry = plan is not None
+    # The plan a new attempt replaces, and its record. Neither changes the run until the
+    # new plan is signed and saved, so a new attempt that fails leaves the first on record.
+    replacing: AbandonedPublication | None = None
     in_bucket: set[str] = set()
     reuse: dict[str, bytes] = {}
     bucket: Bucket | None = None
@@ -176,6 +181,22 @@ def run_promote(
             )
             not_run("the first attempt can be finished")
             return
+        if lost and stale:
+            # Finishing the signed plan may use evidence from an older scan policy, since
+            # those exact signed bytes are what the bucket may already hold. Signing a new
+            # one may not: it must meet the policy in force now.
+            record(
+                "files",
+                _Outcome(
+                    Status.FAILED,
+                    "--new-attempt refused: evidence out of date: "
+                    + _listed(stale)
+                    + ". A new attempt signs again, so the run must be checked under the "
+                    "current scan policy; the first attempt stays on record",
+                ),
+            )
+            not_run("the run was checked under another scan policy")
+            return
         if lost:
             # The operator chose to sign again. Objects already in the bucket are kept as
             # they are: the signed files among them are fetched and signed over again,
@@ -194,12 +215,10 @@ def run_promote(
                 record("files", _Outcome(Status.FAILED, f"{SIGNATURE} is in the bucket"))
                 not_run("the first attempt was signed and uploaded")
                 return
-            run.abandoned_publications.append(
-                AbandonedPublication(
-                    plan=plan, at=now or datetime.now(UTC), lost=lost, kept=sorted(in_bucket)
-                )
+            replacing = AbandonedPublication(
+                plan=plan, at=now or datetime.now(UTC), lost=lost, kept=sorted(in_bucket)
             )
-            run.publication = plan = None
+            plan = None
             in_bucket = set()
         else:
             reused = "from the first attempt, unchanged"
@@ -217,17 +236,23 @@ def run_promote(
         if plan is None:
             staged = results["files"].status is not Status.FAILED
             not_run("not signed" if staged else "the files could not be staged")
-            give_back("nothing was signed")
+            if replacing is None:
+                give_back("nothing was signed")
             return
         # Saved, with the run's MAC, before anything is written: a retry finds this plan
         # and the files it names. A second publisher holding an older copy of the run is
         # refused here, before it writes.
+        previous = run.publication
         run.publication = plan
+        if replacing is not None:
+            run.abandoned_publications.append(replacing)
         if store is not None:
             try:
                 store.save(run)
             except RunStateError as exc:
-                run.publication = None
+                run.publication = previous
+                if replacing is not None:
+                    run.abandoned_publications.pop()
                 record("upload", _Outcome(Status.FAILED, f"not run: {exc}"))
                 step.finish()
                 return
@@ -235,6 +260,9 @@ def run_promote(
     order = list(plan.order)
     written = kept = 0
     attempting: str | None = None
+    # Set once this call has seen that the first object of the plan is not in the bucket.
+    # Objects go up in plan order, so then none of the plan can be there.
+    first_absent = False
     try:
         bucket = bucket or bucket_factory(config.storage, secrets)
         described = bucket.describe()
@@ -256,6 +284,8 @@ def run_promote(
                     f"{key} is already in the bucket from an earlier attempt and differs; "
                     "that commit folder cannot be finished"
                 )
+            if key == order[0]:
+                first_absent = True
             attempting = key
             bucket.put(prefix + key, stage / key, hashes[key])
             attempting = None
@@ -282,7 +312,12 @@ def run_promote(
             )
         record("upload", _Outcome(Status.FAILED, detail))
         step.finish()
-        if not written and not kept and not landed:
+        # The plan is dropped, so a later call may sign again, only when nothing of it can
+        # be in the bucket: a plan made by this call, whose first object was seen absent
+        # and whose write did not land. A plan from an earlier call is never dropped here,
+        # however this call failed: that call may have written objects, and an outage
+        # that hid them (no client, no describe) proves nothing.
+        if not retry and first_absent and not written and not kept and not landed:
             run.publication = None
             give_back("nothing was uploaded")
         return
