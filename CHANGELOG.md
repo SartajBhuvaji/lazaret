@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-15
+
 ### Fixed
 
 - `lazaret rescan` passed a changed warning when the same check had any signed-off
