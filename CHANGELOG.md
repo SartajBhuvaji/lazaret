@@ -9,6 +9,29 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 - `docs/evaluation-roadmap.md`: how the evaluation would have to change before it could
   say anything about backdoors in the weights, following Yan et al. (EMNLP 2025).
+### Changed
+
+- `request` and `status` exit 1 when the run failed, stopped or was rejected (they
+  exited 0), and give a `decision` in their JSON. `--strict` exits 0 only for a
+  promotable or promoted run (3 needs sign-off, 4 waiting).
+- `approvals.required` above 1 now needs `approvals.keys` (team mode). Without keys an
+  approver's name is not checked, so a config asking for more than one is refused.
+- The code of a private or gated model is no longer sent to the review model unless
+  `review_private_source: true`; the check is then a warning that a person reads it.
+- `storage.quarantine_bucket` is optional and unused.
+- The CPU sandbox is closed after the rebuild, before the GPU test and promotion.
+
+### Added
+
+- `lazaret verify --policy FILE`: the consumer's own rules (no warnings, forbidden
+  checks, approver count, signed approvals, steps that must pass, file kinds), checked
+  against the signed manifest. The manifest records each approval's approver, the
+  warnings it covers and whether it was signed.
+- Team mode: approvals signed with each reviewer's own Ed25519 key
+  (`approvals.keys`, `lazaret approver-key`, `LAZARET_APPROVER_KEY`). Only signed
+  approvals count toward promotion there.
+- `download.max_total_gb` and a free disk check before step 2 fetches anything.
+- A data-flow table in the README: what leaves the machine and what the host reads.
 
 ### Fixed
 
@@ -58,6 +81,13 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   reason code, results files are schema 3 (detection, the defence held, and the causes of
   a refusal kept apart, with one category per attack), and a check confirms each results
   file agrees with itself. The committed results are rescored; still 17 of 19.
+- The web UI said a run with several warnings was not signed off when each warning had
+  its approvals from different people, which the gate accepts. Review progress now
+  comes from the server, by the gate's rule.
+- The read-only web UI (no `--by`) could still start runs, and said "Signed in as" for
+  a name nobody checked. It now refuses requests and says who it decides as.
+- `file://` bucket URLs were not percent-decoded, so a promoted folder with a space or
+  `#` in its path could not be verified from the location Lazaret printed.
 - The benchmark counted a run refused for a setup failure or a scanner crash as a
   blocked attack, and a flagged sample as neutralised even when its hidden bytes would
   be promoted. Results now keep detection, refusal and neutralisation apart, list each
@@ -65,7 +95,6 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   relabel` scores older results files again from what they stored. The committed results
   were relabelled: the defence held for 17 of 19 attack samples, not 19; the other 2
   were refused only by scanner errors.
-
 - The weight diff said a model was "derived from" a base when it held a few of the base's
   tensors, and "identical to the base" when it compared only some. Lineage now counts
   coverage on both sides, base tensors missing from the model are a warning, and

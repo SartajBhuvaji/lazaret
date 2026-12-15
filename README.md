@@ -114,6 +114,28 @@ Two providers are supported:
 Both ask for a JSON verdict that must match a fixed schema. `REVIEW_MODEL_API_KEY` holds
 the key for whichever provider is set.
 
+The code of a private or gated model is not sent to the review model unless
+`review_private_source: true`. Without it nothing leaves this machine for the review,
+and the check is a warning that a person has to read the code. Set it only when the
+provider's terms allow that model's source to be sent.
+
+## Data flow
+
+What leaves this machine, and what this machine reads from the model repo itself:
+
+| Where | What | When |
+| --- | --- | --- |
+| Hugging Face API, from this machine | the model's file listing, card data and config summary; with `HF_TOKEN` for gated and private models | resolve |
+| Hugging Face, from this machine | small text files, read as text or JSON and never run: `.py` files (searched for kernel loading), config JSON (`*config.json`, `modules.json`, `adapter_config.json`), and the base model's chat templates | resolve, template |
+| Hugging Face, from the sandbox | the files to check, through the egress proxy; gated files through signed links, so the token never enters the sandbox | download |
+| Review model provider | the `.py` files at the pinned commit; for private or gated models only with `review_private_source` | resolve |
+| GPU machine (rented or local) | the promoted file set, and nothing else; no credentials | GPU test |
+| Remote sandbox machine | quarantine, for the CPU steps; no credentials. Destroyed after the rebuild | download to rebuild |
+| Trusted bucket | the promoted files, manifest, provenance and signature | promote |
+
+Everything else is parsed only inside the sandbox. The host never loads a model file;
+the JSON and text it reads in resolve are size-capped and parsed as data.
+
 ## Static scans
 
 Each scanner runs as its own container's program, with no network and quarantine mounted
@@ -646,6 +668,24 @@ is `storage.provider` and `storage.region` from `lazaret.yaml`, or `--provider` 
 It exits 1 unless every check passes. With `--to`, the verified copy is kept there, and
 removed if anything fails.
 
+### Your own policy
+
+The gate decides what it promotes; a consumer can ask for more. Keep a policy file of
+your own and pass it with `--policy`; verify then checks the signed manifest against it,
+after the signature, as a `policy` check:
+
+```yaml
+warnings: routine          # any (default), routine (only checks that could not apply), or none
+forbid_warnings: [resolve/remote-code]
+min_approvers: 2           # distinct approvers recorded for each warning
+signed_approvals: true     # only approvals signed with the approver's key (team mode)
+passed_steps: [gpu-test]   # these steps passed, not merely warned
+allowed_kinds: [safetensors, data, docs]
+```
+
+The policy lives with the consumer, not in the bucket, so nothing promoted can loosen
+it. A manifest from before a rule's data was recorded fails that rule.
+
 ### What verify proves, and what it does not
 
 `verify` proves that the files are exactly what a Lazaret promote step signed with your
@@ -785,16 +825,38 @@ lazaret approve <run-id> --check scan/fickling --reason "..." --by you@example.c
 lazaret approve <run-id> --routine --reason "..." --by you@example.com  # checks that could not apply
 lazaret reject <run-id> --reason "..." --by you@example.com    # never promote this run
 lazaret promote <run-id>                          # once nothing blocks it
+lazaret status <run-id> --strict                  # exit 0 only if promotable or promoted
+lazaret approver-key --out ~/.lazaret-approver    # team mode: your own approver key
 ```
 
 Every command takes `--json`.
+
+Step 2 checks the size first: it refuses a run whose files to fetch add up to more than
+`download.max_total_gb` (200 by default), or that has less free disk than
+`download.disk_factor` (2.2) times that total, before anything is fetched. The
+`download` check says how much it fetched. Quarantine is a folder in each run's folder;
+`storage.quarantine_bucket` is not used.
 
 ### Approving and rejecting
 
 `approve` signs off warnings as they are at that moment, and `reject` stops a run from
 ever being promoted; a rejection cannot be undone. Both need a reason, and the person
 deciding (`--by`, or `LAZARET_APPROVER`) must be listed in `approvals.approvers`. Each
-warning needs `approvals.required` sign-offs from different people.
+warning needs `approvals.required` sign-offs from different people, not necessarily the
+same people for every warning.
+
+There are two modes:
+
+- Single operator (no `approvals.keys`, the default): `--by` is a name you give, not a
+  login, and nothing checks it. So `approvals.required` must be 1; a config asking for
+  more without keys is refused.
+- Team: `approvals.keys` lists each approver's Ed25519 public key. Each person makes a
+  key pair with `lazaret approver-key --out FILE`, keeps the private key to themselves,
+  and gives it in `LAZARET_APPROVER_KEY` when they approve. Each approval is signed over
+  the run, its commit, the warnings it covers, the reason and the time, and counts only
+  if the signature checks against that person's listed key. The gate holds public keys
+  only, so the run state key alone cannot make another person's approval count.
+  Rejections are not signed: a rejection can only stop a run.
 
 - Warnings are of two kinds. A routine one is a check that could not apply to this model
   ("not applicable": no base to diff, a GGUF model the GPU test cannot load, ONNX models
@@ -815,20 +877,30 @@ warning needs `approvals.required` sign-offs from different people.
   an older copy of the run cannot remove a decision, two people deciding at the same time
   are both kept, and an entry that is changed or dropped makes the next read fail. A
   running `request` stops at the next step once the run is rejected.
-- Approvals are not authenticated. `--by` is a name you give, not a login, and nothing
-  signs an approval: anyone who can write the run folder and holds the state key can
-  approve under any listed name. `approvals.required` above 1 only helps if those
-  people do not share that access.
+- In single-operator mode anyone who can write the run folder and holds the state key
+  can approve under any listed name. Team mode closes that for approvals, as long as the
+  private keys stay off the gate machine.
 - Approvals and their reasons go into the manifest when the model is promoted, as
-  recorded, not as proof of who gave them.
+  recorded. In team mode the signatures are in the run state with them.
+
+`request` and `status` exit 1 when the run failed, stopped or was rejected, and 0
+otherwise, with the run printed either way; errors in the command itself exit 2. With
+`--strict` they exit 0 only when the run is promotable or promoted: 3 when it needs
+sign-off, 4 when a step is still to run (the GPU test with no provider). The JSON output
+says the same in `decision`: `promoted`, `promotable`, `needs-review`, `waiting`,
+`failed`, `stopped` or `rejected`, and `review` gives the sign-off progress by the
+gate's own rule.
 
 ### Web UI
 
 `lazaret ui --by you@example.com` serves a page at http://127.0.0.1:8321/ to follow runs,
 start new ones from a Hugging Face URL, read each step's checks, see a changed chat
 template side by side with the base model's, and approve the warnings you tick or reject
-the run. It uses the same code as `approve` and `reject`, so the same rules apply. Without
-`--by` the page is read only.
+the run. It uses the same code as `approve` and `reject`, so the same rules apply, and
+it shows sign-off progress as the server works it out. Without `--by` the page is read
+only: it cannot start runs, approve or reject. Nobody signs in to the page; it says who
+it decides as, and in team mode it signs approvals with `LAZARET_APPROVER_KEY` from the
+environment it was started in.
 
 - It listens on a loopback address only and checks the Host header. Anyone who can open
   the page acts as the `--by` person, so do not forward the port.
