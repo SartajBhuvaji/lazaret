@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-12-15
+
 ### Added
 
 - Status records beside a promoted folder: `lazaret revoke` and `lazaret rescan --record`
