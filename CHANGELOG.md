@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-15
+
 ### Changed
 
 - The GPU test watches the serving container from the host. `bpftrace` records every
