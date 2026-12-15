@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.50.1] - 2026-12-15
+
 ### Added
 
 - `docs/migration.md`: what to change when upgrading past the review fixes.
