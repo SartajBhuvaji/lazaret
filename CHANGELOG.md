@@ -12,6 +12,14 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   recorded when they ran (the code review records the reviewer that answered, or that it
   failed or was not sent), names the intake and promotion versions and the signing tool,
   and promotion refuses a run checked under another scan policy.
+- An upload that failed after the manifest, provenance or signature was written left the
+  commit folder unfinishable: a retry signed new files that differed from those already
+  in the bucket. Promotion now fixes its upload plan before the first write, saves it in
+  the authenticated run state, keeps the signed files, and reuses them on every retry.
+  Lost acknowledgements are reconciled, and a second publisher is refused before it
+  writes.
+- Running `promote` again on a promoted run turned its checks into "not run" failures.
+  The original result now stands.
 - Provenance named the GPU test's serving image from the config at promote time, so it
   could name an engine that never ran, and claimed one for a GGUF model the test did
   not apply to. Scan, rebuild and the GPU test now record what they ran (images and

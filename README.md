@@ -466,9 +466,20 @@ It is the only step with bucket credentials or the signing key, and it needs
   problem, since the signature could not be checked.
 - Every object is written once (`If-None-Match: *`) with the SHA-256 taken when it was
   staged, so the bucket refuses bytes that changed after staging. Model files go first,
-  then the manifest, the provenance, the signature and the marker. If an upload stops partway, run
-  `lazaret promote` again: objects already there are kept when their hashes match, and the
-  run fails if any differs.
+  then the manifest, the provenance, the signature and the marker.
+- Before the first write, promotion fixes its upload plan: every object's key and SHA-256
+  and the order they go up in. The plan is saved in the run state, under its MAC, and the
+  signed files stay in the run's `promote` folder. If an upload stops partway, run
+  `lazaret promote` again: it uploads exactly those files, never newly signed ones, keeps
+  objects already there when their hashes match, and fails if any differs. A write whose
+  acknowledgement was lost is found on the next attempt; a marker from the same plan
+  counts as finished. Model files missing from the `promote` folder are copied again from
+  quarantine; a missing manifest, provenance, signature or marker cannot be made again
+  byte for byte, so the retry fails and says which. Only when nothing of the plan can be
+  in the bucket is it dropped, so the next attempt signs afresh.
+- A second promotion of the same run that read it before the plan was saved is refused
+  at the reservation, before it writes. Running `promote` on a run that is already
+  promoted changes nothing and leaves its result as it was.
 - S3 uploads need versioning. With `require_object_lock`, they also need object lock with a
   default retention rule and a bucket policy that holds write-once for everyone, not only
   for Lazaret. Lazaret checks the policy has these two statements (from AWS's guidance on
