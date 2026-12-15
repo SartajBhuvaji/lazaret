@@ -51,6 +51,12 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   scanner error only, so the finding was lost from the check and the benchmark. The
   failing findings are now kept beside the error and the check counts as a finding. The
   benchmark's per-scanner columns are read from reason codes, not from the wording.
+- A consumer policy with `signed_approvals` passed with no verified signature when
+  `min_approvers` was left at 0. Signed approvals now need at least one verified
+  signature per warning, a signature counts only if it names every finding the manifest
+  lists for that warning, approver names are compared case-insensitively, and a policy
+  that could never be met is refused. In team mode, rescan no longer treats findings of
+  an approval whose signature failed as signed off.
 - A check that could not finish, in words no rule knew (an ONNX check timing out, say),
   was scored as a finding and got detection credit. Every step now records why each check
   failed or warned where it builds it, a new `error` reason covers checks that did not

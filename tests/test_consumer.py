@@ -283,3 +283,157 @@ def test_cli_policy(single: Path, key: Path) -> None:
     broken = cli(folder, "--public-key", pem, "--policy", str(policy), "--json")
     assert broken.exit_code == 2
     assert "cannot read the policy" in json.loads(broken.stdout)["error"]
+
+
+BOB_PRIVATE, BOB_PUBLIC = approver_keys.generate()
+REPO, COMMIT_ID, RUN = "org/model", "c" * 40, "20261215T000000Z-00000000"
+
+
+def statement_for(by: str, labels: list[str], findings: list[str]) -> bytes:
+    body = {
+        "schema": 1,
+        "run_id": RUN,
+        "repo": REPO,
+        "commit": COMMIT_ID,
+        "by": by.strip().lower(),
+        "at": "2026-12-15T00:00:00+00:00",
+        "reason": "checked",
+        "covers": ["k"],
+        "checks": labels,
+        "warnings_digest": "d",
+        "findings": findings,
+    }
+    return json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+
+
+def manifest(
+    tmp_path: Path,
+    warnings: dict[str, list[str]],
+    approvals: list[tuple[str, list[str], list[str], str | None]],
+    drop: tuple[str, ...] = (),
+) -> Path:
+    """A signed-looking manifest: each warning with its finding identities, and each
+    approval (by, labels, findings, private key or None) with its signed statement."""
+    import base64
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    props = {"lazaret:run_id": RUN, "lazaret:approvals_mode": "team"}
+    for label, ids in warnings.items():
+        props[f"lazaret:warning:{label}"] = "finding: odd"
+        for finding in ids:
+            props[f"lazaret:finding:{finding}"] = f"{label}: odd"
+    for number, (by, labels, findings, private) in enumerate(approvals, 1):
+        base = f"lazaret:approval:{number}"
+        props[f"{base}:by"] = by
+        props[f"{base}:covers"] = " ".join(labels)
+        props[f"{base}:signed"] = "true"
+        raw = statement_for(by, labels, findings)
+        props[f"{base}:statement"] = base64.b64encode(raw).decode()
+        if private is not None:
+            key_ = Ed25519PrivateKey.from_private_bytes(
+                base64.b64decode(private.removeprefix("ed25519-private:"))
+            )
+            props[f"{base}:signature"] = base64.b64encode(key_.sign(raw)).decode()
+        for name in drop:
+            props.pop(f"{base}:{name}", None)
+    path = tmp_path / "lazaret.cdx.json"
+    bom = {"properties": [{"name": k, "value": v} for k, v in props.items()]}
+    path.write_text(json.dumps(bom), encoding="utf-8")
+    return path
+
+
+def checked(path: Path, **policy: object) -> list[str]:
+    from lazaret_ml.trust import consumer
+
+    rules = {"signed_approvals": True, "approver_keys": {**ANA_KEYS}, **policy}
+    return consumer.check(ConsumerPolicy.model_validate(rules), path, REPO, COMMIT_ID)
+
+
+W = "scan/modelaudit"
+
+
+def test_signed_approvals_need_one_verified_signature_by_default(tmp_path: Path) -> None:
+    # min_approvers left at 0: a signature that does not verify must not pass.
+    wrong = manifest(tmp_path, {W: ["a"]}, [("ana@example.com", [W], ["a"], MALLORY_PRIVATE)])
+    assert checked(wrong) == [f"warning {W} has 0 signed approver(s), the policy needs 1"]
+    right = manifest(tmp_path, {W: ["a"]}, [("ana@example.com", [W], ["a"], ANA_PRIVATE)])
+    assert checked(right) == []
+
+
+@pytest.mark.parametrize("missing", ["signature", "statement"])
+def test_a_missing_signature_or_statement_never_counts(tmp_path: Path, missing: str) -> None:
+    path = manifest(
+        tmp_path, {W: ["a"]}, [("ana@example.com", [W], ["a"], ANA_PRIVATE)], drop=(missing,)
+    )
+    assert checked(path)
+
+
+def test_an_approver_the_consumer_has_no_key_for_never_counts(tmp_path: Path) -> None:
+    path = manifest(tmp_path, {W: ["a"]}, [("bob@example.com", [W], ["a"], BOB_PRIVATE)])
+    assert checked(path)
+
+
+def test_the_same_reviewer_counts_once(tmp_path: Path) -> None:
+    keys = {**ANA_KEYS, "bob@example.com": BOB_PUBLIC}
+    twice: list[tuple[str, list[str], list[str], str | None]] = [
+        ("ana@example.com", [W], ["a"], ANA_PRIVATE),
+        (" Ana@Example.com ", [W], ["a"], ANA_PRIVATE),
+    ]
+    path = manifest(tmp_path, {W: ["a"]}, twice)
+    assert checked(path, approver_keys=keys, min_approvers=2) == [
+        f"warning {W} has 1 signed approver(s), the policy needs 2"
+    ]
+    both = [twice[0], ("bob@example.com", [W], ["a"], BOB_PRIVATE)]
+    assert checked(manifest(tmp_path, {W: ["a"]}, both), approver_keys=keys, min_approvers=2) == []
+
+
+def test_every_warning_needs_its_own_signatures(tmp_path: Path) -> None:
+    other = "resolve/author"
+    path = manifest(
+        tmp_path, {W: ["a"], other: ["b"]}, [("ana@example.com", [W], ["a"], ANA_PRIVATE)]
+    )
+    assert checked(path) == [f"warning {other} has 0 signed approver(s), the policy needs 1"]
+
+
+def test_a_minimum_of_two_needs_two_verified_reviewers(tmp_path: Path) -> None:
+    keys = {**ANA_KEYS, "bob@example.com": BOB_PUBLIC}
+    path = manifest(tmp_path, {W: ["a"]}, [("ana@example.com", [W], ["a"], ANA_PRIVATE)])
+    assert checked(path, approver_keys=keys, min_approvers=2)
+
+
+def test_a_model_without_warnings_needs_no_approval(tmp_path: Path) -> None:
+    assert checked(manifest(tmp_path, {}, [])) == []
+
+
+def test_a_policy_that_can_never_be_met_is_refused() -> None:
+    with pytest.raises(ValueError, match="min_approvers"):
+        ConsumerPolicy(signed_approvals=True, min_approvers=2, approver_keys=ANA_KEYS)
+
+
+@pytest.mark.parametrize(
+    ("signed", "listed", "counts"),
+    [
+        (["a", "b"], ["a", "b"], True),  # exactly what was approved
+        (["b", "a"], ["a", "b"], True),  # order does not matter
+        (["a"], ["a", "b"], False),  # signed for a subset of the warning's findings
+        (["a", "x"], ["a", "b"], False),  # a finding replaced
+        ([], ["a"], False),  # signed with no identities for a warning that has some
+    ],
+)
+def test_a_signature_counts_only_for_the_findings_it_names(
+    tmp_path: Path, signed: list[str], listed: list[str], counts: bool
+) -> None:
+    path = manifest(tmp_path, {W: listed}, [("ana@example.com", [W], signed, ANA_PRIVATE)])
+    assert (checked(path) == []) is counts
+
+
+def test_the_manifest_records_the_findings_the_signature_covers(team: Path, key: Path) -> None:
+    """The gate's manifest and the approver's signed statement agree on the findings."""
+    import base64
+
+    assert verify(team, key, None).verified
+    _, props = _manifest_props(team)
+    statement = json.loads(base64.b64decode(props["lazaret:approval:1:statement"]))
+    listed = props.get("lazaret:approval:1:findings", "").split()
+    assert sorted(listed) == sorted(statement["findings"])

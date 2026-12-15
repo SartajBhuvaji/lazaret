@@ -45,7 +45,8 @@ class ConsumerPolicy(BaseModel):
     forbid_warnings: list[str] = Field(default_factory=list)
     # Each warning needs this many distinct recorded approvers.
     min_approvers: int = Field(default=0, ge=0)
-    # Only approvals signed with the approver's own key count (gate in team mode).
+    # Only approvals signed with the approver's own key count (gate in team mode), and
+    # every warning needs at least one of them, however low min_approvers is.
     signed_approvals: bool = False
     # These steps must have passed, not merely warned (for example gpu-test, where a
     # warning can mean it did not apply).
@@ -69,12 +70,24 @@ class ConsumerPolicy(BaseModel):
             )
         for key in [*self.approver_keys.values(), *self.status_keys]:
             keys.check_public(key)
+        people = {k.strip().lower() for k in self.approver_keys}
+        if self.signed_approvals and self.min_approvers > len(people):
+            raise ValueError(
+                f"min_approvers is {self.min_approvers} but approver_keys has keys for "
+                f"{len(people)} people: no warning could ever have enough signed approvals"
+            )
         status_rules = self.max_status_age_days, self.max_rescan_age_days
         if (self.require_rescan or any(r is not None for r in status_rules)) and not (
             self.status_keys
         ):
             raise ValueError("status rules need status_keys: whose status records count")
         return self
+
+    @property
+    def needed_approvers(self) -> int:
+        """Distinct approvers each warning needs: min_approvers, and with signed
+        approvals at least one, so turning them on always asks for a signature."""
+        return max(self.min_approvers, 1) if self.signed_approvals else self.min_approvers
 
     @property
     def checks_status(self) -> bool:
@@ -100,9 +113,11 @@ def approval_verifies(
     label: str,
     repo_id: str,
     commit: str,
+    findings: frozenset[str] = frozenset(),
 ) -> bool:
     """Whether approval ``number`` carries a statement signed by the key the consumer
-    holds for its approver, about this repo, commit and run, covering ``label``."""
+    holds for its approver, about this repo, commit and run, covering ``label`` and every
+    one of its ``findings`` (the identities the manifest lists for that warning)."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
@@ -132,7 +147,11 @@ def approval_verifies(
     covers = label in (body.get("checks") or []) or (
         not body.get("covers") and bool(digest) and body.get("warnings_digest") == digest
     )
-    return same and covers
+    # The approver must have seen every finding of the warning as it is now: a signature
+    # over some of them, or over others, does not cover it.
+    signed = body.get("findings") or []
+    exact = isinstance(signed, list) and findings <= {str(f) for f in signed}
+    return same and covers and exact
 
 
 def check(
@@ -162,7 +181,15 @@ def check(
         if label in policy.forbid_warnings:
             problems.append(f"warning {label} is forbidden by the policy")
 
-    if policy.min_approvers or policy.signed_approvals:
+    # The finding identities the signed manifest lists for each warning.
+    findings: dict[str, set[str]] = {label: set() for label in warnings}
+    for name, value in props.items():
+        if name.startswith("lazaret:finding:"):
+            label = str(value).split(": ", 1)[0]
+            findings.setdefault(label, set()).add(name.removeprefix("lazaret:finding:"))
+
+    needed = policy.needed_approvers
+    if needed:
         if policy.signed_approvals and props.get("lazaret:approvals_mode") != "team":
             problems.append(
                 "approvals were not signed with approver keys (the gate was not in team mode)"
@@ -175,20 +202,26 @@ def check(
         }
         for number in numbers:
             base = f"lazaret:approval:{number}"
-            who = props.get(f"{base}:by", "")
+            who = str(props.get(f"{base}:by", "")).strip().lower()
             for label in props.get(f"{base}:covers", "").split():
                 if policy.signed_approvals and not approval_verifies(
-                    policy, props, number, label, repo_id, commit
+                    policy,
+                    props,
+                    number,
+                    label,
+                    repo_id,
+                    commit,
+                    frozenset(findings[label]) if label in findings else frozenset(),
                 ):
                     continue
                 if label in approvers and who:
                     approvers[label].add(who)
         for label, people in sorted(approvers.items()):
-            if len(people) < policy.min_approvers:
+            if len(people) < needed:
                 signed = " signed" if policy.signed_approvals else ""
                 problems.append(
                     f"warning {label} has {len(people)}{signed} approver(s), the policy "
-                    f"needs {policy.min_approvers}"
+                    f"needs {needed}"
                 )
 
     for step in policy.passed_steps:

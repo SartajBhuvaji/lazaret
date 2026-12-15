@@ -695,8 +695,17 @@ it. A manifest from before a rule's data was recorded fails that rule.
 `signed_approvals` checks each approval itself. The manifest carries every signed
 approval's statement and signature; verify checks the signature with the key your policy
 holds for that approver, and that the statement names this repo, commit and run, the
-approver it is recorded under, and the warning it is counted for. The gate's own
-`signed: true` is not taken on trust, so `signed_approvals` needs `approver_keys`.
+approver it is recorded under, the warning it is counted for, and every finding identity
+the manifest lists for that warning (a signature over some of them, or others, does not
+count). The gate's own `signed: true` is not taken on trust, so `signed_approvals` needs
+`approver_keys`.
+
+With `signed_approvals`, every warning needs at least one verified signature even when
+`min_approvers` is left at 0; `min_approvers` can raise that. A signature that does not
+check, a missing statement or signature, and an approver you hold no key for never
+count, and each person counts once per warning. A model with no warnings needs no
+approval. A policy whose `min_approvers` is more than the people in `approver_keys` is
+refused when it is read, since it could never be met.
 
 ### Revocation and status records
 

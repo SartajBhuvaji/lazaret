@@ -105,9 +105,16 @@ def signed_off_findings(manifest: Path) -> set[str]:
     them. Manifests from before finding identities have none, so every warning a rescan
     raises on such a model goes back for review."""
     data = json.loads(manifest.read_text(encoding="utf-8"))
+    props = _props(data)
+    # In team mode an approval counted at the gate only with a valid signature; one that
+    # did not is no sign-off here either.
+    team = props.get("lazaret:approvals_mode") == "team"
     found: set[str] = set()
-    for name, value in _props(data).items():
+    for name, value in props.items():
         if name.startswith(APPROVAL_PREFIX) and name.endswith(":findings"):
+            base = name.removesuffix(":findings")
+            if team and props.get(f"{base}:signed") != "true":
+                continue
             found.update(value.split())
     return found
 

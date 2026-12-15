@@ -265,3 +265,17 @@ def test_cli_rescan(tmp_path: Path, key: Path, promoted: Path, fake_sandbox: Fak
     result = CliRunner().invoke(app, [*base, *args])
     assert result.exit_code == 1
     assert "New warnings since promotion" in result.stdout
+
+
+def test_in_team_mode_only_signed_approvals_sign_off_findings(tmp_path: Path) -> None:
+    manifest = tmp_path / "lazaret.cdx.json"
+    properties = [
+        {"name": "lazaret:approvals_mode", "value": "team"},
+        {"name": "lazaret:approval:1:findings", "value": "aa"},
+        {"name": "lazaret:approval:1:signed", "value": "true"},
+        {"name": "lazaret:approval:2:findings", "value": "bb"},
+        {"name": "lazaret:approval:2:signed", "value": "false"},
+    ]
+    manifest.write_text(json.dumps({"properties": properties}), encoding="utf-8")
+    # An approval whose signature did not check at promotion signs nothing off.
+    assert signed_off_findings(manifest) == {"aa"}
