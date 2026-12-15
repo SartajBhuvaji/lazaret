@@ -29,7 +29,7 @@ from typing import Any
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import HubClient, HubError, resolve_url
 from lazaret_ml.paths import linked_part
-from lazaret_ml.runs import Check, PinnedFile, Reason, RunState, Status, reason_for
+from lazaret_ml.runs import Check, Fact, PinnedFile, Reason, RunState, Status, reason_for
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError, TaskOutput
 from lazaret_ml.sandbox.monitor import MonitorReport, blind_reason, findings, summary
 from lazaret_ml.steps.resolve import TRAINING_LOG_KIND
@@ -58,6 +58,8 @@ class _Outcome:
     routine: bool = False
     # Why it failed or warned, when the detail alone does not say (see runs.reason_for).
     reason: Reason | None = None
+    # Further independent facts with their own severity (runs.Fact).
+    facts: list[Fact] = field(default_factory=list)
 
     def check(self, name: str) -> Check:
         shortened = any(item not in self.detail for item in self.items)
@@ -69,6 +71,7 @@ class _Outcome:
             items=items,
             routine=self.routine,
             reason=self.reason or reason_for(name, self.status, self.detail, self.routine),
+            facts=list(self.facts),
         )
 
 

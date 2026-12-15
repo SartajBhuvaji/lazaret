@@ -45,7 +45,7 @@ from typing import Any
 
 from lazaret_ml import findings as identities
 from lazaret_ml.config import Config
-from lazaret_ml.runs import PinnedFile, Reason, RunState, Status
+from lazaret_ml.runs import Fact, PinnedFile, Reason, RunState, Status
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.sandbox.monitor import MonitorReport, Programs, blind_reason, findings, summary
 from lazaret_ml.steps.download import _monitor_sees, _Outcome, _selftest_outcome, listed
@@ -549,24 +549,10 @@ def _accept_onnx_gaps(report: ScanReport, left_out: set[str], runtime_ops: set[s
 def _scanner_outcome(report: ScanReport, quiet: set[str] | None = None) -> _Outcome:
     """The check for one scanner. Warnings on ``quiet`` files (never promoted) are notes.
 
-    An error fails the check. A failing finding from the same scan is kept beside it, and
-    makes the reason a finding: the scanner did find something, even if it could not
-    finish, and the error must not hide that."""
-    if report.errors:
-        errors = "scanner error: " + "; ".join(report.errors[:3])
-        failing = list(
-            dict.fromkeys(f"{f.path}: {f.message}" for f in report.findings if f.level == "fail")
-        )
-        if failing:
-            shown = failing[:MAX_FINDINGS]
-            return _Outcome(
-                Status.FAILED,
-                f"{report.scanner} {report.version}; {len(failing)} failing finding(s): "
-                f"{listed(shown)}; also {errors}",
-                items=failing,
-                reason=Reason.FINDING,
-            )
-        return _Outcome(Status.FAILED, errors, reason=Reason.SCANNER_ERROR)
+    A scan can find something and also fail to finish. Both are kept: an error always
+    fails the check, and the findings stay beside it as their own fact at their own
+    severity, so a warning is still a detection but never becomes a blocking finding, and
+    a failing finding still counts as one without hiding the error."""
     by_level: dict[str, list[Finding]] = {"fail": [], "warn": [], "info": []}
     for finding in report.findings:
         level = finding.level
@@ -574,22 +560,48 @@ def _scanner_outcome(report: ScanReport, quiet: set[str] | None = None) -> _Outc
             level = "info"
         by_level[level].append(finding)
     head = f"{report.scanner} {report.version}, {len(report.scanned)} file(s) scanned"
-    for level, status in (("fail", Status.FAILED), ("warn", Status.WARNING)):
-        found = by_level[level]
-        if found:
-            # Decided over every finding; only the lines kept are capped. What is cut is
-            # summed up in a last line with a digest, so the identities still tell a
-            # different set of findings apart.
-            lines = list(dict.fromkeys(f"{f.path}: {f.message}" for f in found))
-            if len(lines) > MAX_FINDINGS:
-                cut = lines[MAX_FINDINGS:]
-                digest = hashlib.sha256("\n".join(cut).encode()).hexdigest()[:16]
-                lines = [*lines[:MAX_FINDINGS], f"{len(cut)} more finding(s), digest {digest}"]
-            noun = "failing" if level == "fail" else "warning"
-            counted = f"{head}; {len(found)} {noun} finding(s)"
+    found_level, found_status = next(
+        (
+            (lv, st)
+            for lv, st in (("fail", Status.FAILED), ("warn", Status.WARNING))
+            if by_level[lv]
+        ),
+        (None, None),
+    )
+    lines: list[str] = []
+    summary = ""
+    if found_level is not None:
+        # Decided over every finding; only the lines kept are capped. What is cut is
+        # summed up in a last line with a digest, so the identities still tell a
+        # different set of findings apart.
+        lines = list(dict.fromkeys(f"{f.path}: {f.message}" for f in by_level[found_level]))
+        if len(lines) > MAX_FINDINGS:
+            cut = lines[MAX_FINDINGS:]
+            digest = hashlib.sha256("\n".join(cut).encode()).hexdigest()[:16]
+            lines = [*lines[:MAX_FINDINGS], f"{len(cut)} more finding(s), digest {digest}"]
+        noun = "failing" if found_level == "fail" else "warning"
+        summary = f"{len(by_level[found_level])} {noun} finding(s): {listed(lines)}"
+    if report.errors:
+        errors = "scanner error: " + "; ".join(report.errors[:3])
+        if found_status is Status.FAILED:
             return _Outcome(
-                status, f"{counted}: {listed(lines)}", items=lines, reason=Reason.FINDING
+                Status.FAILED,
+                f"{head}; {summary}; also {errors}",
+                items=lines,
+                reason=Reason.FINDING,
+                facts=[Fact(reason=Reason.SCANNER_ERROR, status=Status.FAILED)],
             )
+        if found_status is Status.WARNING:
+            return _Outcome(
+                Status.FAILED,
+                f"{errors}; also {summary}",
+                items=lines,
+                reason=Reason.SCANNER_ERROR,
+                facts=[Fact(reason=Reason.FINDING, status=Status.WARNING)],
+            )
+        return _Outcome(Status.FAILED, errors, reason=Reason.SCANNER_ERROR)
+    if found_status is not None:
+        return _Outcome(found_status, f"{head}; {summary}", items=lines, reason=Reason.FINDING)
     info = f"; {len(by_level['info'])} note(s)" if by_level["info"] else ""
     return _Outcome(Status.PASSED, f"{head}, nothing found{info}")
 

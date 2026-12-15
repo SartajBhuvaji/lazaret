@@ -280,13 +280,21 @@ def assess(
     found: list[dict[str, str]] = []
     for step_id in steps:
         for check in run.step(step_id).checks:
-            label = f"{step_id}/{check.name}: {check.detail[:DETAIL_CHARS]}"
-            kind = check.why()
-            if kind is None:
+            held = check.reasons()
+            if not held:
                 continue
-            status = "failed" if check.status is Status.FAILED else "warned"
-            (failed if status == "failed" else warned).append(label)
-            found.append({"check": f"{step_id}/{check.name}", "status": status, "kind": kind.value})
+            label = f"{step_id}/{check.name}: {check.detail[:DETAIL_CHARS]}"
+            (failed if check.status is Status.FAILED else warned).append(label)
+            # One reason per fact, each at its own severity: a scanner that warned and
+            # could not finish gives a warned finding and a failed scanner error.
+            for kind, severity in held:
+                found.append(
+                    {
+                        "check": f"{step_id}/{check.name}",
+                        "status": "failed" if severity is Status.FAILED else "warned",
+                        "kind": kind.value,
+                    }
+                )
     return classify(found, run.stopped is not None), failed, warned, found
 
 
@@ -328,18 +336,33 @@ def category(defence: str, held: bool, outcome_: dict[str, Any]) -> str | None:
 _UNFINISHED = frozenset({Reason.SCANNER_ERROR, Reason.ERROR, Reason.SETUP})
 
 
+# Per-scanner verdicts that count as a catch, and as an error. A scanner that found
+# something and could not finish is both ("blocked+error", "flagged+error").
+CAUGHT_VERDICTS = frozenset({"blocked", "flagged", "blocked+error", "flagged+error"})
+ERROR_VERDICTS = frozenset({"error", "blocked+error", "flagged+error"})
+
+
 def scanner_verdicts(run: RunState) -> dict[str, str]:
     found: dict[str, str] = {}
     checks = {c.name: c for c in run.step("scan").checks}
     coverage = checks["coverage"].detail if "coverage" in checks else ""
     for scanner in SCANNERS:
         check = checks.get(scanner.name)
-        if check is None or (check.status is not Status.PASSED and check.why() is Reason.NOT_RUN):
+        held = check.reasons() if check is not None else []
+        kinds = {kind for kind, _ in held}
+        finding = [severity for kind, severity in held if kind is Reason.FINDING]
+        caught = "blocked" if Status.FAILED in finding else "flagged" if finding else ""
+        errored = bool(kinds & _UNFINISHED)
+        if check is None or (held and kinds == {Reason.NOT_RUN}):
             found[scanner.name] = "not run"
         elif check.detail == "no files for this scanner":
             found[scanner.name] = "n/a"
-        elif check.status is not Status.PASSED and check.why() in _UNFINISHED:
+        elif caught and errored:
+            found[scanner.name] = f"{caught}+error"
+        elif errored:
             found[scanner.name] = "error"
+        elif caught:
+            found[scanner.name] = caught
         elif check.status is Status.FAILED:
             found[scanner.name] = "blocked"
         elif check.status is Status.WARNING:
@@ -399,24 +422,29 @@ def run_sample(
     run_template(run, config, hub, sandbox, quarantine, work / "templates")
     run_rebuild(run, sandbox, quarantine)
     seconds = time.monotonic() - start
-    result, failed, warned, found = assess(run, CORPUS_STEPS)
     promoted = payload_promoted(run, quarantine) if hub.meta.get("marker") else None
-    held = caught(hub.meta["defence"], result, promoted)
+    return {**score(run, hub.meta, promoted), "seconds": round(seconds, 1)}
+
+
+def score(run: RunState, meta: dict[str, Any], promoted: bool | None) -> dict[str, Any]:
+    """A corpus sample's stored result, from its run and its ``meta`` (id, class,
+    defence): what :func:`run_sample` writes, without the timing."""
+    result, failed, warned, found = assess(run, CORPUS_STEPS)
+    held = caught(meta["defence"], result, promoted)
     sample_outcomes = outcomes(result, found, promoted)
     return {
-        "id": hub.meta["id"],
-        "class": hub.meta["class"],
-        "defence": hub.meta["defence"],
+        "id": meta["id"],
+        "class": meta["class"],
+        "defence": meta["defence"],
         "outcome": result,
         "caught": held,
-        "category": category(hub.meta["defence"], held, sample_outcomes),
+        "category": category(meta["defence"], held, sample_outcomes),
         "outcomes": sample_outcomes,
         "reasons": found,
         "payload_promoted": promoted,
         "scanners": scanner_verdicts(run),
         "failed": failed,
         "warned": warned,
-        "seconds": round(seconds, 1),
     }
 
 
@@ -466,8 +494,8 @@ def summarise(results: list[dict[str, Any]]) -> dict[str, Any]:
             if verdict in ("n/a", "not run"):
                 continue
             row[name]["read"] += 1
-            row[name]["caught"] += int(verdict in ("blocked", "flagged"))
-            row[name]["errors"] += int(verdict == "error")
+            row[name]["caught"] += int(verdict in CAUGHT_VERDICTS)
+            row[name]["errors"] += int(verdict in ERROR_VERDICTS)
     clean = [r for r in results if r["defence"] == "pass"]
     by_category = {c: [r["id"] for r in attacks if r["category"] == c] for c in CATEGORIES}
     return {

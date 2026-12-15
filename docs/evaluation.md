@@ -28,7 +28,14 @@ records why, as a reason code set by the step that built it (`finding`, `policy`
 downstream of another failure and is never counted as a cause of its own. `error` is a
 check that did not finish (a timeout, a crash, a malformed result), and a check a step
 gave no reason is `error` too, so only what a step marks a finding ever counts as one.
-The wording of a check is read only for results stored before reasons were recorded. Each sample keeps two
+The wording of a check is read only for results stored before reasons were recorded.
+A scanner can find something and also fail to finish its scan. Both are kept: the check
+fails, and its stored `reasons` list one entry for each, at its own severity (a warning
+stays `warned`), so the sample counts as detected and as a scanner error, and a warning
+never becomes a blocking finding. The per-scanner column for such a scanner is
+`flagged+error` or `blocked+error`, counted both as a catch and as an error. The results
+schema is unchanged: older files never had more than one reason per check, and rescoring
+them does not invent the second fact they did not record. Each sample keeps two
 questions apart: what happened (`outcomes`: `detected`, `blocked_by_finding`, `refused`,
 `refused_by`, `neutralised`) and whether the defence it expects held (`caught`). Each
 attack is in exactly one category: held, refused but not held, flagged for sign-off but

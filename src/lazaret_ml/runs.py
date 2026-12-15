@@ -200,6 +200,16 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
 
+class Fact(_Model):
+    """One more thing a check found, beside its own reason, with its own severity. A
+    scanner that found something and also could not finish its scan has both: the
+    finding (failing or a warning) and the error are each kept, and neither hides the
+    other. The check's status is still the one gate decision."""
+
+    reason: Reason
+    status: Status  # FAILED or WARNING: how this fact would rate on its own
+
+
 class Check(_Model):
     name: str
     status: Status = Status.PENDING
@@ -215,6 +225,8 @@ class Check(_Model):
     # Why it failed or warned, set by the step when it builds the check. None on checks
     # built before reasons were recorded, or built from a bare detail: see why().
     reason: Reason | None = None
+    # Further independent facts, each with its own reason and severity (see Fact).
+    facts: list[Fact] = Field(default_factory=list)
 
     def why(self) -> Reason | None:
         """The check's reason: the one recorded, else from its status and detail."""
@@ -224,6 +236,14 @@ class Check(_Model):
             return self.reason
         # A check stored before reasons were recorded; new checks always carry one.
         return legacy_reason_for(self.name, self.status, self.detail, self.routine)
+
+    def reasons(self) -> list[tuple[Reason, Status]]:
+        """Every reason the check holds, each with its own severity: its own reason at the
+        check's status first, then its facts. Empty for a check that passed."""
+        own = self.why()
+        if own is None:
+            return []
+        return [(own, self.status), *((f.reason, f.status) for f in self.facts)]
 
     def label(self, step_id: str) -> str:
         return f"{step_id}/{self.name}"

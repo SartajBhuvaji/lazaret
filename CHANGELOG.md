@@ -12,6 +12,11 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A scanner that found something and also could not finish kept only one of the two: a
+  warning was dropped behind the error, and a failing finding hid the error. Checks now
+  carry each fact with its own reason and severity. The gate still fails the check; the
+  benchmark counts the sample as detected and as a scanner error, a warning stays a
+  warning, and the per-scanner columns show `flagged+error` or `blocked+error`.
 - A scanner that found something and also could not finish its scan was recorded as a
   scanner error only, so the finding was lost from the check and the benchmark. The
   failing findings are now kept beside the error and the check counts as a finding. The
