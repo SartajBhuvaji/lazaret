@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-15
+
 ### Fixed
 
 - An unfinished promotion could lose its plan: a retry that failed before writing (no
