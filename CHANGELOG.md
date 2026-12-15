@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.50.2] - 2026-12-15
+
 ### Changed
 
 - CI runs once after a merge instead of twice: the release workflow now runs the CI
