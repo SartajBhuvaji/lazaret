@@ -776,7 +776,8 @@ def _rescans(result: Any) -> list[Any]:  # noqa: ANN401 - trust.rescan.Rescan
     A scanner gets an entry only if it ran, with the verified files it read; one that had
     no files here is left out, so it can never stand as a clean rescan. Lazaret's own
     checks (file roles, headers, coverage, ...) are entries of kind ``check``, never
-    evidence that a scanner ran. Each entry's result comes from the check's reasons, every
+    evidence that a scanner ran; one that passed with nothing to apply to (its recorded
+    reason says so) is left out too, so it cannot clear an earlier finding. Each entry's result comes from the check's reasons, every
     fact included: a finding beside an error is a finding, marked incomplete."""
     from lazaret_ml.runs import Reason
     from lazaret_ml.steps.scanners import SCANNERS
@@ -792,6 +793,8 @@ def _rescans(result: Any) -> list[Any]:  # noqa: ANN401 - trust.rescan.Rescan
         is_scanner = check.name in scanner_names
         if is_scanner and check.name not in result.scanners:
             continue  # it had nothing to scan, so it says nothing
+        if check.status is Status.PASSED and check.reason is Reason.INAPPLICABLE:
+            continue  # it had nothing to apply to, so it says nothing
         kinds = {kind for kind, _ in check.reasons()}
         adverse = bool(kinds & {Reason.FINDING, Reason.POLICY})
         unfinished = bool(kinds - {Reason.FINDING, Reason.POLICY})

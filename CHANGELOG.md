@@ -42,6 +42,15 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A clean rescan entry counted for `require_rescan` whatever files it listed, and a later
+  clean rescan of other files cleared a finding. Entries now count only if they list
+  verified files, each once, and every file the gate's coverage rule has that scanner
+  read, plus the files the finding came from; each finding is tracked on its own.
+- A record a few minutes ahead of the clock could hold a rescan further ahead still.
+  Each time is now held to the verifying clock with the five-minute allowance.
+- A clean run of one of Lazaret's own checks could not clear that check's earlier
+  finding. It now does, when it finished; a check that had nothing to apply to is left
+  out of status records.
 - Status records could not tell a scanner that had nothing to scan from one that ran
   clean, so an inapplicable scanner met `require_rescan`. Rescan entries now record
   whether they come from a scanner or from one of Lazaret's own checks and which verified

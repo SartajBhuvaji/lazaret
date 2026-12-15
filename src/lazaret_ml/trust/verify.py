@@ -40,7 +40,7 @@ import hashlib
 import json
 import re
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -437,16 +437,20 @@ def check_status(
             f"allows {policy.max_status_age_days}"
         )
     for scanner in policy.require_rescan:
+        if not must_read(scanner, promoted_files):
+            soft.append(
+                f"Lazaret has {scanner} read none of these files, so no rescan by it can count"
+            )
+            continue
         rescan = _latest(dated, promoted_files, scanner)
         if rescan is None:
             soft.append(f"no trusted rescan by {scanner} of these files")
             continue
         if rescan.result == "finding":
             continue  # already a failure above, until a later clean rescan clears it
-        problem = rescan.evidence()
-        if problem:
-            if rescan.result == "error":
-                problem = f"the rescan by {scanner} did not complete: {rescan.detail}"
+        if rescan.result == "error":
+            soft.append(f"the rescan by {scanner} did not complete: {rescan.detail}")
+        elif problem := _scan_problem(rescan, promoted_files):
             soft.append(problem)
         since = now - rescan.at.astimezone(UTC)
         if policy.max_rescan_age_days is not None and since > timedelta(
@@ -482,32 +486,97 @@ def _entries(
     return sorted(seen.values(), key=lambda r: (r.at.astimezone(UTC), _SEVERITY[r.result]))
 
 
+def must_read(scanner: str, promoted_files: dict[str, str]) -> set[str]:
+    """The promoted files a rescan by ``scanner`` has to read: those whose role (as the
+    rescan reads it, from the path) the scan step's coverage rule names that scanner for.
+    Empty for a scanner Lazaret does not run, or one with nothing it must read here."""
+    from lazaret_ml.steps.resolve import file_role
+    from lazaret_ml.steps.scan import REQUIRED
+    from lazaret_ml.steps.scanners import SCANNERS
+
+    if scanner not in {s.name for s in SCANNERS}:
+        return set()
+    return {
+        path
+        for path in promoted_files
+        if scanner in REQUIRED.get(file_role(path, True, ["*"])[0], ())
+    }
+
+
+def _role(rescan: status.Rescan) -> str:
+    """ "scanner" or "check". An entry from before kinds were recorded is a scanner's if
+    it names one of Lazaret's scanners: those were the only scanner entries written."""
+    if rescan.kind is not None:
+        return rescan.kind
+    from lazaret_ml.steps.scanners import SCANNERS
+
+    return "scanner" if rescan.scanner in {s.name for s in SCANNERS} else "check"
+
+
+def _scan_problem(
+    rescan: status.Rescan, promoted_files: dict[str, str], also: Iterable[str] = ()
+) -> str | None:
+    """Why a clean scanner entry is not evidence that the scanner read these files, or
+    None. It must list only verified files, each once, and every file the scanner has to
+    read (:func:`must_read`), plus ``also``: the files an earlier finding came from."""
+    problem = rescan.evidence()
+    if problem:
+        return problem
+    if rescan.kind != "scanner" or rescan.scanned is None:
+        return f"{rescan.scanner} is not a scanner"
+    listed = rescan.scanned
+    name = rescan.scanner
+    if len(set(listed)) != len(listed):
+        return f"the rescan by {name} lists a file more than once"
+    unknown = sorted(set(listed) - set(promoted_files))
+    if unknown:
+        return f"the rescan by {name} lists files not in this promotion: {', '.join(unknown[:5])}"
+    needed = must_read(name, promoted_files)
+    if not needed:
+        return f"Lazaret has {name} read none of these files, so no rescan by it can count"
+    missing = sorted((needed | set(also)) - set(listed))
+    if missing:
+        return f"the rescan by {name} did not read {', '.join(missing[:5])}"
+    return None
+
+
+def _clears(clean: status.Rescan, finding: status.Rescan, promoted_files: dict[str, str]) -> bool:
+    """Whether ``clean`` (same role and name, from a correctly dated record) resolves
+    ``finding``: strictly later, and complete. A scanner's must read every file it has
+    to and every file the finding's scan read; an entry that does not say what the
+    finding's scan read needs a complete scan, which :func:`_scan_problem` asks for
+    anyway. A check's must be an explicit check entry that ran to the end."""
+    if clean.at.astimezone(UTC) <= finding.at.astimezone(UTC):
+        return False
+    if _role(finding) == "check":
+        return clean.kind == "check" and clean.evidence() is None
+    affected = set(finding.scanned or []) & set(promoted_files)
+    return _scan_problem(clean, promoted_files, affected) is None
+
+
 def _active_findings(
     trusted: list[tuple[str, status.StatusRecord]],
     dated: list[tuple[str, status.StatusRecord]],
     promoted_files: dict[str, str],
 ) -> list[str]:
     """Findings from trusted rescans of these files that nothing has cleared, whatever
-    the policy requires. A finding stands until a later clean rescan by the same
-    scanner, from a correctly dated record, shows that scanner completed its work on
-    these files. An error, a skipped scanner or a scan of other files clears nothing,
-    and a finding from a wrongly dated record still counts."""
+    the policy requires. Each finding stands on its own until a later clean entry by the
+    same scanner (or the same one of Lazaret's checks), from a correctly dated record,
+    shows complete work on every file it concerns (:func:`_clears`). An error, a skip, a
+    tie, a partial scan or a scan of other files clears nothing, a later finding never
+    replaces an earlier one, and a finding from a wrongly dated record still counts."""
     valid = {r.model_dump_json() for r in _entries(dated, promoted_files)}
-    active: dict[tuple[bool, str], status.Rescan] = {}
+    active: dict[tuple[str, str], list[status.Rescan]] = {}
     for rescan in _entries(trusted, promoted_files):
-        key = (rescan.is_scanner, rescan.scanner)
+        key = (_role(rescan), rescan.scanner)
         if rescan.result == "finding":
-            active[key] = rescan
-        elif (
-            key in active
-            and rescan.model_dump_json() in valid
-            and rescan.evidence() is None
-            and rescan.at > active[key].at
-        ):
-            del active[key]
+            active.setdefault(key, []).append(rescan)
+        elif rescan.result == "clean" and rescan.model_dump_json() in valid and active.get(key):
+            active[key] = [f for f in active[key] if not _clears(rescan, f, promoted_files)]
     return [
         f"the rescan by {r.scanner} found: {r.detail or 'a finding'} ({r.at.isoformat()})"
-        for r in active.values()
+        for found in active.values()
+        for r in found
     ]
 
 
@@ -516,7 +585,9 @@ def _latest(
 ) -> status.Rescan | None:
     """The newest correctly dated rescan of these files by ``scanner`` itself (not one of
     Lazaret's own checks of that name)."""
-    found = [r for r in _entries(dated, promoted_files) if r.scanner == scanner and r.is_scanner]
+    found = [
+        r for r in _entries(dated, promoted_files) if r.scanner == scanner and _role(r) == "scanner"
+    ]
     return found[-1] if found else None
 
 

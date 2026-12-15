@@ -235,7 +235,7 @@ def rescan(scanner: str, result: str, at: datetime = NOW, *, legacy: bool = Fals
 
 
 RESCANNED = ConsumerPolicy(
-    status_keys=[GATE_PUBLIC], require_rescan=["modelscan"], max_rescan_age_days=7
+    status_keys=[GATE_PUBLIC], require_rescan=["modelaudit"], max_rescan_age_days=7
 )
 
 
@@ -244,20 +244,20 @@ def test_a_required_rescan_must_be_there_recent_and_clean(
 ) -> None:
     publish(tmp_path, promoted)
     assert (
-        "no trusted rescan by modelscan"
+        "no trusted rescan by modelaudit"
         in status_check(verify(tmp_path, key, promoted, RESCANNED))[1]
     )
-    publish(tmp_path, promoted, rescans=[rescan("modelscan", "clean", NOW - timedelta(days=9))])
+    publish(tmp_path, promoted, rescans=[rescan("modelaudit", "clean", NOW - timedelta(days=9))])
     assert (
-        "the rescan by modelscan is 9 day(s) old"
+        "the rescan by modelaudit is 9 day(s) old"
         in status_check(verify(tmp_path, key, promoted, RESCANNED))[1]
     )
-    publish(tmp_path, promoted, rescans=[rescan("modelscan", "clean")])
+    publish(tmp_path, promoted, rescans=[rescan("modelaudit", "clean")])
     assert verify(tmp_path, key, promoted, RESCANNED).verified
-    publish(tmp_path, promoted, rescans=[rescan("modelscan", "finding")])
+    publish(tmp_path, promoted, rescans=[rescan("modelaudit", "finding")])
     report = verify(tmp_path, key, promoted, RESCANNED, report_only=True)
     assert not report.verified  # a trusted finding fails even in report mode
-    assert "the rescan by modelscan found" in status_check(report)[1]
+    assert "the rescan by modelaudit found" in status_check(report)[1]
 
 
 def test_a_rescan_of_other_files_says_nothing_about_these(
@@ -265,9 +265,9 @@ def test_a_rescan_of_other_files_says_nothing_about_these(
 ) -> None:
     _, _, files = folder_hashes(promoted)
     other = {**files, "model.safetensors": "f" * 64}
-    publish(tmp_path, promoted, files=other, rescans=[rescan("modelscan", "clean")])
+    publish(tmp_path, promoted, files=other, rescans=[rescan("modelaudit", "clean")])
     detail = status_check(verify(tmp_path, key, promoted, RESCANNED))[1]
-    assert "no trusted rescan by modelscan of these files" in detail
+    assert "no trusted rescan by modelaudit of these files" in detail
 
 
 def test_rescans_carry_forward_and_a_taken_number_is_skipped(

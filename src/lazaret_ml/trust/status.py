@@ -76,35 +76,33 @@ class Rescan(BaseModel):
     detail: str = ""
     run_id: str = ""  # the run that rescanned
     # "scanner": a scanner that ran. "check": one of Lazaret's own checks (file roles,
-    # headers, coverage, ...), which is never evidence that a named scanner ran.
+    # headers, coverage, ...), which is never evidence that a named scanner ran. A check
+    # that had nothing to apply to is left out, as is a scanner with nothing to read.
     kind: Literal["scanner", "check"] | None = None
     # The verified files the scanner read, among the record's ``files``.
     scanned: list[str] | None = None
     # The scanner found something and also could not finish its scan.
     incomplete: bool | None = None
 
-    @property
-    def is_scanner(self) -> bool:
-        """Whether this entry can speak for the scanner it names. An older entry has no
-        kind; it may be a scanner, so its findings count, but see :meth:`evidence`."""
-        return self.kind != "check"
-
     def evidence(self) -> str | None:
-        """Why this clean entry does not show its scanner completed applicable work on
-        the record's files, or None when it does."""
+        """Why this clean entry does not show, by itself, that it completed its work, or
+        None when it does. A scanner's entry must also have read the right files: the
+        consumer checks that against the files it verified (trust.verify)."""
         if self.result != "clean":
             return f"the rescan by {self.scanner} did not complete cleanly"
-        if self.kind is None or self.scanned is None:
+        if self.kind is None:
             return (
                 f"the clean rescan by {self.scanner} predates records of what each scanner "
                 "read, so it may have had nothing to scan: rescan again"
             )
-        if self.kind != "scanner":
-            return f"{self.scanner} is not a scanner"
-        if not self.scanned:
-            return f"{self.scanner} had no files to scan here"
         if self.incomplete:
             return f"the rescan by {self.scanner} did not finish"
+        if self.kind == "check":
+            return None
+        if self.scanned is None:
+            return f"the rescan by {self.scanner} does not say which files it read"
+        if not self.scanned:
+            return f"{self.scanner} had no files to scan here"
         return None
 
 
@@ -185,14 +183,24 @@ def _utc(now: datetime) -> datetime:
 
 
 def dating_problems(record: StatusRecord, now: datetime) -> list[str]:
-    """Why ``record`` is wrongly dated against ``now``: dated ahead of it by more than
-    :data:`SKEW`, or with a rescan dated after the record that holds it. A wrongly dated
-    record cannot show freshness or clear a finding; its revocation still counts."""
+    """Why ``record`` is wrongly dated against ``now``: the record, or any rescan in it,
+    dated more than :data:`SKEW` ahead of ``now`` (exactly SKEW ahead is allowed), or a
+    rescan dated more than SKEW after the record that holds it. Each time is compared
+    with ``now`` itself, so the two allowances never add up. A wrongly dated record
+    cannot show freshness or clear a finding; its revocation and findings still count."""
+    clock = _utc(now)
+    issued = record.issued_at.astimezone(UTC)
     problems = []
-    if record.issued_at.astimezone(UTC) > _utc(now) + SKEW:
+    if issued > clock + SKEW:
         problems.append(f"dated {record.issued_at.isoformat()}, ahead of the verifying clock")
     for rescan in record.rescans:
-        if rescan.at.astimezone(UTC) > record.issued_at.astimezone(UTC) + SKEW:
+        at = rescan.at.astimezone(UTC)
+        if at > clock + SKEW:
+            problems.append(
+                f"the rescan by {rescan.scanner} is dated {rescan.at.isoformat()}, ahead of "
+                "the verifying clock"
+            )
+        elif at > issued + SKEW:
             problems.append(f"the rescan by {rescan.scanner} is dated after the record")
     return problems
 

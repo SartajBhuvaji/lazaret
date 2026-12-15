@@ -126,7 +126,7 @@ def test_an_inapplicable_scanner_cannot_meet_a_rescan_requirement(
     publish(tmp_path, promoted, at=now, rescans=entries)
     missing = outcome(tmp_path, key, promoted, required("modelscan"), now)
     assert missing[:2] == (Status.FAILED, Status.WARNING)
-    assert "no trusted rescan by modelscan" in missing[2]
+    assert "Lazaret has modelscan read none of these files" in missing[2]
     # The scanner that did run, on the verified file, meets the requirement.
     assert verify(tmp_path, key, promoted, required("modelaudit"), now=now).verified
 
