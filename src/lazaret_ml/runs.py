@@ -593,6 +593,24 @@ class RunState(_Model):
                 short.append((step_id, check, count))
         return short
 
+    def review_progress(self, required_approvals: int, approvers: Sequence[str]) -> dict[str, Any]:
+        """How far sign-off is, by the same rule the gate uses (:meth:`unsigned`): each
+        warning needs ``required_approvals`` listed people, not necessarily the same ones
+        for every warning. Shown by the UI and ``status --json`` so neither works it out
+        another way."""
+        warnings = self.warnings()
+        short = self.unsigned(required_approvals, approvers)
+        return {
+            "required": required_approvals,
+            "warnings": len(warnings),
+            "signed_off": len(warnings) - len(short),
+            "complete": bool(warnings) and not short,
+            "short": [
+                {"label": check.label(step_id), "approvals": count}
+                for step_id, check, count in short
+            ],
+        }
+
     def promotion_blockers(
         self, required_approvals: int = 1, approvers: Sequence[str] = ()
     ) -> list[str]:

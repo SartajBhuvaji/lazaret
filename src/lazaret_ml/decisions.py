@@ -49,6 +49,7 @@ def run_report(run: RunState, approvals: ApprovalsConfig) -> dict[str, Any]:
     data: dict[str, Any] = run.model_dump(mode="json")
     data["promotable"] = not blockers
     data["blockers"] = blockers
+    data["review"] = run.review_progress(approvals.required, approvals.approvers)
     return data
 
 

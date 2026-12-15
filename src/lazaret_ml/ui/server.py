@@ -210,7 +210,6 @@ class UiApp:
             for step_id, check in run.warnings()
         ]
         report["approvals_required"] = approvals.required
-        report["approvals_counted"] = run.counted_approvers(approvals.approvers)
         report["approver"] = self.approver
         report["now"] = self.now().isoformat()
         report["template_views"] = template_views(run, store.path(run_id).parent / "templates")

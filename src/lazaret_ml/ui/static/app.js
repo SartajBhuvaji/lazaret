@@ -200,7 +200,7 @@ function renderHero(data, steps) {
   } else if (counts.failed && !data.rejected) {
     left.append(el("div", { class: "banner bad", role: "status", text: "Not promotable: a check failed. The run continues so you can see every result." }));
   }
-  const signedOff = data.warnings.length > 0 && data.approvals_counted.length >= data.approvals_required;
+  const signedOff = data.review.complete;  // the gate's own rule, from the server
   const stat = (n, cls, label) => el("div", {}, el("div", { class: "n " + cls, text: n }), label);
   clear($("hero")).append(left, el("div", { class: "stats" },
     el("div", {}, el("div", { class: "n", role: "timer", text: clock(elapsed) }), waiting ? `elapsed, ${clock(waiting)} waiting on review` : "elapsed"),
@@ -224,7 +224,7 @@ function noteFor(step, signedOff) {
 function renderTrack(data, steps) {
   const track = clear($("track"));
   track.hidden = false;
-  const signedOff = data.warnings.length > 0 && data.approvals_counted.length >= data.approvals_required;
+  const signedOff = data.review.complete;  // the gate's own rule, from the server
   STEPS.forEach((id, i) => {
     const step = steps[id];
     const status = step.status;

@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from lazaret_ml.config import SECRET_NAMES, load_settings
-from lazaret_ml.runs import Mode, Status, TemplateRecord
+from lazaret_ml.runs import Check, Mode, Status, TemplateRecord
 from lazaret_ml.steps.template_check import BASE_DIR
 from lazaret_ml.ui.server import TOKEN_HEADER, UiApp, loopback, make_server, side_by_side, state
 from test_decisions import CONFIG, KEY, saved, store
@@ -276,3 +276,37 @@ def test_spawn_runs_without_a_shell(tmp_path: Path) -> None:
     assert process.wait(timeout=30) == 0
     assert log.read_text(encoding="utf-8") == "boom"
     assert isinstance(process, subprocess.Popen)
+
+
+def test_review_progress_follows_the_gate(config: Path) -> None:
+    """Two warnings, each signed off by a different approver: the gate counts each
+    warning on its own, so the run is promotable, and the page must say signed off.
+    The page used to require one person to have signed every warning."""
+    run = saved(config)
+    template = run.step("template")
+    template.checks.append(Check(name="match", status=Status.WARNING, detail="new template"))
+    template.status = Status.WARNING
+    scan_check = run.step("scan").checks[-1]
+    run.sign_off("ana@example.com", "looked", warnings=[("scan", scan_check)])
+    run.sign_off("ben@example.com", "looked", warnings=[("template", template.checks[-1])])
+    store(config).save(run)
+    detail = make_app(config).run(run.run_id)
+    assert detail["promotable"] is True
+    assert detail["review"] == {
+        "required": 1,
+        "warnings": 2,
+        "signed_off": 2,
+        "complete": True,
+        "short": [],
+    }
+    assert "approvals_counted" not in detail
+    script = (Path(__file__).parents[1] / "src/lazaret_ml/ui/static/app.js").read_text("utf-8")
+    assert "approvals_counted" not in script
+    assert script.count("const signedOff = data.review.complete;") == 2
+
+
+def test_review_progress_lists_what_is_short(config: Path) -> None:
+    run = saved(config)
+    detail = make_app(config).run(run.run_id)
+    assert detail["review"]["complete"] is False
+    assert detail["review"]["short"] == [{"label": "scan/modelaudit", "approvals": 0}]
