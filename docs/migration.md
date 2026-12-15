@@ -71,3 +71,30 @@ you; the ones below change behaviour you may rely on.
 - Rebuilt ONNX models must compute the same outputs as the originals on the test
   inputs; a difference fails.
 - The GGUF tensor check says it compares in canonical form.
+
+## Second round of review fixes
+
+- Consumer policies with `signed_approvals: true` now need at least one verified
+  signature for every warning, even with `min_approvers` left at 0. A signature counts
+  only if its statement names every finding the manifest lists for that warning, and
+  approver names are compared without case or surrounding spaces. A policy whose
+  `min_approvers` is more than the people in `approver_keys` is refused when it is read.
+  A model with no warnings is not affected.
+- Approvals are tied to the finding identities they saw. An approval recorded before
+  identities existed still covers its warning as before; one recorded with identities
+  no longer covers a warning whose findings changed since. Sign it off again.
+- Failed and warned checks record a reason code where they are built, including the new
+  `error` (the check did not finish). A check with no reason counts as `error`, never as
+  a finding. Results files and runs from before reason codes are still read by their
+  wording; scoring the committed corpus results that way changes none of them.
+- `rescan --record` signs the hashes of the copy it verified and scanned and no longer
+  downloads the model twice. A folder that does not verify gets no record. A policy
+  refusal is recorded as a `finding`, a check that could not finish as an `error`. A
+  status store that cannot be read is now an error, not an empty folder.
+- A rescan in team mode treats only the findings of signed approvals as signed off.
+- The weight diff's lineage verdict now needs enough coverage, by count and by bytes,
+  of both the model and the base.
+- ONNX load results carry `error_code`, onnxruntime's status code, beside the error.
+- An unfinished promotion is kept across outages and restarts and finished with its
+  signed plan. `--new-attempt` is refused when the run's evidence or approvals no longer
+  match the current config; the first attempt stays on record.
