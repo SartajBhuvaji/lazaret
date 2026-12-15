@@ -261,18 +261,27 @@ def test_manifest_is_valid_cyclonedx_with_the_run_in_it(tmp_path: Path, key: Pat
     assert bom["metadata"]["component"]["purl"] == f"pkg:huggingface/org/model@{COMMIT}"
     tools = {t["name"]: t["version"] for t in bom["metadata"]["tools"]["components"]}
     assert tools["modelaudit"] == "0.3.0"
-    files = {c["name"]: c for c in bom["components"]}
-    props = {p["name"]: p["value"] for p in files["model.safetensors"]["properties"]}
-    assert files["model.safetensors"]["hashes"][0]["content"] == sha(WEIGHTS)
+    refs = [c["bom-ref"] for c in bom["components"]]
+    assert len(refs) == len(set(refs))
+    files = {c["bom-ref"]: c for c in bom["components"]}
+    props = {p["name"]: p["value"] for p in files["file:model.safetensors"]["properties"]}
+    assert files["file:model.safetensors"]["hashes"][0]["content"] == sha(WEIGHTS)
     assert props["lazaret:source_sha256"] == sha(ORIGINAL)
     assert props["lazaret:tensor_digest"] == "d" * 64
-    left = {p["name"]: p["value"] for p in files["onnx/model.onnx"]["properties"]}
+    # The original is listed once, as the input of the rebuilt file.
+    original = files["source:model.safetensors"]
+    assert original["hashes"][0]["content"] == sha(ORIGINAL)
+    assert {"name": "lazaret:input_of", "value": "model.safetensors"} in original["properties"]
+    assert bom["dependencies"] == [
+        {"ref": "file:model.safetensors", "dependsOn": ["source:model.safetensors"]}
+    ]
+    left = {p["name"]: p["value"] for p in files["source:onnx/model.onnx"]["properties"]}
     assert left == {
         "lazaret:promoted": "false",
         "lazaret:reason": "left out",
         "lazaret:scanned_by": "modelaudit",
     }
-    assert "training_args.bin" in files
+    assert "source:training_args.bin" in files
     top = {p["name"]: p["value"] for p in bom["properties"]}
     assert top["lazaret:warning:scan/author"] == "finding: new org"
     assert top["lazaret:approval:1"].split(" for ")[1].startswith("scan/author: ")

@@ -360,6 +360,18 @@ def _check_manifest(
     except (ValueError, KeyError, TypeError, IndexError):
         return [f"{MANIFEST} is not a Lazaret manifest"]
     problems = []
+    refs = [c.get("bom-ref") for c in bom.get("components", []) if isinstance(c, dict)]
+    repeated = sorted({str(r) for r in refs if refs.count(r) > 1})
+    if repeated:
+        problems.append(f"bom-refs used twice: {', '.join(repeated[:5])}")
+    for dependency in bom.get("dependencies", []):
+        missing = [
+            d for d in [dependency.get("ref"), *dependency.get("dependsOn", [])] if d not in refs
+        ]
+        if missing:
+            problems.append(
+                f"dependency names unknown components: {', '.join(map(str, missing[:5]))}"
+            )
     if component.get("purl") != f"pkg:huggingface/{repo_id}@{commit}":
         problems.append(f"manifest is for {component.get('purl')}, not {repo_id}@{commit}")
     if properties.get("lazaret:mode") != "normal":
