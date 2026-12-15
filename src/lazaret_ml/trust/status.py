@@ -138,6 +138,20 @@ def age(record: StatusRecord, now: datetime) -> timedelta:
     return now - record.issued_at.astimezone(UTC)
 
 
+def existing(reader: Reader) -> list[str]:
+    """The names in a status folder. A folder that does not exist yet holds no records;
+    a store that cannot be read is an error, as verify treats it, never an empty folder,
+    since a record written then could not carry forward what came before it."""
+    from lazaret_ml.trust.verify import FileReader
+
+    try:
+        return reader.keys()
+    except (BucketError, OSError) as exc:
+        if isinstance(reader, FileReader) and not reader.root.exists():
+            return []
+        raise StatusError(f"status records unavailable: {exc}") from None
+
+
 def publish(
     bucket: Bucket,
     prefix: str,
@@ -166,10 +180,7 @@ def publish(
         own = approver_keys.public_of(private)
     except approver_keys.ApproverKeyError as exc:
         raise StatusError(f"the status key: {exc}") from None
-    try:
-        names = reader.keys()
-    except BucketError:
-        names = []  # no records yet: a store says so by an empty or missing folder
+    names = existing(reader)
     taken = sorted({int(m[1]) for n in names if (m := _NUMBERED.fullmatch(n))}, reverse=True)
     previous: StatusRecord | None = None
     for number in taken:
@@ -179,8 +190,9 @@ def publish(
         try:
             reader.fetch(name, work / name)
             reader.fetch(f"{name}.sig", work / f"{name}.sig")
-        except (BucketError, OSError):
-            continue
+        except (BucketError, OSError) as exc:
+            # A record that is there but cannot be read may be the one to carry forward.
+            raise StatusError(f"cannot read status record {name}: {exc}") from None
         data = (work / name).read_bytes()
         if signed_by(data, (work / f"{name}.sig").read_bytes(), [own]) is None:
             continue

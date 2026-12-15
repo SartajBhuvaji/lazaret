@@ -706,9 +706,21 @@ def rescan(
     try:
         with tempfile.TemporaryDirectory(prefix="lazaret-rescan-") as work:
             result = rescan_promoted(location, reader, signer, Path(work), config, sandbox)
+            if record and not result.verification.verified:
+                _fail(
+                    "not recorded: the promoted folder did not verify, so there is no "
+                    "verified copy for a status record to describe",
+                    json_out,
+                )
             if record:
                 published = _publish_status(
-                    location, settings, Path(work), private, json_out, rescans=_rescans(result)
+                    location,
+                    settings,
+                    Path(work),
+                    private,
+                    json_out,
+                    rescans=_rescans(result),
+                    verified=result.verification.hashes,
                 )
     finally:
         _close_sandbox(sandbox)
@@ -773,15 +785,13 @@ def _rescans(result: Any) -> list[Any]:  # noqa: ANN401 - trust.rescan.Rescan
             check.status is Status.WARNING and check.name not in new
         ):
             outcome = "clean"
-        elif check.status is Status.FAILED and check.why() in {
-            Reason.SETUP,
-            Reason.SCANNER_ERROR,
-            Reason.NOT_RUN,
-            Reason.COVERAGE,
-        }:
-            outcome = "error"
-        else:
+        elif check.why() in {Reason.FINDING, Reason.POLICY}:
+            # Something today's gate would refuse the model for: consumers fail on it.
             outcome = "finding"
+        else:
+            # A check that did not finish, could not run or was not run proves nothing
+            # either way, by the same reason codes the benchmark scores with.
+            outcome = "error"
         entries.append(
             Rescan(
                 scanner=check.name,
@@ -804,23 +814,32 @@ def _publish_status(
     *,
     revoke: str | None = None,
     rescans: list[Any] | None = None,
+    verified: dict[str, str] | None = None,
 ) -> str:
-    """Add a signed status record beside the promoted folder; returns its key."""
+    """Add a signed status record beside the promoted folder; returns its key.
+
+    A rescan passes ``verified``, the hashes of the objects it verified and scanned, so
+    the record describes exactly those bytes and nothing is downloaded again. A
+    revocation has no verified copy: it hashes the folder as it is now, since it must
+    work even on a model that no longer verifies."""
     from lazaret_ml.trust import status
     from lazaret_ml.trust.bucket import BucketError, make_bucket
 
     repo_id, commit = parse_location(location)
     folder = work / "status-source"
-    try:
-        reader = _reader(
-            location,
-            settings.config.storage.region,
-            settings.secrets,
-            settings.config.storage.provider,
-        )
-        hashes = {k: reader.fetch(k, folder / k) for k in reader.keys()}  # noqa: SIM118 - a Reader, not a dict
-    except (BucketError, OSError) as exc:
-        _fail(f"cannot read {location}: {exc}", json_out)
+    if verified is not None:
+        hashes = dict(verified)
+    else:
+        try:
+            reader = _reader(
+                location,
+                settings.config.storage.region,
+                settings.secrets,
+                settings.config.storage.provider,
+            )
+            hashes = {k: reader.fetch(k, folder / k) for k in reader.keys()}  # noqa: SIM118 - a Reader, not a dict
+        except (BucketError, OSError) as exc:
+            _fail(f"cannot read {location}: {exc}", json_out)
     manifest_key = "model/lazaret.cdx.json"
     if manifest_key not in hashes:
         _fail(f"{location} has no manifest: nothing to attach a status record to", json_out)

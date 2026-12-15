@@ -367,3 +367,49 @@ def test_cli_revoke_then_verify(tmp_path: Path, key: Path, promoted: Path) -> No
         checks = json.loads(result.stdout)["checks"]
         assert checks[-1]["name"] == "status"
         assert "leaks data" in checks[-1]["detail"]
+
+
+class Unreachable:
+    """A status store that cannot be listed: not the same as one with no records."""
+
+    def keys(self) -> list[str]:
+        raise BucketError("connection refused")
+
+    def fetch(self, key: str, to: Path) -> str:
+        raise BucketError("connection refused")
+
+
+class Unreadable(FileReader):
+    """Lists its records, but cannot read them."""
+
+    def fetch(self, key: str, to: Path) -> str:
+        raise BucketError("access denied")
+
+
+def test_a_missing_status_folder_starts_at_one(tmp_path: Path, promoted: Path) -> None:
+    assert not status_dir(promoted).exists()
+    assert publish(tmp_path, promoted).sequence == 1
+
+
+def test_an_unreachable_status_store_is_not_an_empty_one(tmp_path: Path, promoted: Path) -> None:
+    commit, manifest_sha, files = folder_hashes(promoted)
+    for broken in ("unreachable", "unreadable"):
+        reader: Any = Unreachable()
+        if broken == "unreadable":
+            publish(tmp_path, promoted, revoke="leaks data")
+            reader = Unreadable(status_dir(promoted))
+        with pytest.raises(status.StatusError, match="status record"):
+            status.publish(
+                FileBucket(tmp_path / "bucket"),
+                f"{REPO}/{commit}{status.STATUS_SUFFIX}/",
+                reader,
+                GATE_PRIVATE,
+                tmp_path / "work-x",
+                repo=REPO,
+                commit=commit,
+                manifest_sha256=manifest_sha,
+                files=files,
+                now=NOW,
+            )
+    # Nothing was written past the revocation, which still holds.
+    assert sorted(p.name for p in status_dir(promoted).glob("*.json")) == ["000001.json"]

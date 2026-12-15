@@ -34,7 +34,7 @@ from pathlib import Path
 from lazaret_ml import findings as identities
 from lazaret_ml.config import Config
 from lazaret_ml.hub.source import parse_model_ref
-from lazaret_ml.runs import Check, Mode, PinnedFile, Status, new_run
+from lazaret_ml.runs import Check, Mode, PinnedFile, Reason, Status, new_run
 from lazaret_ml.sandbox.docker import Sandbox
 from lazaret_ml.steps.resolve import file_role
 from lazaret_ml.steps.scan import run_scan
@@ -175,6 +175,7 @@ def rescan_promoted(
                 name="scan",
                 status=Status.FAILED,
                 detail="not run: the promoted folder did not verify",
+                reason=Reason.NOT_RUN,
             )
         )
         return result
@@ -211,7 +212,11 @@ def rescan_promoted(
     roles = Check(name="roles", status=Status.PASSED, detail=f"{len(files)} file(s) as signed")
     if problems:
         roles = Check(
-            name="roles", status=Status.FAILED, detail="; ".join(problems[:5]), items=problems
+            name="roles",
+            status=Status.FAILED,
+            detail="; ".join(problems[:5]),
+            items=problems,
+            reason=Reason.FINDING,
         )
 
     run = new_run(parse_model_ref(verification.repo_id), Mode.NORMAL)

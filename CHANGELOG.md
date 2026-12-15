@@ -51,6 +51,11 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   scanner error only, so the finding was lost from the check and the benchmark. The
   failing findings are now kept beside the error and the check counts as a finding. The
   benchmark's per-scanner columns are read from reason codes, not from the wording.
+- `rescan --record` downloaded the model a second time and signed the hashes of that
+  copy, not of the one it had verified and scanned. The record now carries the verified
+  manifest digest and file hashes, a folder that did not verify gets no record, checks
+  are recorded as findings or errors by their reason code, and a status store that cannot
+  be read is an error rather than an empty folder.
 - A consumer policy with `signed_approvals` passed with no verified signature when
   `min_approvers` was left at 0. Signed approvals now need at least one verified
   signature per warning, a signature counts only if it names every finding the manifest

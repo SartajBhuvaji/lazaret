@@ -94,6 +94,9 @@ class Verification:
     checks: list[Check] = field(default_factory=list)
     run_id: str | None = None
     report_only: bool = False
+    # SHA-256 of each object as it was downloaded and checked, by bucket key: what a
+    # status record about this verification describes, without reading the bucket again.
+    hashes: dict[str, str] = field(default_factory=dict)
 
     @property
     def verified(self) -> bool:
@@ -266,6 +269,7 @@ def verify_promoted(
                 Check(name=name, status=Status.FAILED, detail="not run: not fetched")
             )
         return result
+    result.hashes = dict(hashes)
     size = sum((target / k).stat().st_size for k in hashes)
     record("fetch", [], f"{len(hashes)} object(s), {size} bytes")
 

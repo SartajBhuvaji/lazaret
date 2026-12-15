@@ -279,3 +279,178 @@ def test_in_team_mode_only_signed_approvals_sign_off_findings(tmp_path: Path) ->
     manifest.write_text(json.dumps({"properties": properties}), encoding="utf-8")
     # An approval whose signature did not check at promotion signs nothing off.
     assert signed_off_findings(manifest) == {"aa"}
+
+
+# Signed rescan records describe the exact bytes that were verified and scanned.
+
+STATUS_PRIVATE, STATUS_PUBLIC = __import__("lazaret_ml.approver_keys").approver_keys.generate()
+
+
+def recorded_rescan(
+    tmp_path: Path,
+    key: Path,
+    promoted: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    before_record: object = None,
+) -> tuple[object, dict[str, int]]:
+    """Run ``lazaret rescan --record`` and count how often each object is downloaded.
+    ``before_record`` runs once the folder has been read in full (verified and scanned),
+    before the status record is written."""
+    from lazaret_ml import cli
+
+    fetched: dict[str, int] = {}
+    real = cli._reader
+
+    class Counting:
+        def __init__(self, inner: FileReader) -> None:
+            self.inner = inner
+
+        def keys(self) -> list[str]:
+            return self.inner.keys()
+
+        def fetch(self, name: str, to: Path) -> str:
+            fetched[name] = fetched.get(name, 0) + 1
+            return self.inner.fetch(name, to)
+
+    def reader(where: str, *args: object) -> object:
+        made = real(where, *args)  # type: ignore[arg-type]
+        return made if ".status" in where else Counting(made)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(cli, "_reader", reader)
+    if callable(before_record):
+        publish = cli._publish_status
+
+        def hooked(*args: object, **kwargs: object) -> str:
+            before_record()
+            return publish(*args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(cli, "_publish_status", hooked)
+    config = tmp_path / "lazaret.yaml"
+    bucket = (tmp_path / "bucket").as_uri()
+    config.write_text(
+        f"storage:\n  trusted_bucket: {bucket}\n  quarantine_bucket: s3://b/q/\n"
+        "  region: us-west-2\n  require_object_lock: false\n"
+        "policy:\n  allowed_formats: [safetensors]\n  allowed_licenses: [mit]\n",
+        encoding="utf-8",
+    )
+    args = [
+        "--config",
+        str(config),
+        "--env-file",
+        str(tmp_path / ".env"),
+        "rescan",
+        location(promoted),
+        "--public-key",
+        str(key.parent / "public.pem"),
+        "--record",
+        "--json",
+    ]
+    result = CliRunner().invoke(app, args, env={"LAZARET_STATUS_KEY": STATUS_PRIVATE})
+    return result, fetched
+
+
+def newest_record(promoted: Path) -> dict[str, object]:
+    folder = promoted.parent / f"{promoted.name}.status"
+    names = sorted(p.name for p in folder.glob("[0-9]*.json"))
+    data: dict[str, object] = json.loads((folder / names[-1]).read_text(encoding="utf-8"))
+    return data
+
+
+def test_a_recorded_rescan_downloads_each_object_once(
+    tmp_path: Path, key: Path, promoted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, fetched = recorded_rescan(tmp_path, key, promoted, monkeypatch)
+    assert result.exit_code == 0, result.output  # type: ignore[attr-defined]
+    assert fetched and set(fetched.values()) == {1}, fetched
+
+
+def test_a_recorded_rescan_binds_the_bytes_it_verified(
+    tmp_path: Path, key: Path, promoted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = json.loads((promoted / "promoted.json").read_text(encoding="utf-8"))
+    verified = marker["objects"]
+    model = promoted / "model" / "model.safetensors"
+
+    def swap() -> None:  # the bucket changes after the scan, before the record
+        model.chmod(0o644)
+        model.write_bytes(b"other bytes")
+
+    result, _ = recorded_rescan(tmp_path, key, promoted, monkeypatch, before_record=swap)
+    assert result.exit_code == 0, result.output  # type: ignore[attr-defined]
+    record = newest_record(promoted)
+    assert record["manifest_sha256"] == verified["model/lazaret.cdx.json"]
+    files = record["files"]
+    assert isinstance(files, dict)
+    assert files["model.safetensors"] == verified["model/model.safetensors"]
+
+
+def test_a_rescan_that_did_not_verify_records_nothing(
+    tmp_path: Path, key: Path, promoted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = promoted / "model" / "model.safetensors"
+    model.chmod(0o644)
+    model.write_bytes(b"tampered")
+    result, _ = recorded_rescan(tmp_path, key, promoted, monkeypatch)
+    assert result.exit_code != 0  # type: ignore[attr-defined]
+    assert not (promoted.parent / f"{promoted.name}.status").exists()
+
+
+@pytest.mark.parametrize(
+    ("reason", "status", "expected"),
+    [
+        ("finding", Status.FAILED, "finding"),
+        ("finding", Status.WARNING, "finding"),
+        ("policy", Status.FAILED, "finding"),
+        ("scanner-error", Status.FAILED, "error"),
+        ("error", Status.FAILED, "error"),
+        ("setup", Status.FAILED, "error"),
+        ("coverage", Status.FAILED, "error"),
+        ("not-run", Status.FAILED, "error"),
+        (None, Status.PASSED, "clean"),
+    ],
+)
+def test_rescan_records_use_the_reason_codes(
+    reason: str | None, status: Status, expected: str
+) -> None:
+    from lazaret_ml.cli import _rescans
+    from lazaret_ml.runs import Reason
+
+    verified = Verification(location="x", repo_id="org/model", commit="c" * 40)
+    verified.checks = [Check(name=n, status=Status.PASSED, detail="") for n in CHECKS]
+    check = Check(
+        name="modelaudit",
+        status=status,
+        detail="did not finish" if expected == "finding" else "trailing bytes",  # words lie
+        reason=Reason(reason) if reason else None,
+    )
+    [entry] = _rescans(Rescan(verified, checks=[check]))
+    assert entry.result == expected
+
+
+def test_a_revocation_holds_after_later_rescans(
+    tmp_path: Path, key: Path, promoted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from lazaret_ml.trust.consumer import ConsumerPolicy
+    from lazaret_ml.trust.verify import verify_promoted
+    from test_status import publish
+
+    publish(tmp_path, promoted, STATUS_PRIVATE, revoke="leaks data")
+    for _ in range(2):
+        result, _ = recorded_rescan(tmp_path, key, promoted, monkeypatch)
+        assert result.exit_code == 0, result.output  # type: ignore[attr-defined]
+    assert newest_record(promoted)["revoked"] is True
+    checked = verify_promoted(
+        location(promoted),
+        FileReader(promoted),
+        public(key),
+        tmp_path / "out",
+        ConsumerPolicy(status_keys=[STATUS_PUBLIC]),
+        FileReader(promoted.parent / f"{promoted.name}.status"),
+        False,
+        datetime.now(UTC),
+    )
+    [found] = [c for c in checked.checks if c.name == "status"]
+    assert found.status is Status.FAILED and "leaks data" in found.detail

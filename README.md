@@ -727,6 +727,15 @@ lazaret rescan s3://your-bucket/models/org/model/<commit>/ --record
 `revoke` and `rescan --record` need write access to the trusted bucket. A revocation is
 carried into every later record and cannot be taken back.
 
+`rescan --record` writes the record from the copy it verified and scanned: the manifest
+digest and file hashes in it are those of the bytes it checked, and the model is not
+downloaded a second time. A folder that does not verify gets no rescan record. Each check
+is recorded by its reason code: a finding, or a rule today's gate would refuse the model
+by, is `finding`; a check that did not finish, could not run or was not run is `error`.
+`revoke` has no verified copy to go by, since it must also work on a model that no longer
+verifies, so it hashes the folder as it is. A status folder that does not exist yet holds
+no records; one that cannot be listed or read is an error, and nothing is written.
+
 With `status_keys` in your policy, verify adds a `status` check:
 
 | Evidence | Strict (default) | `--report-only` |
