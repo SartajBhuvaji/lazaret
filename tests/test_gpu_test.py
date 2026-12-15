@@ -643,6 +643,18 @@ def test_the_boot_config_never_carries_provider_tokens(tmp_path: Path) -> None:
         assert name not in text
 
 
+def test_the_boot_config_keeps_root_usable_over_ssh(tmp_path: Path) -> None:
+    """A Droplet made without a DigitalOcean SSH key gets a root password that must be
+    changed at first login, which blocks every command over SSH. The config must stop
+    that before the boot script runs, and never allow password logins."""
+    cloud = json.loads(user_data(keys(tmp_path), 30).removeprefix("#cloud-config\n"))
+    assert cloud["chpasswd"] == {"expire": False}
+    assert cloud["ssh_pwauth"] is False
+    first, boot = cloud["runcmd"]
+    assert "chage -d" in first[2] and "root" in first[2]
+    assert "lazaret-boot.log" in boot[2]
+
+
 def test_the_harness_watches_programs(tmp_path: Path) -> None:
     import threading
 

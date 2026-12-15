@@ -175,6 +175,10 @@ def user_data(keys: Keys, max_minutes: int, script: str | None = None) -> str:
         "ssh_authorized_keys": [keys.login_public],
         "disable_root": False,
         "ssh_pwauth": False,
+        # DigitalOcean gives root a one-time password that must be changed at first
+        # login, and that blocks every command over SSH, key login included. Logins are
+        # key-only (ssh_pwauth above), so the password is never used: never expire it.
+        "chpasswd": {"expire": False},
         "write_files": [
             {
                 "path": BOOT_FILE,
@@ -183,11 +187,13 @@ def user_data(keys: Keys, max_minutes: int, script: str | None = None) -> str:
             }
         ],
         "runcmd": [
+            # In case the provider expired root's password some other way.
+            ["bash", "-c", 'chage -d "$(date +%Y-%m-%d)" root || true'],
             [
                 "bash",
                 "-c",
                 f"bash {BOOT_FILE} > /var/log/lazaret-boot.log 2>&1; echo $? > {READY_FILE}",
-            ]
+            ],
         ],
     }
     # JSON is YAML, and cloud-init reads YAML.
