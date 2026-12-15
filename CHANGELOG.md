@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.41.1] - 2026-12-15
+
 ### Fixed
 
 - A partial ModelAudit scan of a left-out file (an ONNX copy, `training_args.bin`) no
