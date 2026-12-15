@@ -4,6 +4,7 @@ faked or, for git, a throwaway repository."""
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -11,6 +12,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+import yaml
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
@@ -189,7 +191,7 @@ def release(root: Path, version: str) -> str:
     return sha
 
 
-def planner(root: Path, labels: dict[str, list[str]]) -> Any:
+def planner(root: Path, labels: dict[str, list[str]], direct: tuple[str, ...] = ()) -> Any:
     """plan() against ``root`` with the API answering from ``labels``: merge sha ->
     the labels of the PR merged as that commit."""
 
@@ -215,6 +217,8 @@ def planner(root: Path, labels: dict[str, list[str]]) -> Any:
             number=number,
             labels=event_labels,
             merge_sha=merge_sha,
+            direct=direct,
+            sleep=lambda _: None,
         )
 
     return run
@@ -260,7 +264,7 @@ def test_a_replaced_waiting_run_leaves_nothing_unreleased(repo: Path) -> None:
 def test_a_direct_push_alone_is_not_released(repo: Path) -> None:
     released = release(repo, "v0.1.0")
     direct = commit(repo, "direct push", {"src/x.py": "x"})
-    made = planner(repo, {})(9, released, ["patch"])
+    made = planner(repo, {}, (direct,))(9, released, ["patch"])
     assert not made.release and "no pull request merged since v0.1.0" in made.reason
     assert made.sha == direct
 
@@ -284,8 +288,9 @@ def test_a_merge_commit_not_on_main_stops_the_plan(repo: Path) -> None:
 
 
 def test_the_first_release_has_no_tag_to_start_from(repo: Path) -> None:
+    initial = git(repo, "rev-parse", "HEAD").strip()
     first = merge(repo, 1)
-    made = planner(repo, {})(1, first, ["patch"])
+    made = planner(repo, {}, (initial,))(1, first, ["patch"])
     assert made.release and made.pulls == {1: "patch"} and "merged yet" in made.reason
 
 
@@ -312,6 +317,116 @@ def test_release_plan_writes_the_outputs(
         "level=patch",
         "pulls=1",
     ]
+
+
+@pytest.mark.parametrize("visible", [True, False])
+def test_missing_merge_metadata_cannot_lower_the_bump(repo: Path, visible: bool) -> None:
+    release(repo, "v0.1.0")
+    first = merge(repo, 1)
+    second = merge(repo, 2)
+    waits: list[float] = []
+
+    def lookup(sha: str) -> list[dict[str, Any]]:
+        assert sha == second
+        if visible and len(waits) == 2:
+            return [{**MERGED, "merge_commit_sha": second, "labels": [{"name": "major"}]}]
+        return []
+
+    def plan() -> Any:
+        return release_plan.plan(
+            lambda *a: git(repo, *a),
+            lookup,
+            head=second,
+            number=1,
+            labels=["patch"],
+            merge_sha=first,
+            sleep=waits.append,
+        )
+
+    if visible:
+        assert plan().level == "major"
+    else:
+        with pytest.raises(release_plan.PlanError, match=second):
+            plan()
+    assert waits == [5, 5]
+
+
+def tag_step(step_id: str) -> str:
+    workflow = yaml.safe_load(
+        (SCRIPTS.parent / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    )
+    steps = workflow["jobs"]["tag"]["steps"]
+    return str(next(s["run"] for s in steps if s.get("id") == step_id))
+
+
+def test_only_a_retry_of_the_same_run_reuses_the_version(repo: Path) -> None:
+    git(repo, "tag", "-a", "v1.2.3", "-m", "v1.2.3 run 42")
+    code = "\n".join(tag_step("version").splitlines()[1:-1])
+    for run_id, expected in [("42", "1.2.3"), ("43", "1.2.4")]:
+        result = subprocess.run(  # noqa: S603
+            [sys.executable, "-c", code],
+            cwd=repo,
+            env=dict(os.environ, GITHUB_RUN_ID=run_id, LEVEL="patch"),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert result.stdout.strip() == f"current={expected}"
+
+
+@pytest.mark.parametrize(
+    "mode", ["normal", "offline", "empty", "advanced", "lost", "rejected", "conflict"]
+)
+def test_release_push_checks_both_refs(repo: Path, mode: str) -> None:
+    """Exercise the workflow itself against a local bare remote."""
+    script = tag_step("push")
+    tested = git(repo, "rev-parse", "HEAD").strip()
+    git(repo, "init", "--bare", "../remote.git")
+    git(repo, "remote", "add", "origin", "../remote.git")
+    git(repo, "push", "origin", "main")
+    (repo / "CHANGELOG.md").write_text("release", encoding="utf-8")
+    wrapper = """
+    git() {
+      case "$1:$MODE" in
+        ls-remote:offline) return 128 ;;
+        ls-remote:empty) return 0 ;;
+        ls-remote:advanced) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/main"; return 0 ;;
+        push:rejected) return 1 ;;
+        push:lost|push:conflict)
+          command git "$@" || return 1
+          if [[ "$MODE" == conflict ]]; then
+            command git --git-dir=../remote.git update-ref refs/tags/v1.2.3 "$TESTED"
+          fi
+          return 1 ;;
+      esac
+      command git "$@"
+    }
+    """
+    bash = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else "/bin/bash"
+    env = dict(
+        os.environ,
+        MODE=mode,
+        VERSION="1.2.3",
+        TESTED=tested,
+        GITHUB_RUN_ID="42",
+        GITHUB_OUTPUT="result",
+    )
+    result = subprocess.run(  # noqa: S603
+        [bash, "--noprofile", "--norc", "-s"],
+        cwd=repo,
+        env=env,
+        input=wrapper + script,
+        capture_output=True,
+        text=True,
+    )
+    output = repo / "result"
+    if mode in ("normal", "lost"):
+        assert result.returncode == 0, result.stderr
+        assert output.read_text().strip() == "version=1.2.3"
+        assert git(repo, "rev-parse", "v1.2.3^").strip() == tested
+    else:
+        assert result.returncode != 0
+        assert not output.exists()
 
 
 # 3. Pushing the worker image.
@@ -381,6 +496,24 @@ def test_retries_are_bounded() -> None:
     registry = Registry(["i/o timeout"] * 3)
     with pytest.raises(push_image.PushError, match="gave up after 3 attempts"):
         publish(registry)
+    assert registry.calls.count("push") == 3
+
+
+@pytest.mark.parametrize("digest", [MINE, OTHER])
+def test_last_push_times_out_after_registry_accepts_it(digest: str) -> None:
+    class LastPush(Registry):
+        def __call__(self, command: list[str]) -> Any:
+            out = super().__call__(command)
+            if command[1] == "push" and not self.pushes:
+                self.holds = digest
+            return out
+
+    registry = LastPush(["i/o timeout"] * 3)
+    if digest == MINE:
+        assert publish(registry) == (f"{REPO_NAME}@{MINE}", [10.0, 30.0])
+    else:
+        with pytest.raises(push_image.PushError, match="conflicting digest"):
+            publish(registry)
     assert registry.calls.count("push") == 3
 
 

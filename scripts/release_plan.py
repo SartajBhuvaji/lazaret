@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -63,6 +64,8 @@ def plan(
     number: int,
     labels: Sequence[str],
     merge_sha: str,
+    direct: Sequence[str] = (),
+    sleep: Callable[[float], None] = time.sleep,
 ) -> Plan:
     """The release for main at ``head`` after pull request ``number`` merged as
     ``merge_sha``."""
@@ -91,14 +94,29 @@ def plan(
         if commit == merge_sha:
             found[number] = level_of(number, labels)
             continue
-        for pull in pulls_of(commit):
-            if (
-                pull.get("merged_at")
-                and pull.get("merge_commit_sha") == commit
-                and (pull.get("base") or {}).get("ref") == BRANCH
-            ):
-                names = [label["name"] for label in pull.get("labels", [])]
-                found[int(pull["number"])] = level_of(int(pull["number"]), names)
+        # An empty response can mean either a direct push or a merge that
+        # GitHub hasn't indexed yet. Never guess the bump from a partial list.
+        for attempt in range(3):
+            matches = [
+                p
+                for p in pulls_of(commit)
+                if p.get("merged_at")
+                and p.get("merge_commit_sha") == commit
+                and (p.get("base") or {}).get("ref") == BRANCH
+            ]
+            if matches:
+                for pull in matches:
+                    names = [label["name"] for label in pull.get("labels", [])]
+                    found[int(pull["number"])] = level_of(int(pull["number"]), names)
+                break
+            if attempt < 2:
+                sleep(5)
+        else:
+            if commit not in direct:
+                raise PlanError(
+                    f"No merged PR found for {commit}. Retry the plan. For a verified direct "
+                    "push only, list its full SHA in RELEASE_DIRECT_COMMITS."
+                )
     since = f"since {tag}" if tag else "yet"
     if not found:
         return Plan(False, head, f"no pull request merged {since}")
@@ -122,7 +140,9 @@ def main(argv: Sequence[str]) -> int:
     def pulls_of(sha: str) -> list[dict[str, Any]]:
         out = _out("gh", "api", f"repos/{repo}/commits/{sha}/pulls")
         found = json.loads(out)
-        return found if isinstance(found, list) else []
+        if not isinstance(found, list):
+            raise PlanError(f"Unexpected response for {sha}")
+        return found
 
     try:
         made = plan(
@@ -132,6 +152,7 @@ def main(argv: Sequence[str]) -> int:
             number=int(os.environ["PR_NUMBER"]),
             labels=json.loads(os.environ["PR_LABELS"]),
             merge_sha=os.environ["PR_MERGE_SHA"],
+            direct=os.environ.get("RELEASE_DIRECT_COMMITS", "").split(),
         )
     except PlanError as exc:
         print(f"::error::{exc}")

@@ -15,7 +15,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   A new `CI result` check passes only when every job passed or was skipped on purpose.
 - The worker image push retries timeouts, rate limits and server errors (three
   attempts), stops at once on anything else, never overwrites a tag that holds another
-  image, and confirms the pushed digest with the registry.
+  image, and confirms the pushed digest even if the last push times out.
+- Releases stop on unresolved PR metadata or a changed main branch. Closing an
+  unmerged PR leaves pending releases in place. A lost Git push response is
+  recoverable when the remote branch and tag match the release.
 - The artifact actions move to upload-artifact v7.0.2 and download-artifact v8.0.2
   (Node 24), and CI now checks the hand-over of the built files on every run.
 - No GitHub pip cache in CI: the runners already fetch through a package proxy, and

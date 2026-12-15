@@ -11,7 +11,7 @@ name: Release
 # finds main already released does nothing. ci runs the whole CI workflow once, on
 # that exact commit (CI skips its own run for the merge push for that reason). tag
 # adds only the changelog commit on top, and only if main has not moved meanwhile;
-# if it has, this run stops and the run for the newer merge releases both.
+# if it has, fail visibly so a direct push cannot silently strand a release.
 #
 # Each job needs the one before it, so a failed, skipped or cancelled check means
 # nothing is tagged or uploaded, and a GitHub release only exists once PyPI has
@@ -31,7 +31,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release
+  group: ${{ github.event.pull_request.merged && 'release' || format('closed-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -61,6 +61,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           PR_MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          RELEASE_DIRECT_COMMITS: ${{ vars.RELEASE_DIRECT_COMMITS }}
           REPO: ${{ github.repository }}
         run: python3 scripts/release_plan.py "$REPO"
 
@@ -116,6 +117,17 @@ jobs:
           ]
           major, minor, patch = max(versions, default=(0, 0, 0))
 
+          # A failed-job retry may follow a successful push whose response
+          # and subsequent remote check both failed. Reuse this run's tag.
+          if versions:
+              latest = f"v{major}.{minor}.{patch}"
+              subject = subprocess.check_output(
+                  ["git", "tag", "--list", latest, "--format=%(contents:subject)"], text=True
+              ).strip()
+              if subject == f"{latest} run {os.environ['GITHUB_RUN_ID']}":
+                  print(f"current={latest[1:]}")
+                  raise SystemExit(0)
+
           level = os.environ["LEVEL"]
           if level == "major":
               major, minor, patch = major + 1, 0, 0
@@ -149,31 +161,47 @@ jobs:
               path.write_text(text)
           PY
 
-      # Only onto the commit CI tested: if main moved since the plan, stop here
-      # and leave the release to the run for the newer merge. The release commit
-      # and the tag go up together or not at all, and never by force, so a merge
-      # that lands during the push makes it fail cleanly with nothing tagged.
+      # Publish both refs atomically. On a lost acknowledgement, verify both
+      # remote objects against the local release before allowing uploads.
       - name: Commit, tag and push
         id: push
         env:
           VERSION: ${{ steps.version.outputs.current }}
           TESTED: ${{ needs.plan.outputs.sha }}
         run: |
-          moved() {
-            now=$(git ls-remote origin refs/heads/main | cut -f1)
-            test "$now" = "$TESTED" && return 1
-            echo "::notice::main moved from ${TESTED} to ${now}; the next release run covers this merge"
+          set -euo pipefail
+          tag="refs/tags/v$VERSION"
+          read_remote() {
+            refs=$(git ls-remote --exit-code origin refs/heads/main "$tag")
+            now=$(awk '$2 == "refs/heads/main" {print $1}' <<< "$refs")
+            remote_tag=$(awk -v tag="$tag" '$2 == tag {print $1}' <<< "$refs")
+            [[ "$now" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Cannot verify main"; exit 1; }
           }
-          if moved; then exit 0; fi
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add CHANGELOG.md
-          git commit --allow-empty -m "Release v${VERSION}"
-          git tag -a "v${VERSION}" -m "v${VERSION}"
-          if ! git push --atomic origin "HEAD:refs/heads/main" "refs/tags/v${VERSION}"; then
-            if moved; then exit 0; fi
-            exit 1
+          read_remote
+          if [[ -z "$remote_tag" ]]; then
+            if [[ "$now" != "$TESTED" ]]; then
+              echo "::error::main advanced. Check for a newer release run or re-run all jobs to test the new head."
+              exit 1
+            fi
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add CHANGELOG.md
+            git commit --allow-empty -m "Release v${VERSION}"
+            git tag -a "v${VERSION}" -m "v$VERSION run $GITHUB_RUN_ID"
+            if git push --atomic origin "HEAD:refs/heads/main" "$tag"; then
+              echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            read_remote
           fi
+          # Either the push lost its acknowledgement or this job was retried.
+          local_tag=$(git rev-parse --verify "$tag")
+          commit=$(git rev-parse --verify "$tag^{commit}")
+          subject=$(git tag --list "v$VERSION" --format='%(contents:subject)')
+          [[ "$subject" == "v$VERSION run $GITHUB_RUN_ID" ]]
+          [[ "$remote_tag" == "$local_tag" && "$now" == "$commit" ]]
+          [[ "$(git rev-parse "$commit^")" == "$TESTED" ]]
+          git diff --quiet "$TESTED" "$commit" -- . ':(exclude)CHANGELOG.md'
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
   # The worker image, built from the tagged code exactly as `lazaret sandbox build`

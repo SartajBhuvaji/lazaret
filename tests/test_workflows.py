@@ -72,7 +72,10 @@ def test_ci_can_be_called_on_one_commit() -> None:
 def test_the_release_tests_the_commit_it_tags_before_anything_is_published() -> None:
     release = load("release.yml")
     jobs = release["jobs"]
-    assert release["concurrency"] == {"group": "release", "cancel-in-progress": False}
+    assert release["concurrency"] == {
+        "group": "${{ github.event.pull_request.merged && 'release' || format('closed-{0}', github.run_id) }}",
+        "cancel-in-progress": False,
+    }
     assert jobs["ci"]["uses"] == "./.github/workflows/ci.yml"
     assert jobs["ci"]["with"]["ref"] == "${{ needs.plan.outputs.sha }}"
     assert jobs["ci"]["if"] == "needs.plan.outputs.release == 'true'"

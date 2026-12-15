@@ -151,6 +151,16 @@ def publish(
             return f"{repo}@{there}"
         except Transient as exc:
             if attempt == ATTEMPTS:
+                # The last push might have landed with no acknowledgement.
+                # Check once more without issuing another write.
+                try:
+                    there = remote_digest(run, ref)
+                except Transient as check:
+                    raise PushError(f"final registry check failed: {check}") from check
+                if there is not None:
+                    if there not in local_digests(run, ref):
+                        raise PushError(f"conflicting digest for {ref}: {there}") from exc
+                    return f"{repo}@{there}"
                 raise PushError(f"gave up after {ATTEMPTS} attempts: {exc}") from None
             pause = PAUSES[attempt - 1]
             log(f"attempt {attempt} failed, retrying in {pause:.0f}s: {exc}")
