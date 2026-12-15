@@ -452,9 +452,15 @@ It is the only step with bucket credentials or the signing key, and it needs
   later attempt reuses it.
 - The promoted files are the kept files from the pinned commit that are not weights, plus
   the rebuilt weights. Each is hashed again as it is staged and must match.
-- The manifest lists the source and commit, every promoted file with its SHA-256 (and the
-  original's, for rebuilt weights), files left out or dropped, scanner versions, every
-  check result, template verdicts, and every warning with its approvals.
+- The manifest lists the source and commit, every promoted file with its SHA-256 and
+  role (and the original's hash, for rebuilt weights), files left out or dropped, scanner
+  versions, every check result, template verdicts, and every warning with its finding
+  identities and approvals. Promoted files are components `file:<path>`; pinned files
+  that are not promoted as they are (left out, dropped, or the input of a rebuilt file)
+  are `source:<path>`, so no two components share a ref. Its `dependencies` section maps
+  each rebuilt file to every input it was made from: an ONNX model and the external data
+  file written beside it both depend on the model and all of its old data. `verify`
+  refuses a manifest with a repeated ref or a dependency on an unknown component.
 - The signature is checked before anything is uploaded. Sigstore signing needs
   `signing.identity` and `signing.oidc_issuer`; without them promotion fails as a setup
   problem, since the signature could not be checked.
@@ -490,9 +496,18 @@ with an [SLSA v1 provenance](https://slsa.dev/spec/v1.0/provenance) predicate:
 - `externalParameters`: the repo, the revision asked for, and the run mode.
 - `internalParameters`: the pinned commit, every step and check result, the warnings
   digest and each approval, scanner versions, the sandbox provider, the worker images the
-  sandboxed steps ran (name and image id) and the review model.
-- `resolvedDependencies`: the Hub repo at the pinned commit, each source file used with
-  its SHA-256 (or git blob id), pinned PEFT base models, and the GPU test's serving image.
+  sandboxed steps ran (name and image id), the review model, and `executions`.
+- `executions`: what the scan, rebuild and GPU test steps actually ran, recorded when
+  they ran: `executed`, `inapplicable` (it could not apply, and ran nothing) or `not-run`,
+  with the images and their digests, tool versions, the policy digest and the files read
+  with their hashes. A step that finished before records were kept shows as
+  `unrecorded`. The GPU test's record says only `local` or `rented`, never which
+  provider. Promotion refuses a run whose GPU test loaded files other than the ones it
+  is about to upload, and `verify` checks that the recorded files match the subjects.
+- `resolvedDependencies`: the Hub repo at the pinned commit, every source file a promoted
+  file was made from with its SHA-256 (or git blob id), including an ONNX model's
+  external data, pinned PEFT base models, and the serving image the GPU test ran, taken
+  from its record. Nothing is claimed for a GPU test that did not apply.
 - `runDetails`: the run id, when the run started and finished, and the manifest's hash
   as a byproduct.
 
