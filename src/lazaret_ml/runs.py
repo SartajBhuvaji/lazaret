@@ -45,7 +45,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -300,6 +300,10 @@ class Approval(_Model):
     warnings_digest: str = ""
     # The finding identities of the warnings it covers, when they had any.
     findings: list[str] = Field(default_factory=list)
+    # In team mode (approvals.keys), the approver's Ed25519 signature over
+    # approver_keys.statement(). Without it, or if it does not verify, the approval does
+    # not count there.
+    signature: str = ""
 
     def covers_check(self, key: str, digest: str) -> bool:
         if self.covers:
@@ -562,45 +566,81 @@ class RunState(_Model):
         self.approvals.append(approval)
         return approval
 
-    def approvers_of(self, step_id: StepId, check: Check, approvers: Sequence[str]) -> list[str]:
-        """The distinct listed people whose approval covers this warning as it is now."""
+    def approval_counts(self, approval: Approval, keys: Mapping[str, str] | None) -> bool:
+        """Whether an approval is genuine for the mode: always without keys (single
+        operator); with keys, only with a valid signature by the approver's own key."""
+        if not keys:
+            return True
+        from lazaret_ml.approver_keys import verify
+
+        public = {k.strip().lower(): v for k, v in keys.items()}.get(approval.by.strip().lower())
+        return public is not None and verify(self, approval, public)
+
+    def approvers_of(
+        self,
+        step_id: StepId,
+        check: Check,
+        approvers: Sequence[str],
+        keys: Mapping[str, str] | None = None,
+    ) -> list[str]:
+        """The distinct listed people whose approval covers this warning as it is now. With
+        ``keys`` (team mode), only approvals signed by the approver's own key count."""
         allowed = {a.strip().lower() for a in approvers}
         key, digest = check.key(step_id), self.warnings_digest()
         counted: list[str] = []
         for approval in self.approvals:
             who = approval.by.strip().lower()
-            if who in allowed and who not in counted and approval.covers_check(key, digest):
+            if (
+                who in allowed
+                and who not in counted
+                and approval.covers_check(key, digest)
+                and self.approval_counts(approval, keys)
+            ):
                 counted.append(who)
         return counted
 
-    def counted_approvers(self, approvers: Sequence[str]) -> list[str]:
-        """The distinct listed people who have signed off every current warning."""
+    def counted_approvers(
+        self, approvers: Sequence[str], keys: Mapping[str, str] | None = None
+    ) -> list[str]:
+        """The distinct listed people who have signed off every current warning. Not the
+        gate's rule, which counts each warning on its own (:meth:`unsigned`)."""
         warnings = self.warnings()
         if not warnings:
             return []
-        sets = [set(self.approvers_of(step_id, check, approvers)) for step_id, check in warnings]
+        sets = [
+            set(self.approvers_of(step_id, check, approvers, keys)) for step_id, check in warnings
+        ]
         everyone = set.intersection(*sets)
         return [a.strip().lower() for a in approvers if a.strip().lower() in everyone]
 
     def unsigned(
-        self, required_approvals: int, approvers: Sequence[str]
+        self,
+        required_approvals: int,
+        approvers: Sequence[str],
+        keys: Mapping[str, str] | None = None,
     ) -> list[tuple[StepId, Check, int]]:
         """Warnings with fewer than ``required_approvals`` approvers, with their count."""
         short = []
         for step_id, check in self.warnings():
-            count = len(self.approvers_of(step_id, check, approvers))
+            count = len(self.approvers_of(step_id, check, approvers, keys))
             if count < required_approvals:
                 short.append((step_id, check, count))
         return short
 
-    def review_progress(self, required_approvals: int, approvers: Sequence[str]) -> dict[str, Any]:
+    def review_progress(
+        self,
+        required_approvals: int,
+        approvers: Sequence[str],
+        keys: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
         """How far sign-off is, by the same rule the gate uses (:meth:`unsigned`): each
         warning needs ``required_approvals`` listed people, not necessarily the same ones
         for every warning. Shown by the UI and ``status --json`` so neither works it out
         another way."""
         warnings = self.warnings()
-        short = self.unsigned(required_approvals, approvers)
+        short = self.unsigned(required_approvals, approvers, keys)
         return {
+            "mode": "team" if keys else "single-operator",
             "required": required_approvals,
             "warnings": len(warnings),
             "signed_off": len(warnings) - len(short),
@@ -612,7 +652,10 @@ class RunState(_Model):
         }
 
     def promotion_blockers(
-        self, required_approvals: int = 1, approvers: Sequence[str] = ()
+        self,
+        required_approvals: int = 1,
+        approvers: Sequence[str] = (),
+        keys: Mapping[str, str] | None = None,
     ) -> list[str]:
         """Reasons this run cannot be promoted. Empty means nothing blocks it.
 
@@ -638,7 +681,7 @@ class RunState(_Model):
             for check in step.checks:
                 if check.status not in ok:
                     blockers.append(f"check {step.id}/{check.name} is {check.status.value}")
-        short = self.unsigned(required_approvals, approvers)
+        short = self.unsigned(required_approvals, approvers, keys)
         if short:
             listed = ", ".join(
                 f"{check.label(step_id)} ({count}/{required_approvals})"
@@ -1112,7 +1155,12 @@ class RunStore:
     # Publication
 
     def reserve_publication(
-        self, run: RunState, required: int, approvers: Sequence[str], now: datetime | None = None
+        self,
+        run: RunState,
+        required: int,
+        approvers: Sequence[str],
+        now: datetime | None = None,
+        keys: Mapping[str, str] | None = None,
     ) -> tuple[Reservation | None, list[str]]:
         """Take the right to publish, or say why not. Under the lock: the run's decisions
         are read again, the saved state must be the revision this copy holds, and nothing
@@ -1129,10 +1177,12 @@ class RunStore:
             self._apply_log(run, log, legacy=(list(run.approvals), run.rejected))
             if run.reservation is not None:
                 return run.reservation, []
-            blockers = run.promotion_blockers(required, approvers)
+            blockers = run.promotion_blockers(required, approvers, keys)
             if blockers:
                 return None, blockers
-            counted = {a for sid, c in run.warnings() for a in run.approvers_of(sid, c, approvers)}
+            counted = {
+                a for sid, c in run.warnings() for a in run.approvers_of(sid, c, approvers, keys)
+            }
             data = Reservation(
                 id=uuid.uuid4().hex,
                 at=now or datetime.now(UTC),

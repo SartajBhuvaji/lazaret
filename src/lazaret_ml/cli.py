@@ -79,6 +79,7 @@ STATUS_COLORS = {
 
 # Who is approving or rejecting, when --by is not given.
 APPROVER_VARIABLE = "LAZARET_APPROVER"
+APPROVER_KEY_VARIABLE = "LAZARET_APPROVER_KEY"  # approver_keys.KEY_ENV
 
 app = typer.Typer(
     help="Gate Hugging Face models before they reach the trusted bucket.",
@@ -418,6 +419,7 @@ def checks(
     except RunStateError as exc:
         _fail(str(exc), json_out)
     approvers = settings.config.approvals.approvers
+    keys = settings.config.approvals.keys
     rows: list[dict[str, Any]] = [
         {
             "step": s.id,
@@ -426,7 +428,9 @@ def checks(
             "detail": c.detail,
             "items": c.items,
             "routine": c.routine,
-            "approvers": run.approvers_of(s.id, c, approvers) if c.status is Status.WARNING else [],
+            "approvers": (
+                run.approvers_of(s.id, c, approvers, keys) if c.status is Status.WARNING else []
+            ),
         }
         for s in run.steps
         if step is None or s.id == step
@@ -493,6 +497,7 @@ def approve(
             reason,
             check or [],
             routine=routine,
+            private_key=os.environ.get(APPROVER_KEY_VARIABLE),
         )
     except (DecisionError, RunStateError) as exc:
         _fail(str(exc), json_out)
@@ -724,6 +729,31 @@ def _reader(location: str, region: str | None, secrets: Secrets, provider: Store
     return make_reader(location, region, secrets, provider)
 
 
+@app.command("approver-key")
+def approver_key(
+    out: Annotated[
+        Path, typer.Option(help="Where to write your private key. It must not exist yet.")
+    ],
+) -> None:
+    """Make your own approver key pair, for team mode (approvals.keys).
+
+    The private key is written to --out, readable by you only; keep it off the gate
+    machine and give it only when you approve, in LAZARET_APPROVER_KEY. The public key is
+    printed, for the gate's approvals.keys."""
+    from lazaret_ml.approver_keys import generate
+
+    if out.exists():
+        _fail(f"{out} exists; not overwriting a key", False)
+    private, public = generate()
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(private + "\n")
+    typer.echo(f"Private key written to {out}. Approve with:")
+    typer.echo(f'  LAZARET_APPROVER_KEY="$(cat {out})" lazaret approve ...')
+    typer.echo("Public key, for approvals.keys in lazaret.yaml:")
+    typer.echo(f"  {public}")
+
+
 @app.command()
 def ui(
     ctx: typer.Context,
@@ -736,8 +766,10 @@ def ui(
 ) -> None:
     """Serve a local web page to follow runs, start them and approve or reject them.
 
-    It listens on this machine only. Decisions are made as the --by person, who must
-    be listed in approvals.approvers; without --by the page is read only."""
+    It listens on this machine only. Requests and decisions are made as the --by person,
+    who must be listed in approvals.approvers; without --by the page is read only: it
+    cannot start runs, approve or reject. Nobody signs in: in single-operator mode the
+    name is not checked; in team mode approvals are signed with LAZARET_APPROVER_KEY."""
     from lazaret_ml.ui.server import UiApp, make_server
 
     settings = _settings(ctx, False)
@@ -928,7 +960,7 @@ def _parse_skip(skip: str | None) -> list[StepId]:
 
 def _report(run: RunState, settings: Settings, json_out: bool) -> None:
     approvals = settings.config.approvals
-    blockers = run.promotion_blockers(approvals.required, approvals.approvers)
+    blockers = run.promotion_blockers(approvals.required, approvals.approvers, approvals.keys)
     if run.mode is Mode.TESTING:
         typer.secho(TESTING_WARNING, fg=typer.colors.YELLOW, err=True)
     if json_out:

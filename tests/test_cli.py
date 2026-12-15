@@ -225,7 +225,14 @@ def test_request_shows_warnings(config: Path, fake_hub: FakeHub) -> None:
 
 
 def test_required_approvals_come_from_config(config: Path, fake_hub: FakeHub) -> None:
-    config.write_text(CONFIG + "approvals:\n  required: 2\n", encoding="utf-8")
+    from lazaret_ml.approver_keys import generate
+
+    keys = {who: generate()[1] for who in ("a@example.com", "b@example.com")}
+    listed = "".join(f"    {who}: {key}\n" for who, key in keys.items())
+    config.write_text(
+        CONFIG + f"approvals:\n  required: 2\n  approvers: [{', '.join(keys)}]\n  keys:\n{listed}",
+        encoding="utf-8",
+    )
     fake_hub.info = replace(INFO, files=(*INFO.files, file("modeling_custom.py")))
     fake_hub.small["modeling_custom.py"] = b"import torch\n"
     data = json.loads(run(config, "request", "org/model", "--json").stdout)

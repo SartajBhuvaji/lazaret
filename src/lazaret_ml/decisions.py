@@ -45,11 +45,11 @@ class DecisionError(Exception):
 
 def run_report(run: RunState, approvals: ApprovalsConfig) -> dict[str, Any]:
     """The run as JSON, plus whether it can be promoted and what blocks it."""
-    blockers = run.promotion_blockers(approvals.required, approvals.approvers)
+    blockers = run.promotion_blockers(approvals.required, approvals.approvers, approvals.keys)
     data: dict[str, Any] = run.model_dump(mode="json")
     data["promotable"] = not blockers
     data["blockers"] = blockers
-    data["review"] = run.review_progress(approvals.required, approvals.approvers)
+    data["review"] = run.review_progress(approvals.required, approvals.approvers, approvals.keys)
     return data
 
 
@@ -92,11 +92,29 @@ def approve(
     reason: str,
     checks: Sequence[str] = (),
     routine: bool = False,
+    private_key: str | None = None,
 ) -> tuple[RunState, list[tuple[StepId, Check]]]:
     """Sign off warnings as they are now: those named in ``checks`` ("step/check"), and
     with ``routine`` every routine one (a check that could not apply). Returns the run and
-    what was signed off. Each suspicious warning has to be named on its own."""
+    what was signed off. Each suspicious warning has to be named on its own.
+
+    In team mode (``approvals.keys``) the approval is signed with ``private_key``, which
+    must be the approver's own (it must match their public key); without it the approval
+    is refused, since it would not count."""
     who = decider(approvals, who, reason)
+    if approvals.keys:
+        from lazaret_ml.approver_keys import KEY_ENV, ApproverKeyError, public_of
+
+        if not (private_key or "").strip():
+            raise DecisionError(
+                f"team mode: set {KEY_ENV} to your own approver key to approve as {who}"
+            )
+        try:
+            mine = public_of(private_key or "")
+        except ApproverKeyError as exc:
+            raise DecisionError(f"{KEY_ENV}: {exc}") from None
+        if mine != approvals.keys.get(who.strip().lower()):
+            raise DecisionError(f"{KEY_ENV} is not the key listed for {who}")
     signed: list[tuple[StepId, Check]] = []
 
     def make(run: RunState) -> dict[str, Any]:
@@ -117,7 +135,11 @@ def approve(
             chosen += [w for w in warnings if w[1].routine and w not in chosen]
         if not chosen:
             raise DecisionError("this run has no routine warnings")
-        new = [w for w in chosen if who.lower() not in run.approvers_of(w[0], w[1], [who])]
+        new = [
+            w
+            for w in chosen
+            if who.lower() not in run.approvers_of(w[0], w[1], [who], approvals.keys)
+        ]
         if not new:
             raise DecisionError(f"{who} has already signed off these warnings")
         signed[:] = new
@@ -130,6 +152,10 @@ def approve(
             warnings_digest=run.warnings_digest(),
             findings=[f for _, check in new for f in check.findings],
         )
+        if approvals.keys:
+            from lazaret_ml.approver_keys import sign
+
+            approval.signature = sign(run, approval, private_key or "")
         return approval.model_dump(mode="json")
 
     return _decide(store, run_id, "approval", make), signed

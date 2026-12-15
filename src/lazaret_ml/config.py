@@ -21,6 +21,7 @@ from pydantic import (
     Field,
     IPvAnyAddress,
     ValidationError,
+    field_validator,
     model_validator,
 )
 
@@ -116,13 +117,44 @@ class PolicyConfig(_Strict):
 class ApprovalsConfig(_Strict):
     required: int = Field(default=1, ge=1)
     approvers: list[str] = Field(default_factory=list)
+    # Team mode: each approver's Ed25519 public key (``ed25519:<base64>``, from
+    # ``lazaret approver-key``). An approval then counts only when signed with that
+    # person's private key. Without keys, approvals are self-declared (single operator).
+    keys: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("keys")
+    @classmethod
+    def _public_keys(cls, keys: dict[str, str]) -> dict[str, str]:
+        from lazaret_ml.approver_keys import check_public
+
+        return {name.strip().lower(): check_public(key) for name, key in keys.items()}
 
     @model_validator(mode="after")
     def _enough_approvers(self) -> ApprovalsConfig:
+
         if self.approvers and len(self.approvers) < self.required:
             raise ValueError(
                 f"{self.required} approvals required but only {len(self.approvers)} approvers listed"
             )
+        if self.required > 1 and not self.keys:
+            raise ValueError(
+                f"approvals.required is {self.required}, but without approvals.keys an "
+                "approval's name is whatever the operator types, so one person could give "
+                "them all; set approvals.keys (team mode) or required: 1 (single operator)"
+            )
+        if self.keys:
+            listed = {a.strip().lower() for a in self.approvers}
+            named = {k.strip().lower() for k in self.keys}
+            if named - listed:
+                raise ValueError(
+                    "approvals.keys names people not in approvals.approvers: "
+                    + ", ".join(sorted(named - listed))
+                )
+            if listed - named:
+                raise ValueError(
+                    "in team mode every approver needs a key; missing: "
+                    + ", ".join(sorted(listed - named))
+                )
         return self
 
 

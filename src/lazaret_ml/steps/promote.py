@@ -109,11 +109,12 @@ def run_promote(
         record("gate", _Outcome(Status.FAILED, "evidence out of date: " + _listed(stale)))
         not_run("the run was checked under another scan policy")
         return
-    blockers = run.promotion_blockers(config.approvals.required, config.approvals.approvers)
+    approvals = config.approvals
+    blockers = run.promotion_blockers(approvals.required, approvals.approvers, approvals.keys)
     if not blockers and store is not None:
         try:
             _, blockers = store.reserve_publication(
-                run, config.approvals.required, config.approvals.approvers, now
+                run, approvals.required, approvals.approvers, now, keys=approvals.keys
             )
         except RunStateError as exc:
             record("gate", _Outcome(Status.FAILED, f"cannot reserve publication: {exc}"))
