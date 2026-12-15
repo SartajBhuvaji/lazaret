@@ -339,8 +339,11 @@ def test_rebuilt_models_are_load_tested(tmp_path: Path) -> None:
     run_rebuild(run, sandbox, quarantine)
     assert rebuilt(run)["load"] is Status.PASSED, details(run)
     assert details(run)["load"].startswith("1 model(s) loaded and ran once in onnxruntime ")
+    # The rebuilt model is run beside the original, and computes the same outputs.
+    assert details(run)["load"].endswith("; outputs equal to the original's for 1")
     [job] = [j for j in sandbox.jobs if j["task"] == "onnx-load"]
     assert job["files"] == ["onnx/model.onnx"]
+    assert job["sources"] == {"onnx/model.onnx": "onnx/model.onnx"}
     assert "onnx-load" in sandbox.read_only_jobs
     assert "load (" in details(run)["activity"]
 
@@ -362,7 +365,78 @@ def test_model_that_cannot_be_run_is_a_warning(tmp_path: Path) -> None:
     run_rebuild(run, FakeSandbox(), quarantine)
     assert rebuilt(run)["load"] is Status.WARNING, details(run)
     assert "type tensor(string), not made up" in details(run)["load"]
+    assert "not run, as their inputs cannot be made up" in details(run)["load"]
     assert details(run)["load"].endswith("needs sign-off")
+    load = next(c for c in run.step("rebuild").checks if c.name == "load")
+    assert load.routine is True  # the test could not apply, nothing suspicious found
+
+
+def _result(**item: Any) -> dict[str, Any]:
+    base = {"path": "onnx/model.onnx", "loaded": True, "ran": True, "error": "", "run_error": ""}
+    return {"task": "onnx-load", "version": "1", "ok": True, "files": [{**base, **item}]}
+
+
+def test_a_rebuilt_model_that_computes_something_else_fails() -> None:
+    from lazaret_ml.steps.rebuild import _load_outcome
+
+    result = _result(matches=False, difference="output 0: values differ, by up to 0.5")
+    outcome = _load_outcome(result, None, ["onnx/model.onnx"])
+    assert outcome.status is Status.FAILED
+    assert outcome.detail == (
+        "the rebuilt model computes something else than the original: "
+        "onnx/model.onnx: output 0: values differ, by up to 0.5"
+    )
+
+
+def test_a_failed_run_is_a_finding_not_routine() -> None:
+    from lazaret_ml.steps.rebuild import _load_outcome
+
+    outcome = _load_outcome(
+        _result(ran=False, run_error="RuntimeError: boom"), None, ["onnx/model.onnx"]
+    )
+    assert outcome.status is Status.WARNING and outcome.routine is False
+    assert (
+        "a run with inputs of zeros failed: onnx/model.onnx: RuntimeError: boom" in outcome.detail
+    )
+
+
+def test_compare_outputs() -> None:
+    from lazaret_ml.worker.onnxload import compare_outputs
+
+    a = np.array([1.0, np.nan], dtype="float32")
+    assert compare_outputs([a], [a.copy()]) == (True, "")
+    assert compare_outputs([a], [a, a])[0] is False
+    assert compare_outputs([a], [a.astype("float64")]) == (
+        False,
+        "output 0: float32[2] vs float64[2]",
+    )
+    b = np.array([1.5, np.nan], dtype="float32")
+    assert compare_outputs([a], [b]) == (False, "output 0: values differ, by up to 0.5")
+    assert compare_outputs([np.array([1])], [np.array([2])]) == (False, "output 0: values differ")
+
+
+def test_the_original_is_run_on_the_same_inputs(tmp_path: Path) -> None:
+    pytest.importorskip("onnxruntime")
+    from lazaret_ml.worker.onnxload import load
+
+    for folder, value in (("rebuilt", 1.0), ("files", 2.0)):
+        constant = helper.make_node("Constant", [], ["c"], value_float=value)
+        add = helper.make_node("Add", ["x", "c"], ["y"])
+        graph = helper.make_graph(
+            [constant, add],
+            "g",
+            [helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [2])],
+            [helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [2])],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+        (tmp_path / folder).mkdir()
+        onnx.save(model, str(tmp_path / folder / "m.onnx"))
+    found = load(tmp_path / "rebuilt", ["m.onnx"], tmp_path / "files", {"m.onnx": "m.onnx"})
+    [item] = found["files"]
+    assert item["ran"] is True and item["matches"] is False
+    assert item["difference"] == "output 0: values differ, by up to 1"
+    same = load(tmp_path / "rebuilt", ["m.onnx"], tmp_path / "rebuilt", {"m.onnx": "m.onnx"})
+    assert same["files"][0]["matches"] is True
 
 
 @pytest.mark.parametrize(

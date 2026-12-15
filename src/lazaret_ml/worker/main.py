@@ -355,7 +355,12 @@ def main(argv: list[str] | None = None) -> int:
         try:
             output = {
                 "task": task,
-                **onnxload.load(QUARANTINE / rebuild.REBUILT_DIR, job["files"]),
+                **onnxload.load(
+                    QUARANTINE / rebuild.REBUILT_DIR,
+                    job["files"],
+                    QUARANTINE / FILES_DIR,
+                    job.get("sources") or {},
+                ),
             }
         except (ImportError, OSError) as exc:
             output = {"task": task, "ok": False, "error": str(exc)[:500]}

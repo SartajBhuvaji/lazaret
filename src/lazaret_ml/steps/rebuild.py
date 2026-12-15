@@ -24,7 +24,9 @@ hashes as the first. Checks:
 - ``sandbox``: the self-test of the sandbox.
 - ``rebuild``: every weight file was rebuilt, and ``rebuilt/`` holds nothing else.
 - ``tensors``: every tensor has the same name, dtype, shape and hash before (hashed on its
-  own) and after, and the rebuild reported those hashes too.
+  own) and after, and the rebuild reported those hashes too. A GGUF tensor is hashed in
+  canonical form on both sides, so for GGUF this means the same values, not the same
+  bytes: what canonical form clears is reported by ``canonical``.
 - ``canonical``: the rebuilt files are canonical. Hidden bytes found in the source (data
   under a zero scale, in padding, or after the last tensor) are a warning: they are
   cleared, but someone put them there.
@@ -258,9 +260,14 @@ def _load(plan: Plan, sandbox: Sandbox, quarantine: Path, activity: _Activity) -
     targets = [job["target"] for job in plan.jobs if job["kind"] == "onnx"]
     if not targets:
         return _Outcome(Status.PASSED, "no ONNX models")
+    # Each rebuilt model is run next to the original it came from, on the same inputs.
+    sources = {job["target"]: job["source"] for job in plan.jobs if job["kind"] == "onnx"}
     try:
         output = sandbox.run_task(
-            {"task": "onnx-load", "files": targets}, quarantine, egress=False, read_only=True
+            {"task": "onnx-load", "files": targets, "sources": sources},
+            quarantine,
+            egress=False,
+            read_only=True,
         )
     except SandboxSetupError as exc:
         return _Outcome(Status.FAILED, f"setup: {exc}")
@@ -286,18 +293,45 @@ def _load_outcome(result: dict[str, Any] | None, error: str | None, targets: lis
         return _Outcome(
             Status.FAILED, f"{len(failed)} model(s) did not load in {runtime}: " + _listed(failed)
         )
-    not_run = [
-        f"{f['path']}: {f.get('run_error') or 'not run'}" for f in files if f.get("ran") is not True
+    differ = [
+        f"{f['path']}: {f.get('difference') or 'differs'}"
+        for f in files
+        if f.get("matches") is False
     ]
-    if not_run:
+    if differ:
+        return _Outcome(
+            Status.FAILED,
+            "the rebuilt model computes something else than the original: " + _listed(differ),
+        )
+    crashed = [
+        f"{f['path']}: {f.get('run_error') or 'not run'}"
+        for f in files
+        if f.get("ran") is not True and not f.get("unsupported")
+    ]
+    if crashed:
+        # A model that loads but fails on well-formed inputs is a finding, not routine.
         return _Outcome(
             Status.WARNING,
             f"{len(files)} model(s) loaded in {runtime}, but a run with inputs of zeros failed: "
-            f"{_listed(not_run)}; needs sign-off",
-            items=not_run,
+            f"{_listed(crashed)}; needs sign-off",
+            items=crashed,
+        )
+    unsupported = [
+        f"{f['path']}: {f.get('run_error') or 'inputs not made up'}"
+        for f in files
+        if f.get("unsupported")
+    ]
+    if unsupported:
+        return _Outcome(
+            Status.WARNING,
+            f"{len(files)} model(s) loaded in {runtime}; not run, as their inputs cannot be "
+            f"made up: {_listed(unsupported)}; needs sign-off",
+            items=unsupported,
             routine=True,
         )
-    return _Outcome(Status.PASSED, f"{len(files)} model(s) loaded and ran once in {runtime}")
+    compared = sum(1 for f in files if f.get("matches") is True)
+    same = f"; outputs equal to the original's for {compared}" if compared else ""
+    return _Outcome(Status.PASSED, f"{len(files)} model(s) loaded and ran once in {runtime}{same}")
 
 
 def _parse(
@@ -400,9 +434,19 @@ def _tensors_outcome(
     if problems:
         return _Outcome(Status.FAILED, _listed(problems))
     digest = _digest(t for r in before.values() for t in r["tensors"].items())
+    gguf = sum(1 for target in before if target.lower().endswith(".gguf"))
+    # A GGUF tensor is hashed in canonical form on both sides: bytes the format never
+    # reads (quants under a zero scale, NaN payloads) are cleared first, so "the same
+    # hash" there means the same values, not the same bytes as the source.
+    canonical = (
+        f"; the {gguf} GGUF file(s) compared in canonical form (hidden bytes cleared, see "
+        "canonical), not byte for byte"
+        if gguf
+        else ""
+    )
     return _Outcome(
         Status.PASSED,
-        f"{total} tensor(s) in {len(before)} file(s) unchanged (digest {digest[:12]})",
+        f"{total} tensor(s) in {len(before)} file(s) unchanged (digest {digest[:12]}){canonical}",
     )
 
 
