@@ -17,11 +17,13 @@ no network and quarantine mounted read-only. Checks:
 - ``coverage``: every kept weight file was read by the checks its format needs: pickle
   by ModelScan, ModelAudit and fickling, safetensors and ONNX by the header check and
   ModelAudit, ONNX external data by the header check, GGUF by gguf-radar and ModelAudit,
-  and every kept data file by the header check. A gap fails. Left-out files (other runtimes' copies) need
+  and every kept data file by the header check. A gap fails. A file a scanner could only
+  read in part is not counted as read; for a kept file that fails the scanner's check. Left-out files (other runtimes' copies) need
   ModelAudit; one that was not scanned is a warning, and a finding in one fails the run
   like any other. ``training_args.bin`` is left out too, but needs every pickle scanner
-  like a kept pickle. It is never promoted, so a scanner's warning on it (the Trainer
-  pickles its own classes) is a note; a threat in it still fails the run.
+  like a kept pickle, except that ModelAudit need not finish it: ModelScan and fickling
+  must. It is never promoted, so a scanner's warning on it (the Trainer pickles its own
+  classes) is a note; a threat in it still fails the run.
 - ``activity``: what gVisor saw in each container. A scanner may run only the programs
   its adapter lists; anything else, any connection, or a write outside quarantine and
   /tmp fails (an unnamed temporary file opened on /tmp itself is allowed). A blind monitor fails.
@@ -62,7 +64,7 @@ REQUIRED = {
     "gguf": ("gguf-radar", "modelaudit"),
     ONNX_KIND: (HEADERS, "modelaudit"),
     ONNX_DATA_KIND: (HEADERS,),
-    TRAINING_ARGS_KIND: ("modelscan", "modelaudit", "fickling"),
+    TRAINING_ARGS_KIND: ("modelscan", "fickling"),
     DATA_KIND: (HEADERS,),
 }
 LEFT_OUT_REQUIRED = ("modelaudit",)
@@ -188,6 +190,14 @@ def run_scan(run: RunState, config: Config, sandbox: Sandbox, quarantine: Path) 
                 record(scanner.name, _Outcome(Status.PASSED, "no files for this scanner"))
                 continue
             run.scanners[scanner.name] = report.version
+            # Only a kept file's partial scan is an error: a left-out file is never
+            # promoted, and coverage lists it as not scanned.
+            left_out = {f.path for f in files if f.left_out}
+            report.errors += [
+                f"{path}: scan incomplete ({reasons})"
+                for path, reasons in report.partial.items()
+                if path not in left_out
+            ]
             for path in report.scanned:
                 if path in covered:
                     covered[path].add(scanner.name)
