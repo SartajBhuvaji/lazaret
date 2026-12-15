@@ -49,10 +49,10 @@ REMOTE_ROOT = "$HOME/lazaret"
 POLL_SECONDS = 10.0
 WATCH_LOG = "watch.log"
 WATCH_ERR = "watch.err"
-# Every successful exec on the machine, with the cgroup it ran in. BEGIN runs once every
-# probe is attached, so READY means nothing can be missed from then on.
+# Every successful exec on the machine, with the cgroup it ran in. No BEGIN block: some
+# distributions ship a stripped bpftrace that cannot attach one. Readiness is proved
+# instead by running a uniquely named program and seeing the monitor report it.
 WATCH_PROGRAM = (
-    'BEGIN { printf("READY\\n"); } '
     "tracepoint:sched:sched_process_exec "
     '{ printf("E %llu %d %s\\n", cgroup, pid, str(args->filename)); }'
 )
@@ -478,9 +478,11 @@ def start_watch(host: Host, session: Session) -> str | None:
     if not pid or not pid[0].isdigit():
         session.watch_error = f"the host monitor did not start: {started.stderr.strip()[-200:]}"
         return None
+    probe = f"{host.root}/lazaret-probe-{secrets.token_hex(6)}"
     ready = host.run(
-        f'for i in $(seq 1 120); do grep -q "^READY" "{log}" && exit 0; sleep 1; done; '
-        f'tail -c 300 "{err}"; exit 1',
+        f'ln -sf /bin/true "{probe}"; for i in $(seq 1 120); do "{probe}"; '
+        f'grep -qF "{probe}" "{log}" && rm -f "{probe}" && exit 0; sleep 1; done; '
+        f'rm -f "{probe}"; tail -c 300 "{err}"; exit 1',
         180,
     )
     if ready.returncode != 0:

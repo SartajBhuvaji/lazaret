@@ -95,7 +95,7 @@ class FakeHost:
                 return reply
         if "bpftrace -e" in command:
             return Completed(0, "4242\n", "")
-        if "^READY" in command:
+        if "lazaret-probe-" in command:
             return Completed(0, "", "")
         if "State.Pid" in command:
             return Completed(0, CGROUP + "\n", "")
@@ -741,7 +741,7 @@ def test_a_clean_run_says_it_was_watched_from_the_host(tmp_path: Path) -> None:
             "the host monitor did not start: sudo: a password is required",
         ),
         (
-            {"^READY": Completed(1, "ERROR: Could not resolve symbol", "")},
+            {"lazaret-probe-": Completed(1, "ERROR: Could not resolve symbol", "")},
             None,
             "the host monitor did not start: ERROR: Could not resolve symbol",
         ),
