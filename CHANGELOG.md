@@ -32,6 +32,14 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   recorded when they ran (the code review records the reviewer that answered, or that it
   failed or was not sent), names the intake and promotion versions and the signing tool,
   and promotion refuses a run checked under another scan policy.
+- The benchmark counted a run refused for a setup failure or a scanner crash as a
+  blocked attack, and a flagged sample as neutralised even when its hidden bytes would
+  be promoted. Results now keep detection, refusal and neutralisation apart, list each
+  failed or warned check with its kind, and carry a `schema` (2). `lazaret bench
+  relabel` scores older results files again from what they stored. The committed results
+  were relabelled: the defence held for 17 of 19 attack samples, not 19; the other 2
+  were refused only by scanner errors.
+
 - The weight diff said a model was "derived from" a base when it held a few of the base's
   tensors, and "identical to the base" when it compared only some. Lineage now counts
   coverage on both sides, base tensors missing from the model are a warning, and
