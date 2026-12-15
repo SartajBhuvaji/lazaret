@@ -73,6 +73,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   scanner error only, so the finding was lost from the check and the benchmark. The
   failing findings are now kept beside the error and the check counts as a finding. The
   benchmark's per-scanner columns are read from reason codes, not from the wording.
+- The ONNX load test cut onnxruntime's error at 300 characters with the full model
+  path in front, so in a long folder the reason a model was refused was lost. Paths are
+  now shortened before the error is bounded, a long error keeps its start and end, and
+  onnxruntime's status code is recorded on its own.
 - `rescan --record` downloaded the model a second time and signed the hashes of that
   copy, not of the one it had verified and scanned. The record now carries the verified
   manifest digest and file hashes, a folder that did not verify gets no record, checks
