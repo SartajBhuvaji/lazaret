@@ -7,6 +7,18 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `lazaret rescan` passed a changed warning when the same check had any signed-off
+  warning at promotion. Warnings are now made of findings with versioned identities
+  (file and its hash, evidence, tool version, policy digest); approvals record the
+  identities they cover, the signed manifest lists them, and rescan compares them. A
+  manifest without identities sends every warning back for review.
+- `lazaret rescan` guessed file roles from names and missed ONNX models and their external
+  data. The manifest now records each promoted file's role, rescan scans in those roles
+  with the intake's classifier, and a role that disagrees with the file fails.
+- Scanner findings were capped at 200 while parsing, so a failing finding after 200
+  warnings was lost and the check only warned. Status is now decided over every finding;
+  only the stored lines are capped, with a count and a digest of the rest. The fickling
+  worker no longer stops at 200 findings, and one with too many to report fails.
 - A rejection could be lost: a pipeline process that read the run before the rejection
   and saved after it wrote the old state back. Decisions now live in an append-only,
   MAC-chained log (`decisions.jsonl`) that pipeline saves never rewrite, `run.json` carries
