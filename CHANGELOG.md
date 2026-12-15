@@ -27,31 +27,6 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   finish, and a check given no reason is `error`, never a finding. Words are read only
   for results and runs stored before reasons were recorded; reading the committed corpus
   results that way changes none of them.
-- The weight diff counted byte coverage on the fine-tune's side only, so a small model
-  missing the base's largest tensor could pass as derived from it. Coverage is now counted
-  by tensors and by bytes on both sides, tensors with NaN or infinite values no longer
-  count as compared, and a pass says the weights are close to the base, not that they
-  were trained from it.
-- An unfinished promotion could lose its plan: a retry that failed before writing (no
-  bucket client, a failed `describe`) dropped the plan though an earlier attempt had
-  uploaded objects, and the next attempt signed a manifest that conflicted with them. A
-  plan is now dropped only by the attempt that made it, when none of its writes landed. `--new-attempt` also needed no current evidence: it now refuses evidence from
-  another scan policy and checks before changing anything, so a refused or failed new
-  attempt keeps the first on record.
-- The ONNX rebuild compares a digest of the whole graph from the source, the rebuild and
-  the read-back, not only tensor hashes and one test run.
-- The weight diff counts coverage in bytes as well as tensors, compares tensors of
-  other dtypes byte for byte, never calls a dtype change identical, and no longer reports
-  an all-zero base tensor as NaN.
-- An unfinished promotion whose `promote` folder was lost could not be finished. A retry
-  now confirms uploaded objects in the bucket by hash and rebuilds the marker from the
-  plan; a signed file lost before upload is never rebuilt, and `promote --new-attempt`
-  signs again while keeping everything already uploaded.
-- Provenance still read the sandbox provider and review model from the config at
-  promotion, and named only the promoting Lazaret version. It now holds only what steps
-  recorded when they ran (the code review records the reviewer that answered, or that it
-  failed or was not sent), names the intake and promotion versions and the signing tool,
-  and promotion refuses a run checked under another scan policy.
 - Benchmark scoring read reasons from message text and counted the rebuild step's
   downstream "not run" sandbox check as a setup failure; `keras-lambda-left-out` was
   listed as refused without a detection though a finding was raised. Checks now record a
@@ -66,6 +41,20 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   were relabelled: the defence held for 17 of 19 attack samples, not 19; the other 2
   were refused only by scanner errors.
 
+## [0.48.0] - 2026-12-15
+
+### Fixed
+
+- The weight diff counted byte coverage on the fine-tune's side only, so a small model
+  missing the base's largest tensor could pass as derived from it. Coverage is now counted
+  by tensors and by bytes on both sides, tensors with NaN or infinite values no longer
+  count as compared, and a pass says the weights are close to the base, not that they
+  were trained from it.
+- The ONNX rebuild compares a digest of the whole graph from the source, the rebuild and
+  the read-back, not only tensor hashes and one test run.
+- The weight diff counts coverage in bytes as well as tensors, compares tensors of
+  other dtypes byte for byte, never calls a dtype change identical, and no longer reports
+  an all-zero base tensor as NaN.
 - The weight diff said a model was "derived from" a base when it held a few of the base's
   tensors, and "identical to the base" when it compared only some. Lineage now counts
   coverage on both sides, base tensors missing from the model are a warning, and
@@ -85,6 +74,20 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   `known_templates.json` entries gain a `render_sha256`; rebuild it with
   `scripts/known-templates.py`.
 
+## [0.47.0] - 2026-12-15
+
+### Fixed
+
+- An unfinished promotion could lose its plan: a retry that failed before writing (no
+  bucket client, a failed `describe`) dropped the plan though an earlier attempt had
+  uploaded objects, and the next attempt signed a manifest that conflicted with them. A
+  plan is now dropped only by the attempt that made it, when none of its writes landed. `--new-attempt` also needed no current evidence: it now refuses evidence from
+  another scan policy and checks before changing anything, so a refused or failed new
+  attempt keeps the first on record.
+- An unfinished promotion whose `promote` folder was lost could not be finished. A retry
+  now confirms uploaded objects in the bucket by hash and rebuilds the marker from the
+  plan; a signed file lost before upload is never rebuilt, and `promote --new-attempt`
+  signs again while keeping everything already uploaded.
 - An upload that failed after the manifest, provenance or signature was written left the
   commit folder unfinishable: a retry signed new files that differed from those already
   in the bucket. Promotion now fixes its upload plan before the first write, saves it in
@@ -93,6 +96,16 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   writes.
 - Running `promote` again on a promoted run turned its checks into "not run" failures.
   The original result now stands.
+
+## [0.46.0] - 2026-12-15
+
+### Fixed
+
+- Provenance still read the sandbox provider and review model from the config at
+  promotion, and named only the promoting Lazaret version. It now holds only what steps
+  recorded when they ran (the code review records the reviewer that answered, or that it
+  failed or was not sent), names the intake and promotion versions and the signing tool,
+  and promotion refuses a run checked under another scan policy.
 - Provenance named the GPU test's serving image from the config at promote time, so it
   could name an engine that never ran, and claimed one for a GGUF model the test did
   not apply to. Scan, rebuild and the GPU test now record what they ran (images and
@@ -103,6 +116,11 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   and provenance left that file out of its sources. Pinned inputs are now `source:`
   components, a `dependencies` section maps each rebuilt file to all of its inputs, and
   `verify` refuses repeated or dangling refs.
+
+## [0.45.0] - 2026-12-15
+
+### Fixed
+
 - `lazaret rescan` passed a changed warning when the same check had any signed-off
   warning at promotion. Warnings are now made of findings with versioned identities
   (file and its hash, evidence, tool version, policy digest); approvals record the
@@ -121,6 +139,15 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
   warnings was lost and the check only warned. Status is now decided over every finding;
   only the stored lines are capped, with a count and a digest of the rest. The fickling
   worker no longer stops at 200 findings, and one with too many to report fails.
+
+## [0.44.0] - 2026-12-15
+
+### Changed
+
+- CI and release jobs now run on Jog.
+
+### Fixed
+
 - A rejection could be lost: a pipeline process that read the run before the rejection
   and saved after it wrote the old state back. Decisions now live in an append-only,
   MAC-chained log (`decisions.jsonl`) that pipeline saves never rewrite, `run.json` carries
