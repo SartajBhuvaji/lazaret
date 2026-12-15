@@ -168,7 +168,23 @@ def test_an_even_fine_tune_passes() -> None:
     found = changes(result_for(per_layer([0.010, 0.012, 0.011, 0.013, 0.009, 0.010])))
     assert found.status is Status.PASSED
     assert "no layer stands out" in found.detail
-    assert changes(result_for(per_layer([0.0] * 6))).detail == "identical to the base"
+    assert changes(result_for(per_layer([0.0] * 6))).detail == "all 6 tensors identical to the base"
+
+
+def test_identity_needs_the_whole_base() -> None:
+    """Two matching tensors of thirteen used to read "identical to the base"."""
+    partial = result_for(
+        per_layer([0.0] * 2), only_base=[f"b{n}" for n in range(11)], base_count=13
+    )
+    found = changes(partial)
+    assert found.status is Status.WARNING
+    assert "11 tensor(s) of the base not in the model" in found.detail
+    # The same two tensors, the base's other tensors only differing in shape: not identity.
+    reshaped = result_for(per_layer([0.0] * 2), shape_differs={"x": [[2], [3]]}, base_count=3)
+    assert "identical" not in changes(reshaped).detail
+    found = lineage(partial, BASE)
+    assert found.status is Status.WARNING
+    assert "100% of the model's, 15% of the base's" in found.detail
 
 
 def test_added_tensors_shapes_and_nan_are_warnings() -> None:
@@ -270,7 +286,8 @@ def test_a_fine_tune_of_its_base_passes(tmp_path: Path) -> None:
     found = diff(tmp_path, run, hub, sandbox)
     assert run.step("weight-diff").status is Status.PASSED, found
     assert found["base"] == (Status.PASSED, f"{BASE} @ {BASE_COMMIT}: 1 file(s), 0.0 GB")
-    assert found["lineage"][1].startswith(f"derived from {BASE}: 100% of tensors")
+    assert found["lineage"][1].startswith(f"derived from {BASE}: ")
+    assert "(100% of the model's, 100% of the base's)" in found["lineage"][1]
     assert "no layer stands out" in found["changes"][1]
     assert not (tmp_path / "q" / "base").exists()  # the base is deleted afterwards
     download = next(j for j in sandbox.jobs if j["task"] == "download")

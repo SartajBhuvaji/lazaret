@@ -323,11 +323,19 @@ def _diff_outcome(result: dict[str, Any]) -> _Outcome:
 
 def lineage(result: dict[str, Any], base: str) -> _Outcome:
     """Whether the weights measurably come from ``base``."""
-    count = result["candidate_count"]
-    coverage = len(result["tensors"]) / count if count else 0.0
+    # Coverage on both sides: a model holding only a few of the base's tensors is not
+    # "derived from" it, however close those few are.
+    matched = len(result["tensors"])
+    count, base_count = result["candidate_count"], result["base_count"]
+    ours = matched / count if count else 0.0
+    theirs = matched / base_count if base_count else 0.0
+    coverage = min(ours, theirs)
     cosines = [v[1] for v in result["tensors"].values() if v[2] >= 2 and v[1] is not None]
     median = statistics.median(cosines) if cosines else 0.0
-    shown = f"{coverage:.0%} of tensors match by name and shape, median cosine {median:.3f}"
+    shown = (
+        f"{matched} tensor(s) match by name and shape ({ours:.0%} of the model's, "
+        f"{theirs:.0%} of the base's), median cosine {median:.3f}"
+    )
     if coverage < MIN_COVERAGE or median < UNRELATED_COSINE:
         return _Outcome(Status.WARNING, f"not derived from the named base {base}: {shown}")
     if median < MIN_COSINE:
@@ -350,6 +358,9 @@ def changes(result: dict[str, Any]) -> _Outcome:
     added = result["only_candidate"]
     if added:
         problems.append(f"{len(added)} tensor(s) not in the base: {_names(added)}")
+    missing = result["only_base"]
+    if missing:
+        problems.append(f"{len(missing)} tensor(s) of the base not in the model: {_names(missing)}")
     reshaped = []
     for name, (ours, theirs) in sorted(result["shape_differs"].items()):
         vocab = _VOCAB.search(name) and ours[1:] == theirs[1:] and len(ours) == len(theirs)
@@ -372,8 +383,14 @@ def changes(result: dict[str, Any]) -> _Outcome:
     rels = [v[0] for v in tensors.values() if v[0] is not None]
     if problems:
         return _Outcome(Status.WARNING, "; ".join(problems))
-    if not rels or max(rels) == 0:
-        return _Outcome(Status.PASSED, "identical to the base")
+    if not rels:
+        return _Outcome(Status.WARNING, "no tensor could be compared with the base")
+    # "Identical" only for the same complete set of tensors, every one unchanged.
+    same_set = not result["shape_differs"] and len(rels) == len(tensors) == result["base_count"]
+    if max(rels) == 0 and same_set:
+        return _Outcome(Status.PASSED, f"all {len(tensors)} tensors identical to the base")
+    if max(rels) == 0:
+        return _Outcome(Status.PASSED, f"the {len(rels)} compared tensor(s) are unchanged")
     biggest = max((v[0], n) for n, v in tensors.items() if v[0] is not None)
     vocab = sum(1 for n in result["shape_differs"] if _VOCAB.search(n))
     resized = f"; vocabulary resized in {vocab} tensor(s)" if vocab else ""
