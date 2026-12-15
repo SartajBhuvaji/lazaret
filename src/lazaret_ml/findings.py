@@ -115,6 +115,15 @@ def intake_sources(run: RunState, quarantine: Path) -> dict[str, Source]:
     return sources
 
 
+def assign_all(run: RunState, quarantine: Path, config: Config) -> None:
+    """Give every warning of the run its identities, as soon as its step has finished and
+    before anyone can sign it off: an approval is tied to them (Check.key)."""
+    sources = intake_sources(run, quarantine)
+    policy = policy_digest(config)
+    for step in run.steps:
+        assign(run, step.id, step.checks, sources, policy)
+
+
 def assign(
     run: RunState,
     step_id: str,

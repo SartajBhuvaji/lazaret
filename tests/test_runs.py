@@ -377,3 +377,94 @@ def test_an_outcome_keeps_every_line_when_shortened_or_a_warning() -> None:
     # Each line of a warning is a finding with its own identity, so a warning keeps them all.
     warned = _Outcome(Status.WARNING, listed(lines[:3]), items=lines[:3]).check("x")
     assert warned.items == lines[:3]
+
+
+def finding_run(*ids: str, detail: str = "odd") -> RunState:
+    """A run whose one scan warning has the finding identities ``ids``."""
+    run = passed_run()
+    run.step("scan").checks.append(
+        Check(name="modelaudit", status=Status.WARNING, detail=detail, findings=list(ids))
+    )
+    run.step("scan").finish()
+    return run
+
+
+def approved_then(before: RunState, after: RunState) -> list[str]:
+    """Who counts for the warning of ``after`` with the approvals given on ``before``."""
+    before.sign_off("you@example.com", "checked", AT)
+    after.approvals = list(before.approvals)
+    return after.counted_approvers(APPROVERS)
+
+
+@pytest.mark.parametrize(
+    ("approved", "now"),
+    [
+        (["a"], ["b"]),  # same warning text, another finding identity
+        (["a"], ["a", "c"]),  # one more finding under an approved check
+        (["a", "b"], ["a"]),  # a finding removed
+        (["a", "b"], ["a", "c"]),  # a finding replaced
+    ],
+)
+def test_an_approval_covers_only_the_findings_it_saw(approved: list[str], now: list[str]) -> None:
+    assert approved_then(finding_run(*approved), finding_run(*now)) == []
+
+
+def test_the_order_of_findings_does_not_matter() -> None:
+    assert approved_then(finding_run("a", "b"), finding_run("b", "a")) == ["you@example.com"]
+    assert approved_then(finding_run("a", "b"), finding_run("a", "b", "a")) == ["you@example.com"]
+
+
+def test_a_new_scanner_version_or_policy_voids_the_approval() -> None:
+    from lazaret_ml.findings import finding_ids
+
+    def ids(tool: str, policy: str) -> list[str]:
+        check = Check(name="modelaudit", status=Status.WARNING, detail="x.bin: odd")
+        return finding_ids("scan", check, {}, tool, policy)
+
+    old = finding_run(*ids("modelaudit 1.0", "p1"))
+    assert approved_then(finding_run(*ids("modelaudit 1.0", "p1")), old) == ["you@example.com"]
+    newer = finding_run(*ids("modelaudit 1.1", "p1"))
+    assert approved_then(finding_run(*ids("modelaudit 1.0", "p1")), newer) == []
+    other = finding_run(*ids("modelaudit 1.0", "p2"))
+    assert approved_then(finding_run(*ids("modelaudit 1.0", "p1")), other) == []
+
+
+def test_approvals_of_warnings_without_identities_still_count() -> None:
+    # Runs from before finding identities: their warnings have none, so their keys and
+    # their warnings digest are unchanged and earlier approvals keep counting.
+    run = finding_run()
+    key = run.step("scan").checks[-1].key("scan")
+    run.approvals.append(Approval(by="you@example.com", at=AT, reason="old", covers=[key]))
+    digest_only = finding_run()
+    digest_only.approvals.append(
+        Approval(by="you@example.com", at=AT, reason="older", warnings_digest=run.warnings_digest())
+    )
+    assert run.counted_approvers(APPROVERS) == ["you@example.com"]
+    assert digest_only.counted_approvers(APPROVERS) == ["you@example.com"]
+
+
+def test_a_warnings_digest_approval_does_not_cover_changed_findings() -> None:
+    run = finding_run("a")
+    run.approvals.append(
+        Approval(by="you@example.com", at=AT, reason="old", warnings_digest=run.warnings_digest())
+    )
+    changed = finding_run("b")
+    changed.approvals = list(run.approvals)
+    assert changed.counted_approvers(APPROVERS) == []
+
+
+def test_the_manifest_lists_only_findings_an_approval_saw(tmp_path: Path) -> None:
+    from lazaret_ml.trust import manifest
+
+    run = finding_run("a")
+    run.sign_off("you@example.com", "checked", AT)
+    # The warning changes after the approval: the approval no longer covers it, so the
+    # manifest must not say it covered the new finding.
+    run.step("scan").checks[-1].findings = ["a", "z"]
+    bom = manifest.build(run, [], AT)
+    props = {p["name"]: p["value"] for p in bom["properties"]}
+    assert "lazaret:approval:1:findings" not in props
+    run.step("scan").checks[-1].findings = ["a"]
+    props = {p["name"]: p["value"] for p in manifest.build(run, [], AT)["properties"]}
+    assert props["lazaret:approval:1:findings"] == "a"
+    assert props["lazaret:approval:1:findings"].split() == run.approvals[0].findings

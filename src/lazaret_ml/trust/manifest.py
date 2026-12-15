@@ -135,12 +135,18 @@ def build(run: RunState, files: list[PromotedFile], now: datetime | None = None)
     properties.append(_prop("finding_schema", findings.SCHEMA))
     digest = run.warnings_digest()
     for number, approval in enumerate(run.approvals, 1):
-        covered = [
-            finding
-            for step_id, check in run.warnings()
-            if approval.covers_check(check.key(step_id), digest)
-            for finding in check.findings
-        ]
+        # Only findings the approval saw: its warning is unchanged (the key binds the
+        # identities) and the identity is among those the approval recorded.
+        seen = set(approval.findings)
+        covered = sorted(
+            {
+                finding
+                for step_id, check in run.warnings()
+                if approval.covers_check(check.key(step_id), digest)
+                for finding in check.findings
+                if finding in seen
+            }
+        )
         if covered:
             properties.append(_prop(f"approval:{number}:findings", " ".join(covered)))
         properties.append(

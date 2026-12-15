@@ -15,6 +15,12 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - `lazaret rescan` guessed file roles from names and missed ONNX models and their external
   data. The manifest now records each promoted file's role, rescan scans in those roles
   with the intake's classifier, and a role that disagrees with the file fails.
+- An approval stayed valid when only a warning's finding identities changed: its key left
+  them out. A warning's key now includes its identities (as a set, so order does not
+  matter), every step gives its warnings identities before anyone can sign off, and the
+  manifest lists for each approval only findings it recorded. Approvals of warnings without
+  identities, from older runs, keep counting; promotion adds none to a warning an approval
+  covers, and rescan sends such a warning back for review.
 - Scanner findings were capped at 200 while parsing, so a failing finding after 200
   warnings was lost and the check only warned. Status is now decided over every finding;
   only the stored lines are capped, with a count and a digest of the rest. The fickling

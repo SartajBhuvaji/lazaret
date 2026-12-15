@@ -20,6 +20,7 @@ from typing import Annotated, Any, NoReturn, cast
 import typer
 
 from lazaret_ml import __version__, decisions
+from lazaret_ml import findings as identities
 from lazaret_ml.config import (
     DEFAULT_CONFIG_PATH,
     DEFAULT_ENV_FILE,
@@ -185,6 +186,7 @@ def request(
     quarantine = run_dir / "quarantine"
     try:
         run_resolve(run, settings.config, settings.secrets, hub)
+        identities.assign_all(run, quarantine, settings.config)
         store.save(run)
         sandbox = _sandbox(settings)
         steps: list[Callable[[], None]] = [
@@ -211,6 +213,7 @@ def request(
             if run.rejected is not None:  # a reviewer rejected it while it ran: stop
                 break
             step()
+            identities.assign_all(run, quarantine, settings.config)
             store.save(run)
     finally:
         store.save(run)
@@ -257,6 +260,7 @@ def gpu_test(
     run_dir = store.path(run.run_id).parent
     try:
         run_gpu_test(run, settings.config, settings.secrets, run_dir / "quarantine", store.root)
+        identities.assign_all(run, run_dir / "quarantine", settings.config)
     finally:
         store.save(run)
     _report(run, settings, json_out)

@@ -128,12 +128,21 @@ def run_promote(
     size = sum(f.size for f in files)
     record("files", _Outcome(Status.PASSED, f"{len(files)} file(s), {size} bytes, hashes match"))
 
-    # Warnings raised before finding identities existed, or by steps that set none, get
-    # them now, so every warning in the signed manifest has one.
+    # Every step's warnings get their identities when the step finishes, before anyone
+    # signs them off. A run from before that may still have warnings without any: those
+    # no approval covers get them now. One an approval covers keeps none, since adding
+    # them would change what that approval was given for; a rescan always sends such a
+    # warning back for review.
     sources = identities.intake_sources(run, quarantine)
     policy = identities.policy_digest(config)
+    digest = run.warnings_digest()
     for step_ in run.steps:
-        identities.assign(run, step_.id, step_.checks, sources, policy)
+        bare = [
+            check
+            for check in step_.checks
+            if not any(a.covers_check(check.key(step_.id), digest) for a in run.approvals)
+        ]
+        identities.assign(run, step_.id, bare, sources, policy)
     bom = manifest.build(run, files, now)
     manifest_path = model_dir / manifest.FILE_NAME
     manifest_path.write_text(json.dumps(bom, indent=2) + "\n", encoding="utf-8")

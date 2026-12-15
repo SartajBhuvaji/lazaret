@@ -8,6 +8,7 @@ from typer.testing import CliRunner
 
 from fakes import CONFIG, FakeSandbox
 from lazaret_ml.cli import app
+from lazaret_ml.findings import assign_all
 from lazaret_ml.runs import Check, Status
 from lazaret_ml.sandbox.docker import ProgramOutput
 from lazaret_ml.steps.scan import CHECKS as SCAN_CHECKS
@@ -144,8 +145,11 @@ def promote_with_warning(tmp_path: Path, key: Path, line: str, version: str = ""
         Check(name="modelaudit", status=Status.WARNING, detail=line, items=[line])
     )
     run.step("scan").finish()
+    config = config_for(tmp_path, key, ["reviewer"])
+    # As the pipeline does when the scan step finishes: identities before any sign-off.
+    assign_all(run, tmp_path / "quarantine", config)
     run.sign_off("reviewer", "looked at it")
-    run = promote(tmp_path, run, config_for(tmp_path, key, ["reviewer"]))
+    run = promote(tmp_path, run, config)
     assert run.promoted is not None, run.step("promote").checks
     return target(tmp_path)
 
