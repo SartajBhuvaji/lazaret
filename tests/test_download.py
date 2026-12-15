@@ -367,3 +367,39 @@ def test_clean_activity_summary(tmp_path: Path) -> None:
     run = download(tmp_path)
     assert details(run)["activity"].startswith("nothing unexpected (")
     assert SELFTEST_CID != DOWNLOAD_CID
+
+
+def with_download(**fields: float) -> Config:
+    return CONFIG.model_copy(update={"download": CONFIG.download.model_copy(update=fields)})
+
+
+def test_total_size_over_the_cap_is_refused_before_fetching(tmp_path: Path) -> None:
+    sandbox = FakeSandbox(contents=dict(CONTENTS))
+    run = download(tmp_path, sandbox=sandbox, config=with_download(max_total_gb=1e-9))
+    assert sandbox.jobs == []  # not even the self-test: nothing was started
+    assert statuses(run)["download"] is Status.FAILED
+    assert "GB to fetch, over download.max_total_gb (1e-09 GB)" in details(run)["download"]
+    assert all(s is Status.FAILED for s in statuses(run).values())
+    assert list(statuses(run)) == ["sandbox", "download", "hashes", "files", "egress", "activity"]
+    assert not any(f.downloaded for f in run.files)
+
+
+def test_not_enough_disk_is_a_setup_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+    from collections import namedtuple
+
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: usage(100, 100, 0))
+    sandbox = FakeSandbox(contents=dict(CONTENTS))
+    run = download(tmp_path, sandbox=sandbox)
+    assert sandbox.jobs == []
+    detail = details(run)["download"]
+    assert detail.startswith("setup: ") and "free (download.disk_factor 2.2)" in detail
+
+
+def test_the_fetched_size_is_reported(tmp_path: Path) -> None:
+    run = download(tmp_path)
+    wanted, _ = files_to_download(make_run(), CONFIG)
+    assert details(run)["download"].endswith(f" GB in {len(wanted)} file(s)")

@@ -62,7 +62,10 @@ class _Strict(BaseModel):
 
 class StorageConfig(_Strict):
     trusted_bucket: str
-    quarantine_bucket: str
+    # Not used: quarantine is a folder on this machine, under each run's folder in
+    # runs_dir (and on the remote sandbox while it runs). Kept so older configs still
+    # load, and still checked not to overlap the trusted bucket when given.
+    quarantine_bucket: str | None = None
     region: str
     provider: StoreProvider = "aws"
     promote_role_arn: str | None = None
@@ -71,9 +74,10 @@ class StorageConfig(_Strict):
     @model_validator(mode="after")
     def _check_buckets(self) -> StorageConfig:
         trusted = _bucket_prefix(self.trusted_bucket, "trusted_bucket")
-        quarantine = _bucket_prefix(self.quarantine_bucket, "quarantine_bucket")
-        if trusted.startswith(quarantine) or quarantine.startswith(trusted):
-            raise ValueError("trusted_bucket and quarantine_bucket must not overlap")
+        if self.quarantine_bucket is not None:
+            quarantine = _bucket_prefix(self.quarantine_bucket, "quarantine_bucket")
+            if trusted.startswith(quarantine) or quarantine.startswith(trusted):
+                raise ValueError("trusted_bucket and quarantine_bucket must not overlap")
         if trusted.startswith("file://") and self.require_object_lock:
             raise ValueError(
                 "a file:// trusted_bucket has no object lock; set require_object_lock: false"
@@ -168,6 +172,15 @@ class ScanConfig(_Strict):
     detonate_pickles: bool = False
     # Each pickle gets this long to load.
     detonate_seconds: int = Field(default=60, ge=5, le=900)
+
+
+class DownloadConfig(_Strict):
+    # Step 2 refuses a run whose files to fetch (kept files plus left-out files to scan)
+    # add up to more than this, before anything is fetched.
+    max_total_gb: float = Field(default=200, gt=0)
+    # It also refuses one when the disk holding the runs folder has less free space than
+    # this many times that total: the download, and the rebuilt copy of the weights.
+    disk_factor: float = Field(default=2.2, ge=1)
 
 
 class WeightDiffConfig(_Strict):
@@ -320,6 +333,7 @@ class Config(_Strict):
     policy: PolicyConfig
     approvals: ApprovalsConfig = ApprovalsConfig()
     scan: ScanConfig = ScanConfig()
+    download: DownloadConfig = DownloadConfig()
     weight_diff: WeightDiffConfig = WeightDiffConfig()
     gpu_test: GpuTestConfig = GpuTestConfig()
     templates: TemplateConfig = TemplateConfig()
