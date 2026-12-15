@@ -42,7 +42,15 @@ from pathlib import Path
 
 from lazaret_ml import findings as identities
 from lazaret_ml.config import Config, Secrets, SigningConfig, StorageConfig
-from lazaret_ml.runs import Check, Promotion, RunState, RunStateError, RunStore, Status
+from lazaret_ml.runs import (
+    Check,
+    Promotion,
+    PublicationPlan,
+    RunState,
+    RunStateError,
+    RunStore,
+    Status,
+)
 from lazaret_ml.steps.download import _Outcome
 from lazaret_ml.steps.rebuild import KINDS, REBUILT_DIR, REPLACED_KINDS
 from lazaret_ml.trust import manifest, provenance
@@ -73,6 +81,9 @@ def run_promote(
     store: RunStore | None = None,
 ) -> None:
     step = run.step("promote")
+    if run.promoted is not None:
+        # Already done: the original result stands, checks and all. Nothing is uploaded.
+        return
     step.checks = []
     results: dict[str, _Outcome] = {}
 
@@ -86,12 +97,10 @@ def run_promote(
                 record(name, _Outcome(Status.FAILED, f"not run: {reason}"))
         step.finish()
 
-    if run.promoted is not None:
-        record("gate", _Outcome(Status.PASSED, f"already promoted to {run.promoted.location}"))
-        not_run("already promoted")
-        return
+    # Evidence checked under another scan policy is refused, except to finish a
+    # publication already signed and started: that one must complete as signed.
     stale = provenance.stale_evidence(run, identities.policy_digest(config))
-    if stale:
+    if stale and run.publication is None:
         record("gate", _Outcome(Status.FAILED, "evidence out of date: " + _listed(stale)))
         not_run("the run was checked under another scan policy")
         return
@@ -122,14 +131,164 @@ def run_promote(
         if store is not None:
             store.release_publication(run, reason)
 
+    prefix = f"{run.source.repo_id}/{run.source.commit}/"
+    plan = run.publication
+    if plan is not None:
+        # A retry: the signed files of the first attempt, never new ones, since the bucket
+        # may already hold some of them and promoted objects are never replaced.
+        problems = _restore_bundle(run, plan, quarantine, stage)
+        if problems:
+            record(
+                "files",
+                _Outcome(
+                    Status.FAILED,
+                    "the files signed by the first attempt cannot be restored: "
+                    + _listed(problems),
+                ),
+            )
+            not_run("the first attempt's files are gone")
+            return
+        reused = "from the first attempt, unchanged"
+        record("files", _Outcome(Status.PASSED, f"{plan.files} file(s), {reused}"))
+        record("manifest", _Outcome(Status.PASSED, f"{manifest.FILE_NAME}, {reused}"))
+        record("provenance", _Outcome(Status.PASSED, f"{provenance.FILE_NAME}, {reused}"))
+        record("signature", _Outcome(Status.PASSED, f"{SIGNATURE}, {reused}"))
+    else:
+        plan = _make_bundle(run, config, secrets, quarantine, stage, now, record)
+        if plan is None:
+            staged = results["files"].status is not Status.FAILED
+            not_run("not signed" if staged else "the files could not be staged")
+            give_back("nothing was signed")
+            return
+        # Saved, with the run's MAC, before anything is written: a retry finds this plan
+        # and the files it names. A second publisher holding an older copy of the run is
+        # refused here, before it writes.
+        run.publication = plan
+        if store is not None:
+            try:
+                store.save(run)
+            except RunStateError as exc:
+                run.publication = None
+                record("upload", _Outcome(Status.FAILED, f"not run: {exc}"))
+                step.finish()
+                return
+    hashes = dict(plan.objects)
+    order = list(plan.order)
+    marker = stage / MARKER
+    written = kept = 0
+    attempting: str | None = None
+    bucket: Bucket | None = None
+    try:
+        bucket = bucket_factory(config.storage, secrets)
+        described = bucket.describe()
+        # The marker is checked first: one from this very plan means an earlier attempt
+        # finished but its acknowledgement was lost; any other means another promotion.
+        finished = bucket.matches(prefix + MARKER, marker, hashes[MARKER])
+        if finished is False:
+            raise BucketError(f"{bucket.url(prefix)} is already promoted; promotion is write-once")
+        for key in order:
+            same = bucket.matches(prefix + key, stage / key, hashes[key])
+            if same:
+                kept += 1
+                continue
+            if same is not None:
+                raise BucketError(
+                    f"{key} is already in the bucket from an earlier attempt and differs; "
+                    "that commit folder cannot be finished"
+                )
+            attempting = key
+            bucket.put(prefix + key, stage / key, hashes[key])
+            attempting = None
+            written += 1
+    except BucketError as exc:
+        # A write that failed may still have landed (a lost acknowledgement). Only if
+        # nothing of this plan can be in the bucket is the plan dropped, so a later attempt
+        # may sign again; otherwise it must finish with these exact files.
+        landed = False
+        if attempting is not None and bucket is not None:
+            try:
+                landed = (
+                    bucket.matches(prefix + attempting, stage / attempting, hashes[attempting])
+                    is not None
+                )
+            except BucketError:
+                landed = True
+        detail = str(exc)
+        if written or landed:
+            detail += (
+                f"; {written + landed} object(s) were written and stay, without the {MARKER} "
+                "marker that makes the promotion count; run promote again to finish with the "
+                "same signed files"
+            )
+        record("upload", _Outcome(Status.FAILED, detail))
+        step.finish()
+        if not written and not kept and not landed:
+            run.publication = None
+            give_back("nothing was uploaded")
+        return
+    location = bucket.url(prefix)
+    again = f", {kept} already there from an earlier attempt" if kept else ""
+    record(
+        "upload",
+        _Outcome(Status.PASSED, f"{written} object(s) to {location}{again}; {described}"),
+    )
+    run.promoted = Promotion(
+        location=location,
+        at=now or datetime.now(UTC),
+        manifest_sha256=hashes[f"{MODEL_DIR}/{manifest.FILE_NAME}"],
+        signature_sha256=hashes[SIGNATURE],
+        files=plan.files,
+    )
+    step.finish()
+    if store is not None:
+        store.mark_published(run)
+
+
+def _restore_bundle(
+    run: RunState, plan: PublicationPlan, quarantine: Path, stage: Path
+) -> list[str]:
+    """Put the first attempt's files back in ``stage`` if needed. Model files are copied
+    again from quarantine when missing; Lazaret's own files (manifest, provenance,
+    signature, marker) cannot be made again byte for byte, so they must still be there.
+    Returns what cannot be restored; every file must match the plan's hash."""
+    sources = dict(promoted_files(run))
+    problems = []
+    for key in plan.order:
+        path = stage / key
+        want = plan.objects[key]
+        if path.is_file() and _sha256(path) == want:
+            continue
+        relative = key.removeprefix(f"{MODEL_DIR}/")
+        if key.startswith(f"{MODEL_DIR}/") and relative in sources:
+            try:
+                if path.exists():
+                    path.chmod(0o644)
+                    path.unlink()
+                if copy_file(quarantine, sources[relative], path) == want:
+                    continue
+            except (OSError, BucketError):
+                pass
+        problems.append(key)
+    return problems
+
+
+def _make_bundle(
+    run: RunState,
+    config: Config,
+    secrets: Secrets,
+    quarantine: Path,
+    stage: Path,
+    now: datetime | None,
+    record: Callable[[str, _Outcome], None],
+) -> PublicationPlan | None:
+    """Stage the files, write the manifest and provenance, sign, and write the marker.
+    Returns the upload plan, or None after recording why it could not."""
     shutil.rmtree(stage, ignore_errors=True)
     model_dir = stage / MODEL_DIR
     files, problems = stage_files(run, quarantine, model_dir)
     if problems:
         record("files", _Outcome(Status.FAILED, _listed(problems)))
-        not_run("the files could not be staged")
-        give_back("the files could not be staged")
-        return
+        return None
     tested = run.executions.get("gpu-test")
     if tested is not None and tested.status == "executed":
         # The GPU test must have loaded exactly these bytes, or its result is about
@@ -142,9 +301,7 @@ def run_promote(
                 "files",
                 _Outcome(Status.FAILED, "the GPU test ran on other files: " + _listed(names)),
             )
-            not_run("the files could not be staged")
-            give_back("the GPU test ran on other files")
-            return
+            return None
     size = sum(f.size for f in files)
     record("files", _Outcome(Status.PASSED, f"{len(files)} file(s), {size} bytes, hashes match"))
 
@@ -187,12 +344,9 @@ def run_promote(
         how = sign(model_dir, signature, config.signing, secrets)
     except SigningError as exc:
         record("signature", _Outcome(Status.FAILED, str(exc)))
-        not_run("not signed")
-        give_back("not signed")
-        return
+        return None
     record("signature", _Outcome(Status.PASSED, how))
 
-    prefix = f"{run.source.repo_id}/{run.source.commit}/"
     # Model files carry the hash taken while staging, never a fresh one, so a file swapped
     # on disk after staging is refused by the bucket instead of uploaded with its own hash.
     hashes = {f"{MODEL_DIR}/{f.path}": f.sha256 for f in files}
@@ -212,52 +366,12 @@ def run_promote(
     ours = [manifest_key, provenance_key, SIGNATURE]
     order = [*sorted(set(hashes) - set(ours)), *ours, MARKER]
     hashes[MARKER] = _sha256(marker)
-    written = kept = 0
-    try:
-        bucket = bucket_factory(config.storage, secrets)
-        described = bucket.describe()
-        if bucket.matches(prefix + MARKER, marker, hashes[MARKER]) is not None:
-            raise BucketError(f"{bucket.url(prefix)} is already promoted; promotion is write-once")
-        for key in order:
-            same = bucket.matches(prefix + key, stage / key, hashes[key])
-            if same:
-                kept += 1
-                continue
-            if same is not None:
-                raise BucketError(
-                    f"{key} is already in the bucket from an earlier attempt and differs; "
-                    "that commit folder cannot be finished"
-                )
-            bucket.put(prefix + key, stage / key, hashes[key])
-            written += 1
-    except BucketError as exc:
-        detail = str(exc)
-        if written:
-            detail += (
-                f"; {written} object(s) were written and stay, without the {MARKER} marker "
-                "that makes the promotion count"
-            )
-        record("upload", _Outcome(Status.FAILED, detail))
-        step.finish()
-        if not written and not kept:
-            give_back("nothing was uploaded")
-        return
-    location = bucket.url(prefix)
-    again = f", {kept} already there from an earlier attempt" if kept else ""
-    record(
-        "upload",
-        _Outcome(Status.PASSED, f"{written} object(s) to {location}{again}; {described}"),
-    )
-    run.promoted = Promotion(
-        location=location,
-        at=now or datetime.now(UTC),
-        manifest_sha256=manifest_sha,
-        signature_sha256=_sha256(signature),
+    return PublicationPlan(
+        objects=hashes,
+        order=order,
         files=len(files),
+        created_at=now or datetime.now(UTC),
     )
-    step.finish()
-    if store is not None:
-        store.mark_published(run)
 
 
 def promoted_files(run: RunState) -> list[tuple[str, str]]:

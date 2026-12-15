@@ -340,6 +340,18 @@ class Promotion(_Model):
     files: int
 
 
+class PublicationPlan(_Model):
+    """What promotion uploads, fixed before its first write: every object's key and
+    SHA-256 and the order they go up in. It lives in run state, so the run's MAC covers
+    it, and the files it names stay in the run's ``promote`` folder. A retry uploads
+    exactly these, so an interrupted promotion can always be finished."""
+
+    objects: dict[str, str]  # key under <repo>/<commit>/ -> sha256
+    order: list[str]
+    files: int
+    created_at: datetime
+
+
 class RunState(_Model):
     schema_version: int = SCHEMA_VERSION
     run_id: str
@@ -361,6 +373,7 @@ class RunState(_Model):
     templates: list[TemplateRecord] = Field(default_factory=list)
     rebuilt: list[RebuiltFile] = Field(default_factory=list)
     executions: dict[str, Execution] = Field(default_factory=dict)  # step id -> record
+    publication: PublicationPlan | None = None
     # Downloaded files the rebuild replaced or made redundant: never promoted.
     dropped: dict[str, str] = Field(default_factory=dict)  # path -> reason
     promoted: Promotion | None = None

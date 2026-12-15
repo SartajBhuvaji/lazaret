@@ -408,8 +408,11 @@ def test_promotion_is_write_once(tmp_path: Path, key: Path) -> None:
 def test_already_promoted_run_is_not_uploaded_again(tmp_path: Path, key: Path) -> None:
     run = promote(tmp_path, passed_run(tmp_path), config_for(tmp_path, key))
     assert run.promoted is not None
+    before = run.step("promote").model_copy(deep=True)
     promote(tmp_path, run, config_for(tmp_path, key))
-    assert checks(run)["gate"] == (Status.PASSED, f"already promoted to {run.promoted.location}")
+    # The original success stands as it was; nothing turns into "not run".
+    assert run.step("promote") == before
+    assert run.step("promote").status is Status.PASSED
 
 
 def test_file_bucket_never_replaces(tmp_path: Path) -> None:
@@ -765,3 +768,133 @@ def test_each_step_gives_its_warnings_identities_before_sign_off(tmp_path: Path,
     run.sign_off("reviewer", "looked")
     assert run.approvals[0].findings == check.findings
     assert run.promotion_blockers(1, ["reviewer"]) == []
+
+
+UPLOADS = 6  # model files (config.json, README.md, model.safetensors), manifest,
+# provenance, signature; then the marker.
+
+
+@pytest.mark.parametrize("limit", range(UPLOADS + 1))
+def test_an_interrupted_promotion_finishes_with_the_same_signed_files(
+    tmp_path: Path, key: Path, limit: int
+) -> None:
+    run = passed_run(tmp_path)
+    config = config_for(tmp_path, key)
+    promote(tmp_path, run, config, None, lambda *_: FailingAfter(tmp_path / "bucket", limit))
+    assert run.promoted is None
+    plan = run.publication
+    if limit == 0:
+        assert plan is None  # nothing landed, so a retry may sign again
+    else:
+        assert plan is not None
+    done = promote(tmp_path, run, config)
+    assert done.promoted is not None, checks(done)
+    if plan is not None:
+        assert done.publication == plan
+        assert done.promoted.manifest_sha256 == plan.objects["model/lazaret.cdx.json"]
+    marker = json.loads((target(tmp_path) / MARKER).read_text(encoding="utf-8"))
+    for key_, sha256 in marker["objects"].items():
+        assert sha((target(tmp_path) / key_).read_bytes()) == sha256
+
+
+class LostAck(FileBucket):
+    """Writes the object, then reports the write as failed, once at write ``at``."""
+
+    def __init__(self, root: Path, at: int) -> None:
+        super().__init__(root)
+        self.at = at
+
+    def put(self, key: str, path: Path, sha256: str) -> None:
+        super().put(key, path, sha256)
+        self.at -= 1
+        if self.at == 0:
+            raise BucketError("timed out")
+
+
+@pytest.mark.parametrize("at", [1, UPLOADS + 1])
+def test_a_lost_acknowledgement_is_reconciled(tmp_path: Path, key: Path, at: int) -> None:
+    run = passed_run(tmp_path)
+    config = config_for(tmp_path, key)
+    promote(tmp_path, run, config, None, lambda *_: LostAck(tmp_path / "bucket", at))
+    assert run.promoted is None and run.publication is not None
+    assert "1 object(s) were written and stay" in checks(run)["upload"][1] or at > 1
+    promote(tmp_path, run, config)
+    assert run.promoted is not None, checks(run)
+
+
+def test_a_missing_signed_file_is_never_signed_again(tmp_path: Path, key: Path) -> None:
+    run = passed_run(tmp_path)
+    config = config_for(tmp_path, key)
+    promote(tmp_path, run, config, None, lambda *_: FailingAfter(tmp_path / "bucket", 4))
+    (tmp_path / "stage" / "model.sig").unlink()
+    promote(tmp_path, run, config)
+    status, detail = checks(run)["files"]
+    assert status is Status.FAILED
+    assert detail == "the files signed by the first attempt cannot be restored: model.sig"
+    assert run.promoted is None and not (target(tmp_path) / MARKER).exists()
+
+
+def test_a_missing_model_file_is_staged_again(tmp_path: Path, key: Path) -> None:
+    run = passed_run(tmp_path)
+    config = config_for(tmp_path, key)
+    promote(tmp_path, run, config, None, lambda *_: FailingAfter(tmp_path / "bucket", 4))
+    (tmp_path / "stage" / "model" / "README.md").unlink()
+    promote(tmp_path, run, config)
+    assert run.promoted is not None, checks(run)
+
+
+def test_a_conflicting_object_stops_the_retry(tmp_path: Path, key: Path) -> None:
+    run = passed_run(tmp_path)
+    config = config_for(tmp_path, key)
+    promote(tmp_path, run, config, None, lambda *_: FailingAfter(tmp_path / "bucket", 3))
+    planted = target(tmp_path) / "model" / "lazaret.cdx.json"
+    planted.write_text("{}", encoding="utf-8")
+    promote(tmp_path, run, config)
+    status, detail = checks(run)["upload"]
+    assert status is Status.FAILED and "differs" in detail
+    assert run.promoted is None and not (target(tmp_path) / MARKER).exists()
+
+
+def test_a_second_publisher_is_refused_before_writing(tmp_path: Path, key: Path) -> None:
+    from lazaret_ml.runs import RunStore
+
+    store_key = "s" * 40
+    runs = tmp_path / "runs"
+    run = passed_run(tmp_path)
+    RunStore(runs, store_key).save(run)
+    first = RunStore(runs, store_key).load(run.run_id, require_mac=True)
+    second = RunStore(runs, store_key).load(run.run_id, require_mac=True)
+    config = config_for(tmp_path, key)
+    run_promote(
+        first,
+        config,
+        Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "stage",
+        bucket_factory=lambda *_: FailingAfter(tmp_path / "bucket", 2),
+        store=RunStore(runs, store_key),
+    )
+    assert first.publication is not None
+    run_promote(
+        second,
+        config,
+        Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "other",
+        store=RunStore(runs, store_key),
+    )
+    # Its copy is older than the saved plan, so it cannot even take the reservation.
+    status, detail = checks(second)["gate"]
+    assert status is Status.FAILED and "saved by another process" in detail
+    assert checks(second)["upload"] == (Status.FAILED, "not run: publication was not reserved")
+    assert second.promoted is None and not (tmp_path / "other").exists()
+    # The first publisher finishes with its own plan.
+    run_promote(
+        first,
+        config,
+        Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "stage",
+        store=RunStore(runs, store_key),
+    )
+    assert first.promoted is not None, checks(first)
