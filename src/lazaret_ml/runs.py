@@ -129,6 +129,9 @@ class Check(_Model):
     # A warning that a check could not apply to this model ("not applicable"), as opposed
     # to something suspicious it found. Routine warnings can be signed off together.
     routine: bool = False
+    # The identity of each finding of a warning (lazaret_ml.findings), set by the step
+    # that raised it. Approvals and the manifest record them; rescan compares them.
+    findings: list[str] = Field(default_factory=list)
 
     def label(self, step_id: str) -> str:
         return f"{step_id}/{self.name}"
@@ -168,6 +171,8 @@ class Approval(_Model):
     # RunState.warnings_digest when it was given. An approval from before per-warning
     # sign-off has no ``covers`` and counts for every warning while this still matches.
     warnings_digest: str = ""
+    # The finding identities of the warnings it covers, when they had any.
+    findings: list[str] = Field(default_factory=list)
 
     def covers_check(self, key: str, digest: str) -> bool:
         if self.covers:
@@ -357,6 +362,7 @@ class RunState(_Model):
             covers=[check.key(step_id) for step_id, check in chosen],
             checks=[check.label(step_id) for step_id, check in chosen],
             warnings_digest=self.warnings_digest(),
+            findings=[f for _, check in chosen for f in check.findings],
         )
         self.approvals.append(approval)
         return approval

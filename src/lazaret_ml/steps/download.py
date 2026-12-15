@@ -52,13 +52,14 @@ SHOWN = 5
 class _Outcome:
     status: Status
     detail: str
-    # Every line. Kept with the check when the detail does not show them all.
+    # Every line. Kept with the check when the detail does not show them all, and always
+    # for a warning: each line is one finding, which gets its own identity.
     items: list[str] = field(default_factory=list)
     routine: bool = False
 
     def check(self, name: str) -> Check:
         shortened = any(item not in self.detail for item in self.items)
-        items = list(self.items) if shortened else []
+        items = list(self.items) if shortened or self.status is Status.WARNING else []
         return Check(
             name=name, status=self.status, detail=self.detail, items=items, routine=self.routine
         )

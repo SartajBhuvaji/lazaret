@@ -363,14 +363,17 @@ def test_saving_without_a_key_drops_a_stale_mac(tmp_path: Path) -> None:
     assert not (path.parent / MAC_FILE).exists()
 
 
-def test_an_outcome_keeps_every_line_only_when_the_detail_is_shortened() -> None:
+def test_an_outcome_keeps_every_line_when_shortened_or_a_warning() -> None:
     from lazaret_ml.steps.download import _Outcome, listed
 
     lines = [f"line {n}" for n in range(7)]
-    shortened = _Outcome(Status.WARNING, listed(lines), items=lines, routine=True).check("x")
+    shortened = _Outcome(Status.FAILED, listed(lines), items=lines, routine=True).check("x")
     assert shortened.detail.endswith("line 4 (+2 more)")
     assert shortened.items == lines and shortened.routine is True
-    whole = _Outcome(Status.WARNING, listed(lines[:3]), items=lines[:3]).check("x")
+    whole = _Outcome(Status.FAILED, listed(lines[:3]), items=lines[:3]).check("x")
     assert whole.items == [] and whole.routine is False
-    cut = _Outcome(Status.WARNING, "a very long line"[:6], items=["a very long line"]).check("x")
+    cut = _Outcome(Status.FAILED, "a very long line"[:6], items=["a very long line"]).check("x")
     assert cut.items == ["a very long line"]
+    # Each line of a warning is a finding with its own identity, so a warning keeps them all.
+    warned = _Outcome(Status.WARNING, listed(lines[:3]), items=lines[:3]).check("x")
+    assert warned.items == lines[:3]

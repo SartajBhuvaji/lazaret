@@ -40,6 +40,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from lazaret_ml import findings as identities
 from lazaret_ml.config import Config, Secrets, SigningConfig, StorageConfig
 from lazaret_ml.runs import Check, Promotion, RunState, RunStateError, RunStore, Status
 from lazaret_ml.steps.download import _Outcome
@@ -127,6 +128,12 @@ def run_promote(
     size = sum(f.size for f in files)
     record("files", _Outcome(Status.PASSED, f"{len(files)} file(s), {size} bytes, hashes match"))
 
+    # Warnings raised before finding identities existed, or by steps that set none, get
+    # them now, so every warning in the signed manifest has one.
+    sources = identities.intake_sources(run, quarantine)
+    policy = identities.policy_digest(config)
+    for step_ in run.steps:
+        identities.assign(run, step_.id, step_.checks, sources, policy)
     bom = manifest.build(run, files, now)
     manifest_path = model_dir / manifest.FILE_NAME
     manifest_path.write_text(json.dumps(bom, indent=2) + "\n", encoding="utf-8")
@@ -264,14 +271,19 @@ def stage_files(
                 problems.append(f"{path}: differs from the rebuilt file")
                 continue
             original = pinned.get(record.source)
+            source_sha256 = original.sha256 if original else None
+            if original is not None and source_sha256 is None:
+                local = quarantine / "files" / original.path
+                source_sha256 = _sha256(local) if local.is_file() else None
             staged.append(
                 manifest.PromotedFile(
                     path=path,
                     sha256=sha256,
                     size=size,
                     source=record.source or "written by lazaret",
-                    source_sha256=original.sha256 if original else None,
+                    source_sha256=source_sha256,
                     rebuilt=True,
+                    kind=record.format,
                     tensor_digest=record.tensor_digest,
                 )
             )
@@ -285,7 +297,9 @@ def stage_files(
         ):
             problems.append(f"{path}: differs from the pinned commit")
             continue
-        staged.append(manifest.PromotedFile(path=path, sha256=sha256, size=size, source=path))
+        staged.append(
+            manifest.PromotedFile(path=path, sha256=sha256, size=size, source=path, kind=file.kind)
+        )
     return staged, problems
 
 
