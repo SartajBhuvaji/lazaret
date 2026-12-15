@@ -1,0 +1,4 @@
+# actionlint (https://github.com/rhysd/actionlint): the runner label CI uses.
+self-hosted-runner:
+  labels:
+    - jog
