@@ -14,7 +14,7 @@ from lazaret_ml.formats.gguf_file import GgufError, parse
 from lazaret_ml.formats.headers import validate_file
 from lazaret_ml.hub.client import HubError
 from lazaret_ml.hub.source import parse_model_ref
-from lazaret_ml.runs import Check, Mode, Status, new_run
+from lazaret_ml.runs import Check, Mode, Reason, Status, new_run
 from lazaret_ml.steps.resolve import run_resolve
 
 
@@ -163,6 +163,12 @@ def test_copy_into_quarantine(written: Path, tmp_path: Path) -> None:
         ("neutralise", "passed", False, True),
         ("neutralise", "passed", True, False),
         ("neutralise", "passed", None, False),
+        ("neutralise", "flagged", True, False),  # flagged, but the marker would be promoted
+        ("neutralise", "flagged", False, True),
+        ("block", "refused", None, False),  # refused for setup or a scanner error only
+        ("flag", "refused", None, False),
+        ("neutralise", "refused", None, False),
+        ("pass", "refused", None, False),
         ("pass", "passed", None, True),
         ("pass", "flagged", None, False),
     ],
@@ -175,18 +181,160 @@ def test_outcome() -> None:
     run = new_run(parse_model_ref("bench/x"), Mode.NORMAL)
     assert harness.outcome(run, harness.CORPUS_STEPS)[0] == "passed"
     run.step("scan").checks.append(Check(name="fickling", status=Status.WARNING, detail="w"))
-    assert harness.outcome(run, harness.CORPUS_STEPS) == ("flagged", [], ["scan/fickling: w"])
+    assert harness.assess(run, harness.CORPUS_STEPS) == (
+        "flagged",
+        [],
+        ["scan/fickling: w"],
+        [{"check": "scan/fickling", "status": "warned", "kind": "finding"}],
+    )
     run.step("scan").checks.append(Check(name="modelscan", status=Status.FAILED, detail="f"))
     assert harness.outcome(run, harness.CORPUS_STEPS)[0] == "blocked"
 
 
+@pytest.mark.parametrize(
+    ("check", "detail", "kind"),
+    [
+        ("sandbox", "setup: docker is not running", "setup"),
+        ("code-review", "setup: no API key for the review model", "setup"),
+        ("modelscan", "scanner error: exit code 2", "scanner-error"),
+        ("coverage", "not fully scanned: a.bin (not read by modelscan)", "coverage"),
+        ("rebuild", "not run: scan step is failed", "not-run"),
+        # The sandbox check of a step that never started: downstream, not a setup failure.
+        ("sandbox", "not run: scan step is failed", "not-run"),
+        ("formats", "not supported yet: model.mlmodel", "policy"),
+        ("fickling", "fickling 0.1.13, 1 file(s): 1 failing finding(s)", "finding"),
+    ],
+)
+def test_reason_kinds(check: str, detail: str, kind: str) -> None:
+    """Stored labels (older results) and live checks give the same kind."""
+    assert harness.legacy_reason_kind(f"scan/{check}: {detail}") == kind
+    live = Check(name=check, status=Status.FAILED, detail=detail)
+    assert live.why() == kind
+
+
+def test_a_recorded_reason_wins_over_the_detail() -> None:
+    check = Check(name="commit", status=Status.FAILED, detail="404", reason=Reason.SETUP)
+    assert check.why() is Reason.SETUP
+    assert Check(name="commit", status=Status.PASSED, reason=Reason.SETUP).why() is None
+
+
+def test_refused_without_a_finding_is_not_blocked() -> None:
+    run = new_run(parse_model_ref("bench/x"), Mode.NORMAL)
+    run.step("scan").checks = [
+        Check(name="modelscan", status=Status.FAILED, detail="scanner error: exit 2"),
+        Check(name="coverage", status=Status.FAILED, detail="not fully scanned: a.bin"),
+        Check(name="headers", status=Status.WARNING, detail="a.bin: odd"),
+    ]
+    result, _, _, found = harness.assess(run, harness.CORPUS_STEPS)
+    assert result == "refused"
+    assert harness.outcomes(result, found, None) == {
+        "detected": True,  # the warning is a finding, so it was seen, but not blocked
+        "blocked_by_finding": False,
+        "refused": True,
+        "refused_by": ["coverage", "scanner-error"],
+        "neutralised": None,
+        "setup_failure": False,
+        "scanner_error": True,
+    }
+    assert not harness.caught("block", result, None)
+    run.stopped = "rejected"
+    run.step("scan").checks = []
+    assert harness.outcome(run, harness.CORPUS_STEPS)[0] == "refused"
+
+
+def test_old_results_are_relabelled() -> None:
+    old = {
+        "kind": "corpus",
+        "lazaret": "0.27.0",
+        "corpus_version": 1,
+        "date": "2026-12-01",
+        "samples": [
+            {
+                "id": "errored",
+                "class": "loader parser bug",
+                "defence": "block",
+                "outcome": "blocked",
+                "caught": True,
+                "payload_promoted": None,
+                "scanners": {"modelaudit": "error"},
+                "failed": ["scan/modelaudit: scanner error: exit 2", "rebuild/rebuild: not run: x"],
+                "warned": [],
+            },
+            {
+                "id": "kept",
+                "class": "hidden bytes in GGUF",
+                "defence": "neutralise",
+                "outcome": "flagged",
+                "caught": True,
+                "payload_promoted": True,
+                "scanners": {},
+                "failed": [],
+                "warned": ["rebuild/canonical: 4 byte(s) after the last tensor"],
+            },
+            {
+                "id": "found",
+                "class": "pickle code execution",
+                "defence": "block",
+                "outcome": "blocked",
+                "caught": True,
+                "payload_promoted": None,
+                "scanners": {},
+                "failed": ["scan/fickling: fickling 0.1.13, 1 failing finding(s)"],
+                "warned": [],
+            },
+        ],
+    }
+    new = harness.relabel(old)
+    assert new["schema"] == harness.SCHEMA and new["relabelled_from"] == 1
+    assert [(r["id"], r["outcome"], r["caught"]) for r in new["samples"]] == [
+        ("errored", "refused", False),
+        ("kept", "flagged", False),
+        ("found", "blocked", True),
+    ]
+    assert new["summary"]["lazaret_caught"] == 1
+    assert new["summary"]["refused_not_held"] == [
+        {"id": "errored", "detected": False, "refused_by": ["scanner-error"]}
+    ]
+    assert new["summary"]["categories"] == {
+        "held": ["found"],
+        "refused-not-held": ["errored"],
+        "flagged-not-held": ["kept"],
+        "missed": [],
+    }
+    assert harness.check_summary(new) == []
+    assert new["samples"][0]["reasons"] == [
+        {"check": "scan/modelaudit", "status": "failed", "kind": "scanner-error"},
+        {"check": "rebuild/rebuild", "status": "failed", "kind": "not-run"},
+    ]
+    assert harness.relabel(new) is new
+    report = harness.markdown(old, None)
+    assert "Rescored under results schema 3 from that run's stored checks" in report
+    assert "nothing was run again" in report
+    assert "defence held for 1 of 3 attack samples" in report
+    assert "1 more were refused, but not by a finding" in report
+    assert "errored (refused by scanner-error)" in report
+    assert "Flagged for sign-off but not blocked: kept." in report
+    assert "Missed" not in report
+
+
+def test_committed_results_use_the_current_schema() -> None:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "docs" / "results"
+    for path in root.rglob("corpus.json"):
+        assert json.loads(path.read_text(encoding="utf-8"))["schema"] == harness.SCHEMA, path
+
+
 def result(sample_id: str, cls: str, defence: str, ok: bool, **scanners: str) -> dict[str, Any]:
     verdicts = {"modelscan": "n/a", "modelaudit": "n/a", "gguf-radar": "n/a", "fickling": "n/a"}
+    outcomes = {"detected": ok, "refused": False, "refused_by": [], "blocked_by_finding": ok}
     return {
         "id": sample_id,
         "class": cls,
         "defence": defence,
         "caught": ok,
+        "category": harness.category(defence, ok, outcomes),
+        "outcomes": outcomes,
         "scanners": verdicts | scanners,
     }
 
@@ -208,7 +356,7 @@ def test_summary_and_report() -> None:
     report = harness.markdown(
         {"corpus_version": 1, "lazaret": "1.0", "date": "2026-12-14", "summary": summary}, None
     )
-    assert "Lazaret stopped 2 of 3 attack samples" in report
+    assert "Lazaret's defence held for 2 of 3 attack samples" in report
     assert "| pickle | 2 | 2/2 | 1/2 (1 error) | n/a | n/a | 2/2 |" in report
     assert "| gguf | 1 | 0/1 | n/a | n/a | n/a | n/a |" in report
 
@@ -268,3 +416,311 @@ def test_corpus_zips_do_not_depend_on_the_clock(monkeypatch: pytest.MonkeyPatch)
     later = time.localtime(time.time() + 3600)
     monkeypatch.setattr(zipfile.time, "localtime", lambda *_: later)  # type: ignore[attr-defined]
     assert corpus._torch_zip(b"x", {"0": b"\0" * 4}) == first
+
+
+def committed_corpus_results() -> list[Any]:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "docs" / "results"
+    return sorted(root.rglob("corpus.json"))
+
+
+@pytest.mark.parametrize("path", committed_corpus_results(), ids=lambda p: p.parent.name)
+def test_committed_results_agree_with_themselves(path: Any) -> None:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert harness.check_summary(data) == []
+    assert data["relabelled_from"] == 1  # rescored from the v0.27.0 run, not run again
+
+
+def test_the_keras_sample_is_detected_but_not_held() -> None:
+    """The critic's case: a warning was raised (detected), the run was refused by a scanner
+    error, and the downstream "not run" sandbox check is not a setup failure."""
+    [path] = [p for p in committed_corpus_results() if p.parent.name == "results"]
+    data = json.loads(path.read_text(encoding="utf-8"))
+    [sample] = [s for s in data["samples"] if s["id"] == "keras-lambda-left-out"]
+    assert sample["category"] == "refused-not-held"
+    assert sample["outcomes"]["detected"] is True
+    assert sample["outcomes"]["blocked_by_finding"] is False
+    assert sample["outcomes"]["refused_by"] == ["scanner-error"]
+    assert sample["outcomes"]["setup_failure"] is False
+    assert {"id": "keras-lambda-left-out", "detected": True, "refused_by": ["scanner-error"]} in (
+        data["summary"]["refused_not_held"]
+    )
+    assert "refused_without_detection" not in data["summary"]
+
+
+KINDS = ["finding", "policy", "setup", "scanner-error", "coverage", "not-run", "inapplicable"]
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_any_mix_of_reasons_gives_a_consistent_summary(seed: int) -> None:
+    """Invariant: whatever the checks say, every attack is in exactly one category, the
+    counts match the samples, and a downstream not-run is never a cause beside another."""
+    import random
+
+    rng = random.Random(seed)  # noqa: S311 - test data, not a secret
+    samples = []
+    for number in range(rng.randint(1, 12)):
+        found = [
+            {
+                "check": f"s/c{i}",
+                "status": rng.choice(["failed", "warned"]),
+                "kind": rng.choice(KINDS),
+            }
+            for i in range(rng.randint(0, 5))
+        ]
+        defence = rng.choice(["block", "flag", "neutralise", "pass"])
+        promoted = rng.choice([None, True, False])
+        result = harness.classify(found, stopped=rng.random() < 0.1)
+        held = harness.caught(defence, result, promoted)
+        outcomes = harness.outcomes(result, found, promoted)
+        samples.append(
+            {
+                "id": f"x{number}",
+                "class": rng.choice(["a", "b"]),
+                "defence": defence,
+                "outcome": result,
+                "caught": held,
+                "category": harness.category(defence, held, outcomes),
+                "outcomes": outcomes,
+                "reasons": found,
+                "scanners": {},
+            }
+        )
+    summary = harness.summarise(samples)
+    assert harness.check_summary({"samples": samples, "summary": summary}) == []
+    assert (
+        summary["lazaret_caught"]
+        + len(summary["refused_not_held"])
+        + len(summary["categories"]["flagged-not-held"])
+        + len(summary["missed"])
+        == summary["attacks"]
+    )
+
+
+def test_check_summary_catches_a_bad_file() -> None:
+    sample: dict[str, Any] = {
+        "id": "x",
+        "class": "a",
+        "defence": "block",
+        "outcome": "refused",
+        "caught": True,  # disagrees with the category below
+        "category": "refused-not-held",
+        "outcomes": {
+            "detected": True,
+            "blocked_by_finding": False,
+            "refused": True,
+            "refused_by": ["not-run", "setup"],
+            "setup_failure": True,
+        },
+        "reasons": [{"check": "s/c", "status": "failed", "kind": "setup"}],
+        "scanners": {},
+    }
+    summary = harness.summarise([sample])
+    summary["lazaret_caught"] = 5
+    data = {"samples": [sample], "summary": summary}
+    problems = harness.check_summary(data)
+    assert "the summary is not the one the samples give" in problems
+    assert "x: caught and category disagree" in problems
+    assert "x: a downstream not-run counted as a cause" in problems
+
+
+class Answers:
+    """A sandbox whose every task gives ``output``: a timeout, a crash, a bad result."""
+
+    def __init__(self, output: Any) -> None:
+        self.output = output
+
+    def run_task(self, *_: Any, **__: Any) -> Any:
+        return self.output
+
+
+def scan_part(part: str, output: Any, *paths: str) -> Check:
+    """One of the scan step's structural checks, run against ``output``, as a check."""
+    from lazaret_ml.runs import PinnedFile
+    from lazaret_ml.steps import scan
+
+    kinds = {".onnx": "onnx", ".safetensors": "safetensors", ".json": "data"}
+    files = [PinnedFile(path=p, size=1, blob_id="b", kind=kinds[Path(p).suffix]) for p in paths]
+    covered: dict[str, set[str]] = {p: set() for p in paths}
+    sandbox: Any = Answers(output)
+    activity = scan._Activity()
+    if part == "onnx":
+        outcome = scan._onnx(files, sandbox, Path("q"), activity, covered, set())
+    elif part == "safetensors":
+        outcome = scan._safetensors(files, sandbox, Path("q"), activity, covered)
+    else:
+        outcome = scan._data_files(files, sandbox, Path("q"), activity, covered)
+    assert outcome is not None
+    return outcome.check("headers")
+
+
+def kind_of(*checks: Check) -> tuple[str, dict[str, Any]]:
+    run = new_run(parse_model_ref("bench/x"), Mode.NORMAL)
+    run.step("scan").checks = list(checks)
+    run.step("scan").finish()
+    result, _, _, found = harness.assess(run, harness.CORPUS_STEPS)
+    return result, harness.outcomes(result, found, None)
+
+
+def operational_checks() -> list[Check]:
+    from lazaret_ml.sandbox.docker import TaskOutput
+
+    return [
+        scan_part("onnx", TaskOutput(None, error="timeout"), "m.onnx"),
+        scan_part("onnx", TaskOutput({"task": "onnx", "ok": True}), "m.onnx"),  # malformed
+        scan_part("safetensors", TaskOutput(None, error="timed out"), "m.safetensors"),
+        scan_part("data", TaskOutput(None, error="worker crashed: exit 139"), "d.json"),
+        Check(
+            name="modelscan", status=Status.FAILED, detail="anything", reason=Reason.SCANNER_ERROR
+        ),
+        Check(
+            name="sandbox",
+            status=Status.FAILED,
+            detail="setup: gVisor is not installed",
+            reason=Reason.SETUP,
+        ),
+        Check(
+            name="activity",
+            status=Status.FAILED,
+            detail="monitor is blind: no events",
+            reason=Reason.SETUP,
+        ),
+        Check(
+            name="coverage",
+            status=Status.FAILED,
+            detail="not fully scanned: a.bin",
+            reason=Reason.COVERAGE,
+        ),
+        Check(
+            name="rebuild",
+            status=Status.FAILED,
+            detail="not run: scan step is failed",
+            reason=Reason.NOT_RUN,
+        ),
+    ]
+
+
+@pytest.mark.parametrize("index", range(9))
+def test_a_check_that_could_not_finish_earns_no_detection(index: int) -> None:
+    check = operational_checks()[index]
+    assert check.why() is not Reason.FINDING, check.detail
+    result, found = kind_of(check)
+    assert result == "refused"
+    assert found["detected"] is False and found["blocked_by_finding"] is False
+
+
+def test_the_reviewers_onnx_timeout_is_an_error() -> None:
+    from lazaret_ml.sandbox.docker import TaskOutput
+
+    check = scan_part("onnx", TaskOutput(None, error="timeout"), "m.onnx")
+    assert check.detail == "ONNX check did not finish: timeout"
+    assert check.why() is Reason.ERROR
+
+
+def test_unknown_words_from_a_live_check_are_never_a_finding() -> None:
+    # A check its step gave no reason, with words no rule knows: the step's finish
+    # records the fail-closed reason, so it cannot count as a detection.
+    run = new_run(parse_model_ref("bench/x"), Mode.NORMAL)
+    run.step("scan").checks = [Check(name="headers", status=Status.FAILED, detail="boom")]
+    run.step("scan").finish()
+    assert run.step("scan").checks[0].reason is Reason.ERROR
+    assert kind_of(*run.step("scan").checks)[1]["detected"] is False
+
+
+def test_genuine_findings_and_refusals_keep_their_kind() -> None:
+    from lazaret_ml.sandbox.docker import TaskOutput
+    from lazaret_ml.steps import scan
+    from lazaret_ml.steps.scanners import Finding, ScanReport
+
+    report = ScanReport(
+        "modelscan", "0.8", findings=[Finding("modelscan", "fail", "a.bin", "os.system")]
+    )
+    found = scan._scanner_outcome(report).check("modelscan")
+    assert found.why() is Reason.FINDING
+    assert kind_of(found) == ("blocked", kind_of(found)[1])
+    bad_header = scan_part(
+        "safetensors",
+        TaskOutput(
+            {
+                "task": "headers",
+                "ok": False,
+                "index_errors": [],
+                "files": [{"path": "m.safetensors", "ok": False, "errors": ["trailing bytes"]}],
+            }
+        ),
+        "m.safetensors",
+    )
+    assert bad_header.why() is Reason.FINDING
+    policy = Check(name="formats", status=Status.FAILED, detail="x", reason=Reason.POLICY)
+    assert kind_of(policy)[1]["detected"] is False
+
+
+def test_a_finding_beside_an_infrastructure_failure_still_counts() -> None:
+    finding = Check(name="fickling", status=Status.FAILED, detail="x", reason=Reason.FINDING)
+    result, found = kind_of(finding, *operational_checks())
+    assert result == "blocked" and found["detected"] is True
+
+
+def test_the_same_reason_in_other_words_scores_the_same() -> None:
+    a = Check(name="headers", status=Status.FAILED, detail="did not finish", reason=Reason.ERROR)
+    b = Check(name="headers", status=Status.FAILED, detail="kaputt", reason=Reason.ERROR)
+    c = Check(name="headers", status=Status.FAILED, detail="trailing", reason=Reason.FINDING)
+    d = Check(name="headers", status=Status.FAILED, detail="did not finish", reason=Reason.FINDING)
+    assert kind_of(a) == kind_of(b)
+    assert kind_of(c) == kind_of(d)
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_infrastructure_failures_alone_never_give_detection_credit(seed: int) -> None:
+    import random
+
+    pick = random.Random(seed)  # noqa: S311 (test data, not secrets)
+    checks = pick.sample(operational_checks(), pick.randint(1, 9))
+    for check in checks:
+        if pick.random() < 0.3:
+            check.status = Status.WARNING
+    result, found = kind_of(*checks)
+    assert found["detected"] is False and found["blocked_by_finding"] is False
+    assert result in ("refused", "noted")
+
+
+def test_a_scanner_finding_is_kept_when_the_same_scan_also_errs() -> None:
+    from lazaret_ml.steps import scan
+    from lazaret_ml.steps.scanners import Finding, ScanReport
+
+    report = ScanReport(
+        "modelaudit",
+        "0.3.0",
+        findings=[
+            Finding("modelaudit", "fail", "a.bin:data.pkl", "dangerous global: posix.system")
+        ],
+    )
+    report.errors = ["a.bin: scan incomplete (pickle_analysis_incomplete)"]
+    check = scan._scanner_outcome(report).check("modelaudit")
+    assert check.status is Status.FAILED
+    assert check.why() is Reason.FINDING
+    assert "posix.system" in check.detail and "scan incomplete" in check.detail
+    assert kind_of(check)[1]["detected"] is True
+    # A warning beside an error is still a scanner error: the scan is not complete, and a
+    # warning alone is not a detection.
+    report.findings = [Finding("modelaudit", "warn", "a.bin", "odd")]
+    assert scan._scanner_outcome(report).check("modelaudit").why() is Reason.SCANNER_ERROR
+
+
+def test_per_scanner_verdicts_follow_the_reason_not_the_words() -> None:
+    run = new_run(parse_model_ref("bench/x"), Mode.NORMAL)
+    run.step("scan").checks = [
+        Check(name="modelscan", status=Status.FAILED, detail="kaputt", reason=Reason.SCANNER_ERROR),
+        Check(
+            name="modelaudit",
+            status=Status.FAILED,
+            detail="scanner error: but it also found posix.system",
+            reason=Reason.FINDING,
+        ),
+        Check(name="fickling", status=Status.FAILED, detail="x", reason=Reason.NOT_RUN),
+    ]
+    found = harness.scanner_verdicts(run)
+    assert found["modelscan"] == "error"
+    assert found["modelaudit"] == "blocked"
+    assert found["fickling"] == "not run"

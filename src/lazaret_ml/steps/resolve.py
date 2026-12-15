@@ -66,7 +66,17 @@ from pathlib import PurePosixPath
 from lazaret_ml.config import Config, PolicyConfig, Secrets
 from lazaret_ml.hub.client import LICENSE_JOIN, HubClient, HubError, ModelInfo, RepoFile
 from lazaret_ml.review import Reviewer, ReviewError, make_reviewer
-from lazaret_ml.runs import AdapterBase, BaseRef, Check, Execution, PinnedFile, RunState, Status
+from lazaret_ml.runs import (
+    AdapterBase,
+    BaseRef,
+    Check,
+    Execution,
+    PinnedFile,
+    Reason,
+    RunState,
+    Status,
+    reason_for,
+)
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 
@@ -152,6 +162,7 @@ class _Outcome:
     status: Status
     detail: str
     stop: bool = False
+    reason: Reason | None = None
 
 
 def run_resolve(
@@ -168,16 +179,24 @@ def run_resolve(
     step.checks = []
 
     def record(name: str, outcome: _Outcome) -> None:
-        step.checks.append(Check(name=name, status=outcome.status, detail=outcome.detail))
+        reason = outcome.reason or reason_for(name, outcome.status, outcome.detail)
+        step.checks.append(
+            Check(name=name, status=outcome.status, detail=outcome.detail, reason=reason)
+        )
         if outcome.stop and run.stopped is None:
             run.stopped = f"resolve/{name}: {outcome.detail}"
 
     try:
         info = hub.model_info(run.source.repo_id, run.source.requested_revision)
     except HubError as exc:
-        record("commit", _Outcome(Status.FAILED, str(exc), stop=True))
+        # The Hub could not be asked (unreachable, no access): nothing was learned
+        # about the model.
+        record("commit", _Outcome(Status.FAILED, str(exc), stop=True, reason=Reason.SETUP))
         for name in ("access", "author", "license", "formats", "remote-code"):
-            record(name, _Outcome(Status.FAILED, "not run: model info unavailable"))
+            record(
+                name,
+                _Outcome(Status.FAILED, "not run: model info unavailable", reason=Reason.NOT_RUN),
+            )
         step.finish()
         return
 
@@ -252,7 +271,9 @@ def _check_base_models(
             if exc.kind == "unauthorized":
                 ref.reason = "gated or private, not readable"
                 continue
-            return _Outcome(Status.FAILED, f"cannot read the base {named}: {exc}"), []
+            return _Outcome(
+                Status.FAILED, f"cannot read the base {named}: {exc}", reason=Reason.SETUP
+            ), []
         ref.repo_id, ref.commit = base.repo_id, base.commit
         if base.repo_id.lower() == info.repo_id.lower():
             ref.reason = "redirects to the model itself"
@@ -283,27 +304,37 @@ def _check_adapter_base(
     """Pin the base model each PEFT adapter config names."""
     if len(configs) > MAX_ADAPTERS:
         return _Outcome(
-            Status.FAILED, f"{len(configs)} adapter configs; at most {MAX_ADAPTERS}"
+            Status.FAILED,
+            f"{len(configs)} adapter configs; at most {MAX_ADAPTERS}",
+            reason=Reason.POLICY,
         ), []
     sizes = {f.path: f.size for f in info.files}
     pinned: list[AdapterBase] = []
     notes: list[str] = []
     for path in configs:
         if sizes.get(path, 0) > MAX_CONFIG_BYTES:
-            return _Outcome(Status.FAILED, f"{path} is larger than {MAX_CONFIG_BYTES} bytes"), []
+            return _Outcome(
+                Status.FAILED,
+                f"{path} is larger than {MAX_CONFIG_BYTES} bytes",
+                reason=Reason.POLICY,
+            ), []
         try:
             data = json.loads(hub.fetch_small(info.repo_id, info.commit, path, MAX_CONFIG_BYTES))
         except HubError as exc:
-            return _Outcome(Status.FAILED, f"cannot read {path}: {exc}"), []
+            return _Outcome(Status.FAILED, f"cannot read {path}: {exc}", reason=Reason.ERROR), []
         except ValueError:
-            return _Outcome(Status.FAILED, f"{path} is not valid JSON"), []
+            return _Outcome(Status.FAILED, f"{path} is not valid JSON", reason=Reason.FINDING), []
         if not isinstance(data, dict):
-            return _Outcome(Status.FAILED, f"{path} is not a JSON object"), []
+            return _Outcome(
+                Status.FAILED, f"{path} is not a JSON object", reason=Reason.FINDING
+            ), []
         named = data.get("base_model_name_or_path")
         revision = data.get("revision")
         revision = revision if isinstance(revision, str) and revision.strip() else "main"
         if not isinstance(named, str) or not named.strip():
-            return _Outcome(Status.FAILED, f"{path} names no base model", stop=True), []
+            return _Outcome(
+                Status.FAILED, f"{path} names no base model", stop=True, reason=Reason.POLICY
+            ), []
         repo = named.strip()
         if not _HUB_REPO.fullmatch(repo) or ".." in repo:
             if len(info.base_models) != 1:
@@ -313,6 +344,7 @@ def _check_adapter_base(
                         f"{path} names {repo[:120]!r}, not a Hub repo, and the model card does "
                         "not name a single base to use instead",
                         stop=True,
+                        reason=Reason.POLICY,
                     ),
                     [],
                 )
@@ -321,22 +353,29 @@ def _check_adapter_base(
         elif info.base_models and repo.lower() not in {b.lower() for b in info.base_models}:
             notes.append(f"{path} names {repo}, the model card {', '.join(info.base_models)}")
         if repo.lower() == info.repo_id.lower():
-            return _Outcome(Status.FAILED, f"{path} names the model itself as its base", True), []
+            return _Outcome(
+                Status.FAILED,
+                f"{path} names the model itself as its base",
+                True,
+                reason=Reason.FINDING,
+            ), []
         try:
             base = hub.model_info(repo, revision)
         except HubError as exc:
             if exc.kind == "not_found":
                 detail = f"the base {repo}@{revision} that {path} names is not on the Hub"
-                return _Outcome(Status.FAILED, detail, stop=True), []
+                return _Outcome(Status.FAILED, detail, stop=True, reason=Reason.FINDING), []
             if exc.kind == "unauthorized":
                 detail = (
                     f"the base {repo} is gated or private: set HF_TOKEN for an account with access"
                 )
-                return _Outcome(Status.FAILED, detail), []
-            return _Outcome(Status.FAILED, f"cannot read the base {repo}: {exc}"), []
+                return _Outcome(Status.FAILED, detail, reason=Reason.SETUP), []
+            return _Outcome(
+                Status.FAILED, f"cannot read the base {repo}: {exc}", reason=Reason.SETUP
+            ), []
         if _COMMIT.fullmatch(revision) and base.commit != revision:
             detail = f"{path} asks for {repo}@{revision} but the Hub returned {base.commit}"
-            return _Outcome(Status.FAILED, detail, stop=True), []
+            return _Outcome(Status.FAILED, detail, stop=True, reason=Reason.FINDING), []
         if base.repo_id.lower() != repo.lower():
             notes.append(f"{repo} now redirects to {base.repo_id}")
         pinned.append(
@@ -344,26 +383,41 @@ def _check_adapter_base(
         )
     shown = "; ".join(f"{b.repo_id} pinned at {b.commit[:12]}" for b in pinned)
     if notes:
-        return _Outcome(Status.WARNING, f"{shown}; " + "; ".join(notes)), pinned
+        return _Outcome(
+            Status.WARNING, f"{shown}; " + "; ".join(notes), reason=Reason.FINDING
+        ), pinned
     return _Outcome(Status.PASSED, f"{shown} ({len(pinned)} adapter config(s))"), pinned
 
 
 def _check_commit(repo_id: str, revision: str, info: ModelInfo) -> _Outcome:
     if _COMMIT.fullmatch(revision) and info.commit != revision:
         return _Outcome(
-            Status.FAILED, f"asked for commit {revision} but the Hub returned {info.commit}", True
+            Status.FAILED,
+            f"asked for commit {revision} but the Hub returned {info.commit}",
+            True,
+            reason=Reason.FINDING,
         )
     detail = f"{revision} is {info.commit}"
     if info.repo_id.lower() != repo_id.lower():
-        return _Outcome(Status.WARNING, f"{detail}; {repo_id} now redirects to {info.repo_id}")
+        return _Outcome(
+            Status.WARNING,
+            f"{detail}; {repo_id} now redirects to {info.repo_id}",
+            reason=Reason.FINDING,
+        )
     return _Outcome(Status.PASSED, detail)
 
 
 def _check_access(info: ModelInfo, secrets: Secrets) -> _Outcome:
     if info.disabled:
-        return _Outcome(Status.FAILED, "the model is disabled on the Hub", stop=True)
+        return _Outcome(
+            Status.FAILED, "the model is disabled on the Hub", stop=True, reason=Reason.POLICY
+        )
     if info.gated and not secrets.is_set("HF_TOKEN"):
-        return _Outcome(Status.FAILED, "gated model: set HF_TOKEN for an account with access")
+        return _Outcome(
+            Status.FAILED,
+            "gated model: set HF_TOKEN for an account with access",
+            reason=Reason.SETUP,
+        )
     if info.gated:
         return _Outcome(Status.PASSED, "gated model, HF_TOKEN set")
     return _Outcome(Status.PASSED, "private" if info.private else "public")
@@ -376,9 +430,11 @@ def _check_author(
     try:
         account = hub.account(owner)
     except HubError as exc:
-        return _Outcome(Status.FAILED, f"cannot check the author: {exc}")
+        return _Outcome(Status.FAILED, f"cannot check the author: {exc}", reason=Reason.SETUP)
     if account is None:
-        return _Outcome(Status.FAILED, f"account {owner} does not exist", stop=True)
+        return _Outcome(
+            Status.FAILED, f"account {owner} does not exist", stop=True, reason=Reason.FINDING
+        )
 
     notes: list[str] = []
     if info.author and info.author.lower() != owner.lower():
@@ -389,7 +445,7 @@ def _check_author(
         try:
             born = hub.oldest_model_created(owner)
         except HubError as exc:
-            return _Outcome(Status.FAILED, f"cannot date the namespace: {exc}")
+            return _Outcome(Status.FAILED, f"cannot date the namespace: {exc}", reason=Reason.SETUP)
         what = "oldest model in the namespace"
     else:
         what = "account"
@@ -409,7 +465,7 @@ def _check_author(
         notes.append(f"{owner} looks like {lookalike}")
 
     if notes:
-        return _Outcome(Status.WARNING, "; ".join(notes))
+        return _Outcome(Status.WARNING, "; ".join(notes), reason=Reason.FINDING)
     return _Outcome(Status.PASSED, f"{account.kind} {owner}")
 
 
@@ -419,12 +475,17 @@ def _check_license(info: ModelInfo, allowed: Iterable[str]) -> _Outcome:
     if license_ and license_.lower() == "other" and info.license_name:
         license_ = info.license_name
     if not license_:
-        return _Outcome(Status.FAILED, "no license declared", stop=True)
+        return _Outcome(Status.FAILED, "no license declared", stop=True, reason=Reason.POLICY)
     # Several licenses all apply, so each must be allowed.
     refused = [part for part in license_.split(LICENSE_JOIN) if part.lower() not in allowed_lower]
     if refused:
         names = ", ".join(refused)
-        return _Outcome(Status.FAILED, f"license {names} is not allowed by policy", stop=True)
+        return _Outcome(
+            Status.FAILED,
+            f"license {names} is not allowed by policy",
+            stop=True,
+            reason=Reason.POLICY,
+        )
     return _Outcome(Status.PASSED, license_)
 
 
@@ -496,7 +557,12 @@ def _check_formats(
         if left_out:
             problems.append(left_out)
     if problems:
-        return _Outcome(Status.FAILED, "; ".join(problems), stop=True), left_out_files
+        return _Outcome(
+            Status.FAILED,
+            "; ".join(problems),
+            stop=True,
+            reason=Reason.FINDING if unsafe else Reason.POLICY,
+        ), left_out_files
 
     detail = ", ".join(f"{count} {kind}" for kind, count in sorted(weights.items()))
     if left_out:
@@ -625,7 +691,7 @@ def _check_code_review(
             f"{len(code)} Python file(s), {size} characters: more than the review takes "
             f"({MAX_REVIEW_CHARS}); a person has to read them"
         )
-        return _Outcome(Status.FAILED, detail), Execution(
+        return _Outcome(Status.FAILED, detail, reason=Reason.COVERAGE), Execution(
             step="code-review", status="not-run", at=now, tools=sent, detail="too large to send"
         )
     name = ""
@@ -635,7 +701,9 @@ def _check_code_review(
         verdict = reviewer.review(info.repo_id, info.commit, code)
     except ReviewError as exc:
         attempted = {"reviewer": name, **sent} if name else sent
-        return _Outcome(Status.FAILED, f"setup: the code review could not run: {exc}"), Execution(
+        return _Outcome(
+            Status.FAILED, f"setup: the code review could not run: {exc}", reason=Reason.SETUP
+        ), Execution(
             step="code-review",
             status="failed" if name else "not-run",
             at=now,
@@ -654,9 +722,9 @@ def _check_code_review(
     detail = f"{detail} Findings: {found}" if found else detail
     detail = detail[:2000]
     if verdict.verdict == "malicious":
-        return _Outcome(Status.FAILED, detail), ran
+        return _Outcome(Status.FAILED, detail, reason=Reason.FINDING), ran
     if verdict.verdict == "suspicious":
-        return _Outcome(Status.WARNING, detail), ran
+        return _Outcome(Status.WARNING, detail, reason=Reason.FINDING), ran
     return _Outcome(Status.PASSED, f"{detail} The remote code still needs sign-off."), ran
 
 
@@ -676,11 +744,13 @@ def _remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> tuple[_Outcom
         return _Outcome(
             Status.FAILED,
             f"{len(code)} Python files; more than {MAX_CODE_FILES} cannot be checked for kernels",
+            reason=Reason.COVERAGE,
         ), texts
     if len(configs) > MAX_CONFIG_FILES:
         return _Outcome(
             Status.FAILED,
             f"{len(configs)} config files; more than {MAX_CONFIG_FILES} cannot be checked",
+            reason=Reason.COVERAGE,
         ), texts
     found = list(code)
     kernels: list[str] = []
@@ -703,7 +773,11 @@ def _remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> tuple[_Outcom
         try:
             raw = hub.fetch_small(repo_id, info.commit, path, MAX_CODE_BYTES)
         except HubError as exc:
-            return _Outcome(Status.FAILED, f"cannot read {path} to check for kernels: {exc}"), texts
+            return _Outcome(
+                Status.FAILED,
+                f"cannot read {path} to check for kernels: {exc}",
+                reason=Reason.ERROR,
+            ), texts
         texts[path] = raw.decode("utf-8", errors="replace")
         hits = kernel_loading(texts[path])
         if hits:
@@ -712,18 +786,24 @@ def _remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> tuple[_Outcom
     for file in configs:
         if file.size > MAX_CONFIG_BYTES:
             return _Outcome(
-                Status.FAILED, f"{file.path} is too large to check for remote code"
+                Status.FAILED,
+                f"{file.path} is too large to check for remote code",
+                reason=Reason.COVERAGE,
             ), texts
         try:
             raw = hub.fetch_small(repo_id, info.commit, file.path, MAX_CONFIG_BYTES)
         except HubError as exc:
             return _Outcome(
-                Status.FAILED, f"cannot read {file.path} to check for remote code: {exc}"
+                Status.FAILED,
+                f"cannot read {file.path} to check for remote code: {exc}",
+                reason=Reason.ERROR,
             ), texts
         try:
             data = json.loads(raw)
         except (ValueError, RecursionError):
-            return _Outcome(Status.FAILED, f"{file.path} is not valid JSON", stop=True), texts
+            return _Outcome(
+                Status.FAILED, f"{file.path} is not valid JSON", stop=True, reason=Reason.FINDING
+            ), texts
         add(code_references(file.path, data), file.path)
 
     if other_repos:
@@ -736,6 +816,7 @@ def _remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> tuple[_Outcom
             f"loads code from another repo at an unpinned revision: {listed}. "
             "That code is never scanned and can change after sign-off",
             stop=True,
+            reason=Reason.FINDING,
         ), texts
     if unpinned:
         return _Outcome(
@@ -743,6 +824,7 @@ def _remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> tuple[_Outcom
             f"loads Hub kernels not pinned to a commit: {'; '.join(unpinned[:5])}. "
             'That code can change after sign-off; pin it with revision="<commit>"',
             stop=True,
+            reason=Reason.FINDING,
         ), texts
     if not found and not kernels:
         return _Outcome(Status.PASSED, "no remote code"), texts
@@ -750,7 +832,7 @@ def _remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> tuple[_Outcom
     if kernels:
         loads = f"loads custom kernels: {'; '.join(dict.fromkeys(kernels))}"
         detail = f"{detail}; {loads}" if detail else f"needs human sign-off: {loads}"
-    return _Outcome(Status.WARNING, detail), texts
+    return _Outcome(Status.WARNING, detail, reason=Reason.FINDING), texts
 
 
 def _pin_files(

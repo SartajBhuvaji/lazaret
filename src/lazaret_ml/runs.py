@@ -116,8 +116,98 @@ class DecisionRefused(RunStateError):
     """A decision the run can no longer take: it is rejected, promoted, or publishing."""
 
 
+class Reason(StrEnum):
+    """Why a check failed or warned. Only ``finding`` and ``policy`` say something about
+    the model; the others say a check could not give an answer, and still block."""
+
+    FINDING = "finding"  # the check found something wrong or suspicious in the model
+    POLICY = "policy"  # refused by a rule, not a finding: an unsupported format, say
+    SETUP = "setup"  # it could not run here: a missing key, no sandbox, a dead service
+    SCANNER_ERROR = "scanner-error"  # a scanner crashed or could not read a file
+    COVERAGE = "coverage"  # a file that no scanner read
+    ERROR = "error"  # the check did not finish: a timeout, a crash, a malformed result
+    NOT_RUN = "not-run"  # an earlier failure stopped it; the cause is on another check
+    INAPPLICABLE = "inapplicable"  # a routine warning: the check could not apply
+
+
+# The prefixes steps give a check's detail for each reason. A step can also set the
+# reason itself; these are for the checks built from a detail alone.
+_REASON_PREFIXES: tuple[tuple[str, Reason], ...] = (
+    ("not run", Reason.NOT_RUN),
+    ("setup", Reason.SETUP),
+    ("scanner error", Reason.SCANNER_ERROR),
+    ("not fully scanned", Reason.COVERAGE),
+    ("not supported yet", Reason.POLICY),
+    ("no supported model weights", Reason.POLICY),
+)
+
+
+def reason_for(name: str, status: Status, detail: str, routine: bool = False) -> Reason | None:
+    """The reason of a failed or warned check whose step did not record one (None for any
+    other status). A downstream "not run" is always ``not-run``, whichever check it is on:
+    the sandbox check of a step that never started did not fail for setup.
+
+    Fails closed: anything it cannot place is ``error``, never ``finding``. A finding is
+    only ever what the step that raised it says it is (``Check.reason``), so a check that
+    could not finish, in words no rule here knows, earns no detection credit."""
+    if status not in (Status.FAILED, Status.WARNING):
+        return None
+    for prefix, reason in _REASON_PREFIXES:
+        if detail.startswith(prefix):
+            return reason
+    if name == "coverage":
+        return Reason.COVERAGE
+    if status is Status.WARNING and routine:
+        return Reason.INAPPLICABLE
+    return Reason.ERROR
+
+
+# Words that mark a check that could not finish, in the details stored by versions that
+# recorded no reasons. Only for reading those (legacy_reason_for).
+_LEGACY_ERRORS = (
+    "did not finish",
+    "did not report back",
+    "result is malformed",
+    "check result is malformed",
+    "skipped a",
+    "timed out",
+    "timeout",
+    "monitor is blind",
+    "cannot read",
+    "cannot get",
+    "cannot check",
+    "cannot date",
+)
+
+
+def legacy_reason_for(
+    name: str, status: Status, detail: str, routine: bool = False
+) -> Reason | None:
+    """The reason of a check stored before reasons were recorded, from its words alone.
+    Only for old run states and results files: what they meant cannot be asked any more.
+    Words that say the check did not finish are ``error``; anything else that failed or
+    warned is taken as a finding, as those versions counted it."""
+    found = reason_for(name, status, detail, routine)
+    if found is not Reason.ERROR:
+        return found
+    words = detail.lower()
+    if any(marker in words for marker in _LEGACY_ERRORS):
+        return Reason.ERROR
+    return Reason.FINDING
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
+
+
+class Fact(_Model):
+    """One more thing a check found, beside its own reason, with its own severity. A
+    scanner that found something and also could not finish its scan has both: the
+    finding (failing or a warning) and the error are each kept, and neither hides the
+    other. The check's status is still the one gate decision."""
+
+    reason: Reason
+    status: Status  # FAILED or WARNING: how this fact would rate on its own
 
 
 class Check(_Model):
@@ -132,6 +222,28 @@ class Check(_Model):
     # The identity of each finding of a warning (lazaret_ml.findings), set by the step
     # that raised it. Approvals and the manifest record them; rescan compares them.
     findings: list[str] = Field(default_factory=list)
+    # Why it failed or warned, set by the step when it builds the check. None on checks
+    # built before reasons were recorded, or built from a bare detail: see why().
+    reason: Reason | None = None
+    # Further independent facts, each with its own reason and severity (see Fact).
+    facts: list[Fact] = Field(default_factory=list)
+
+    def why(self) -> Reason | None:
+        """The check's reason: the one recorded, else from its status and detail."""
+        if self.status not in (Status.FAILED, Status.WARNING):
+            return None
+        if self.reason is not None:
+            return self.reason
+        # A check stored before reasons were recorded; new checks always carry one.
+        return legacy_reason_for(self.name, self.status, self.detail, self.routine)
+
+    def reasons(self) -> list[tuple[Reason, Status]]:
+        """Every reason the check holds, each with its own severity: its own reason at the
+        check's status first, then its facts. Empty for a check that passed."""
+        own = self.why()
+        if own is None:
+            return []
+        return [(own, self.status), *((f.reason, f.status) for f in self.facts)]
 
     def label(self, step_id: str) -> str:
         return f"{step_id}/{self.name}"
@@ -158,7 +270,12 @@ class Step(_Model):
     checks: list[Check] = Field(default_factory=list)
 
     def finish(self) -> Status:
-        """Set the step's status from its checks: failed > skipped > warning > passed."""
+        """Set the step's status from its checks: failed > skipped > warning > passed.
+        A failed or warned check its step gave no reason gets one now (reason_for), so
+        every check a step finishes with has one and none is read from words later."""
+        for check in self.checks:
+            if check.reason is None:
+                check.reason = reason_for(check.name, check.status, check.detail, check.routine)
         statuses = {check.status for check in self.checks}
         for status in (Status.FAILED, Status.SKIPPED, Status.WARNING):
             if status in statuses:

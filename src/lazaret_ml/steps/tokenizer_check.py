@@ -40,7 +40,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from lazaret_ml.hub.client import HubClient, HubError, RepoFile
-from lazaret_ml.runs import RunState, Status
+from lazaret_ml.runs import Reason, RunState, Status
 from lazaret_ml.steps.download import _Outcome
 
 JSON_FILES = ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json")
@@ -403,19 +403,27 @@ def check_tokenizer(run: RunState, hub: HubClient, quarantine: Path) -> _Outcome
             file = quarantine / "files" / path
             try:
                 if file.stat().st_size > MAX_FILE:
-                    return _Outcome(Status.FAILED, f"{path} is larger than {MAX_FILE} bytes")
+                    return _Outcome(
+                        Status.FAILED,
+                        f"{path} is larger than {MAX_FILE} bytes",
+                        reason=Reason.POLICY,
+                    )
                 data[PurePosixPath(path).name] = file.read_bytes()
             except OSError as exc:
-                return _Outcome(Status.FAILED, f"cannot read {path}: {exc.strerror}")
+                return _Outcome(
+                    Status.FAILED, f"cannot read {path}: {exc.strerror}", reason=Reason.ERROR
+                )
         raw[folder] = data
         try:
             tokenizers[folder] = read_tokenizer(folder, data)
         except TokenizerError as exc:
-            return _Outcome(Status.FAILED, f"{folder or 'top folder'}: {exc}")
+            return _Outcome(
+                Status.FAILED, f"{folder or 'top folder'}: {exc}", reason=Reason.FINDING
+            )
 
     bases, setup, notes = _base_tokenizers(run, hub, raw)
     if setup:
-        return _Outcome(Status.FAILED, "; ".join(setup[:SHOWN]))
+        return _Outcome(Status.FAILED, "; ".join(setup[:SHOWN]), reason=Reason.SETUP)
     total = Findings(notes=list(notes))
     for folder, tok in tokenizers.items():
         options = [(name, judge(tok, base, name)) for name, base in bases.get(folder, [])]
@@ -432,9 +440,13 @@ def check_tokenizer(run: RunState, hub: HubClient, quarantine: Path) -> _Outcome
         total.warns += found.warns
         total.notes += found.notes
     if total.fails:
-        return _Outcome(Status.FAILED, "; ".join(total.fails + total.warns)[:1500])
+        return _Outcome(
+            Status.FAILED, "; ".join(total.fails + total.warns)[:1500], reason=Reason.FINDING
+        )
     if total.warns:
-        return _Outcome(Status.WARNING, "; ".join(total.warns)[:1500], items=total.warns)
+        return _Outcome(
+            Status.WARNING, "; ".join(total.warns)[:1500], items=total.warns, reason=Reason.FINDING
+        )
     return _Outcome(Status.PASSED, "; ".join(total.notes)[:1500])
 
 
@@ -508,7 +520,7 @@ def check_gguf_vocabulary(
         return _Outcome(Status.PASSED, "no GGUF files")
     bases, setup = _gguf_bases(run, hub)
     if setup:
-        return _Outcome(Status.FAILED, "; ".join(setup[:SHOWN]))
+        return _Outcome(Status.FAILED, "; ".join(setup[:SHOWN]), reason=Reason.SETUP)
     bases = [(name, tok) for name, tok in bases if tok.ids]
     own = _own_tokenizer(run, quarantine)
     fails: list[str] = []
@@ -543,7 +555,9 @@ def check_gguf_vocabulary(
         if own is not None and own.ids:
             judge_against("the repo's tokenizer files", compare_vocabulary(tokens, own))
     if fails:
-        return _Outcome(Status.FAILED, "; ".join(fails + warns)[:1500])
+        return _Outcome(Status.FAILED, "; ".join(fails + warns)[:1500], reason=Reason.FINDING)
     if warns:
-        return _Outcome(Status.WARNING, "; ".join(warns + notes)[:1500], items=warns)
+        return _Outcome(
+            Status.WARNING, "; ".join(warns + notes)[:1500], items=warns, reason=Reason.FINDING
+        )
     return _Outcome(Status.PASSED, "; ".join(notes)[:1500])

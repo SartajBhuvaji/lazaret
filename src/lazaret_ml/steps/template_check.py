@@ -30,7 +30,7 @@ from typing import Any
 
 from lazaret_ml.config import Config
 from lazaret_ml.hub.client import HubClient, HubError
-from lazaret_ml.runs import RunState, Status, TemplateRecord
+from lazaret_ml.runs import Reason, RunState, Status, TemplateRecord
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.steps.download import _Outcome
 from lazaret_ml.steps.scan import _Activity, prove_read_only_sandbox
@@ -207,7 +207,7 @@ def run_template(
     try:
         outcome = prove_read_only_sandbox(sandbox, quarantine)
     except SandboxSetupError as exc:
-        record("sandbox", _Outcome(Status.FAILED, f"setup: {exc}"))
+        record("sandbox", _Outcome(Status.FAILED, f"setup: {exc}", reason=Reason.SETUP))
         finish_all(Status.FAILED, "not run: no sandbox")
         return
     record("sandbox", outcome)
@@ -226,14 +226,17 @@ def run_template(
 
     templates, problem = _parse(output.result, output.error)
     if problem is not None:
-        record("templates", _Outcome(Status.FAILED, problem))
+        record("templates", _Outcome(Status.FAILED, problem, reason=Reason.ERROR))
         record("activity", activity.outcome())
         finish_all(Status.FAILED, "not run: templates could not be read")
         return
     if "gguf-tokenizer" not in results:
         vocabularies = _vocabularies(output.result)
         if vocabularies is None:
-            record("gguf-tokenizer", _Outcome(Status.FAILED, "GGUF vocabularies are unreadable"))
+            record(
+                "gguf-tokenizer",
+                _Outcome(Status.FAILED, "GGUF vocabularies are unreadable", reason=Reason.ERROR),
+            )
         else:
             record("gguf-tokenizer", check_gguf_vocabulary(run, hub, quarantine, vocabularies))
     if not templates:
@@ -369,9 +372,9 @@ def _lint_outcome(templates: list[_Template]) -> _Outcome:
             elif finding.get("level") == "warn" and template.verdict == "new":
                 warns.append(line)
     if fails:
-        return _Outcome(Status.FAILED, _listed(fails))
+        return _Outcome(Status.FAILED, _listed(fails), reason=Reason.FINDING)
     if warns:
-        return _Outcome(Status.WARNING, _listed(warns), items=warns)
+        return _Outcome(Status.WARNING, _listed(warns), items=warns, reason=Reason.FINDING)
     return _Outcome(Status.PASSED, f"{len(templates)} template(s), nothing found")
 
 
@@ -392,9 +395,9 @@ def _render_outcome(templates: list[_Template]) -> _Outcome:
         warns += [f"{template.name}: {m}" for m in render.get("missing", [])]
         warns += [f"{template.name}: adds text {e!r}" for e in render.get("extra", [])]
     if fails:
-        return _Outcome(Status.FAILED, _listed(fails))
+        return _Outcome(Status.FAILED, _listed(fails), reason=Reason.FINDING)
     if warns:
-        return _Outcome(Status.WARNING, _listed(warns), items=warns)
+        return _Outcome(Status.WARNING, _listed(warns), items=warns, reason=Reason.FINDING)
     if notes and len(notes) == len(templates):
         return _Outcome(Status.PASSED, _listed(notes))
     return _Outcome(
@@ -404,13 +407,13 @@ def _render_outcome(templates: list[_Template]) -> _Outcome:
 
 def _match_outcome(templates: list[_Template], problems: list[str]) -> _Outcome:
     if any(p.startswith("setup:") for p in problems):
-        return _Outcome(Status.FAILED, _listed(problems))
+        return _Outcome(Status.FAILED, _listed(problems), reason=Reason.SETUP)
     new = [t for t in templates if t.verdict == "new"]
     known = [f"{t.name}: {t.detail}" for t in templates if t.verdict != "new"]
     if new:
         detail = "new template(s), need approval: " + ", ".join(t.label for t in new)
         lines = [detail, *known, *problems]
-        return _Outcome(Status.WARNING, _listed(lines), items=lines)
+        return _Outcome(Status.WARNING, _listed(lines), items=lines, reason=Reason.FINDING)
     return _Outcome(Status.PASSED, _listed([*known, *problems]))
 
 

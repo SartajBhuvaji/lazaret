@@ -52,7 +52,7 @@ from typing import Any
 
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import HubClient, HubError
-from lazaret_ml.runs import PinnedFile, RunState, Status
+from lazaret_ml.runs import PinnedFile, Reason, RunState, Status
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.steps.download import _Outcome, fetch_files, stopped_reason
 from lazaret_ml.steps.scan import _Activity, prove_sandbox
@@ -108,7 +108,7 @@ def run_weight_diff(
     def not_run(reason: str) -> None:
         for name in CHECKS:
             if name not in results:
-                record(name, _Outcome(Status.FAILED, f"not run: {reason}"))
+                record(name, _Outcome(Status.FAILED, f"not run: {reason}", reason=Reason.NOT_RUN))
         step.finish()
 
     onnx = [f.path for f in run.files if f.kind == "onnx" and f.downloaded and not f.left_out]
@@ -123,6 +123,7 @@ def run_weight_diff(
                 f"{len(onnx)} ONNX model(s) not compared with the base: {shown}; needs sign-off",
                 items=onnx,
                 routine=True,
+                reason=Reason.INAPPLICABLE,
             ),
         )
     plan = _plan(run, config, hub, quarantine)
@@ -163,7 +164,10 @@ def run_weight_diff(
         try:
             proved = prove_sandbox(sandbox, quarantine, read_only=True)
             if proved.status is Status.FAILED:
-                record("diff", _Outcome(Status.FAILED, f"sandbox: {proved.detail}"))
+                record(
+                    "diff",
+                    _Outcome(Status.FAILED, f"sandbox: {proved.detail}", reason=Reason.SETUP),
+                )
                 not_run("sandbox self-test failed")
                 return
             output = sandbox.run_task(
@@ -177,7 +181,7 @@ def run_weight_diff(
                 read_only=True,
             )
         except SandboxSetupError as exc:
-            record("diff", _Outcome(Status.FAILED, f"setup: {exc}"))
+            record("diff", _Outcome(Status.FAILED, f"setup: {exc}", reason=Reason.SETUP))
             not_run(f"setup: {exc}")
             return
         activity.add("diff", output.monitor, output.container_id)
@@ -186,7 +190,7 @@ def run_weight_diff(
 
     result, problem = _parse(output.result, output.error)
     if problem is not None:
-        record("diff", _Outcome(Status.FAILED, problem))
+        record("diff", _Outcome(Status.FAILED, problem, reason=Reason.ERROR))
         record("activity", activity.outcome())
         not_run("the diff did not finish")
         return
@@ -201,7 +205,12 @@ def _plan(run: RunState, config: Config, hub: HubClient, quarantine: Path) -> _B
     """The base to diff against, or why the diff cannot apply (a warning) or failed."""
 
     def not_applicable(reason: str) -> _Outcome:
-        return _Outcome(Status.WARNING, f"not applicable: {reason}; needs sign-off", routine=True)
+        return _Outcome(
+            Status.WARNING,
+            f"not applicable: {reason}; needs sign-off",
+            routine=True,
+            reason=Reason.INAPPLICABLE,
+        )
 
     bases = run.source.base_models
     if not bases:
@@ -240,7 +249,7 @@ def _plan(run: RunState, config: Config, hub: HubClient, quarantine: Path) -> _B
             return not_applicable(f"the named base {base} is not on the Hub")
         if exc.kind == "unauthorized":
             return not_applicable(f"the named base {base} is gated or private and not readable")
-        return _Outcome(Status.FAILED, f"cannot read the base {base}: {exc}")
+        return _Outcome(Status.FAILED, f"cannot read the base {base}: {exc}", reason=Reason.SETUP)
     files = [
         PinnedFile(path=f.path, size=f.size, blob_id=f.blob_id, sha256=f.sha256, kind="safetensors")
         for f in info.files
@@ -281,7 +290,9 @@ def _present(quarantine: Path) -> set[str]:
 def _download_outcome(fetched: list[tuple[str, _Outcome]]) -> _Outcome:
     failed = [f"{name}: {o.detail}" for name, o in fetched if o.status is Status.FAILED]
     if failed or len(fetched) < 6:
-        return _Outcome(Status.FAILED, "; ".join(failed[:SHOWN]) or "did not finish")
+        return _Outcome(
+            Status.FAILED, "; ".join(failed[:SHOWN]) or "did not finish", reason=Reason.ERROR
+        )
     detail = dict(fetched)["download"].detail
     return _Outcome(
         Status.PASSED, f"{detail}; hashes match the pinned commit; sandbox checks passed"
@@ -385,9 +396,15 @@ def lineage(result: dict[str, Any], base: str) -> _Outcome:
         f"median cosine {median:.3f}"
     )
     if min(coverage) < MIN_COVERAGE or median < UNRELATED_COSINE:
-        return _Outcome(Status.WARNING, f"not derived from the named base {base}: {shown}")
+        return _Outcome(
+            Status.WARNING,
+            f"not derived from the named base {base}: {shown}",
+            reason=Reason.FINDING,
+        )
     if median < MIN_COSINE:
-        return _Outcome(Status.WARNING, f"far from the named base {base}: {shown}")
+        return _Outcome(
+            Status.WARNING, f"far from the named base {base}: {shown}", reason=Reason.FINDING
+        )
     return _Outcome(
         Status.PASSED,
         f"close to the named base {base}: {shown} over {len(cosines)} matrices. Weight "
@@ -443,9 +460,11 @@ def changes(result: dict[str, Any]) -> _Outcome:
         )
     rels = [v[0] for v in tensors.values() if v[0] is not None]
     if problems:
-        return _Outcome(Status.WARNING, "; ".join(problems))
+        return _Outcome(Status.WARNING, "; ".join(problems), reason=Reason.FINDING)
     if not rels:
-        return _Outcome(Status.WARNING, "no tensor could be compared with the base")
+        return _Outcome(
+            Status.WARNING, "no tensor could be compared with the base", reason=Reason.COVERAGE
+        )
     # "Identical" only for the same complete set of tensors, every one compared with the
     # same dtype and unchanged.
     exact = len(result.get("other_same", []))

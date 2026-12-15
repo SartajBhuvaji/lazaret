@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from lazaret_ml.runs import RebuiltFile, RunState, Status
+from lazaret_ml.runs import Reason, RebuiltFile, RunState, Status
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.steps.download import _Outcome
 from lazaret_ml.steps.scan import _Activity, prove_sandbox
@@ -172,7 +172,7 @@ def run_rebuild(
         return
     plan = make_plan(run)
     if plan.problems:
-        record("rebuild", _Outcome(Status.FAILED, _listed(plan.problems)))
+        record("rebuild", _Outcome(Status.FAILED, _listed(plan.problems), reason=Reason.POLICY))
         finish_all(Status.FAILED, "not run: the rebuild could not be planned")
         return
     if not plan.jobs:
@@ -197,7 +197,7 @@ def run_rebuild(
             failed = [f"{r['source']}: {r['error']}" for r in sources.values() if not r["ok"]]
             problem = _listed(failed) if failed else None
         if problem is not None:
-            record("rebuild", _Outcome(Status.FAILED, problem))
+            record("rebuild", _Outcome(Status.FAILED, problem, reason=Reason.ERROR))
             record("activity", activity.outcome())
             finish_all(Status.FAILED, "not run: the source tensors could not be hashed")
             return
@@ -211,7 +211,7 @@ def run_rebuild(
         activity.add("rebuild", built.monitor, built.container_id)
         before, problem = _parse(built.result, built.error, plan.jobs, "rebuild")
         if problem is not None:
-            record("rebuild", _Outcome(Status.FAILED, problem))
+            record("rebuild", _Outcome(Status.FAILED, problem, reason=Reason.ERROR))
             record("activity", activity.outcome())
             finish_all(Status.FAILED, "not run: the rebuild did not finish")
             return
@@ -221,7 +221,7 @@ def run_rebuild(
         activity.add("verify", checked.monitor, checked.container_id)
     except SandboxSetupError as exc:
         if "sandbox" not in results:
-            record("sandbox", _Outcome(Status.FAILED, f"setup: {exc}"))
+            record("sandbox", _Outcome(Status.FAILED, f"setup: {exc}", reason=Reason.SETUP))
         finish_all(Status.FAILED, f"not run: setup: {exc}")
         return
 
@@ -236,7 +236,7 @@ def run_rebuild(
     if problem is not None:
         errors.append(problem)
     if errors:
-        record("rebuild", _Outcome(Status.FAILED, _listed(errors)))
+        record("rebuild", _Outcome(Status.FAILED, _listed(errors), reason=Reason.ERROR))
         record("activity", activity.outcome())
         finish_all(Status.FAILED, "not run: the rebuild failed")
         return
@@ -270,19 +270,25 @@ def _load(plan: Plan, sandbox: Sandbox, quarantine: Path, activity: _Activity) -
             read_only=True,
         )
     except SandboxSetupError as exc:
-        return _Outcome(Status.FAILED, f"setup: {exc}")
+        return _Outcome(Status.FAILED, f"setup: {exc}", reason=Reason.SETUP)
     activity.add("load", output.monitor, output.container_id)
     return _load_outcome(output.result, output.error, targets)
 
 
 def _load_outcome(result: dict[str, Any] | None, error: str | None, targets: list[str]) -> _Outcome:
     if error or not isinstance(result, dict):
-        return _Outcome(Status.FAILED, f"load test did not finish: {error or 'no result'}")
+        return _Outcome(
+            Status.FAILED, f"load test did not finish: {error or 'no result'}", reason=Reason.ERROR
+        )
     files = result.get("files")
     if result.get("error") or not isinstance(files, list):
-        return _Outcome(Status.FAILED, f"load test did not finish: {result.get('error')}"[:400])
+        return _Outcome(
+            Status.FAILED,
+            f"load test did not finish: {result.get('error')}"[:400],
+            reason=Reason.ERROR,
+        )
     if [f.get("path") if isinstance(f, dict) else None for f in files] != targets:
-        return _Outcome(Status.FAILED, "load test result is malformed")
+        return _Outcome(Status.FAILED, "load test result is malformed", reason=Reason.ERROR)
     runtime = f"onnxruntime {str(result.get('version', '?'))[:20]}"
     failed = [
         f"{f['path']}: {f.get('error') or 'not loaded'}"
@@ -291,7 +297,9 @@ def _load_outcome(result: dict[str, Any] | None, error: str | None, targets: lis
     ]
     if failed or result.get("ok") is not True:
         return _Outcome(
-            Status.FAILED, f"{len(failed)} model(s) did not load in {runtime}: " + _listed(failed)
+            Status.FAILED,
+            f"{len(failed)} model(s) did not load in {runtime}: " + _listed(failed),
+            reason=Reason.FINDING,
         )
     differ = [
         f"{f['path']}: {f.get('difference') or 'differs'}"
@@ -302,6 +310,7 @@ def _load_outcome(result: dict[str, Any] | None, error: str | None, targets: lis
         return _Outcome(
             Status.FAILED,
             "the rebuilt model computes something else than the original: " + _listed(differ),
+            reason=Reason.FINDING,
         )
     crashed = [
         f"{f['path']}: {f.get('run_error') or 'not run'}"
@@ -315,6 +324,7 @@ def _load_outcome(result: dict[str, Any] | None, error: str | None, targets: lis
             f"{len(files)} model(s) loaded in {runtime}, but a run with inputs of zeros failed: "
             f"{_listed(crashed)}; needs sign-off",
             items=crashed,
+            reason=Reason.FINDING,
         )
     unsupported = [
         f"{f['path']}: {f.get('run_error') or 'inputs not made up'}"
@@ -328,6 +338,7 @@ def _load_outcome(result: dict[str, Any] | None, error: str | None, targets: lis
             f"made up: {_listed(unsupported)}; needs sign-off",
             items=unsupported,
             routine=True,
+            reason=Reason.INAPPLICABLE,
         )
     compared = sum(1 for f in files if f.get("matches") is True)
     same = f"; outputs equal to the original's for {compared}" if compared else ""
@@ -441,7 +452,7 @@ def _tensors_outcome(
                     f"{target}: the graph differs from the source's, or was not compared"
                 )
     if problems:
-        return _Outcome(Status.FAILED, _listed(problems))
+        return _Outcome(Status.FAILED, _listed(problems), reason=Reason.FINDING)
     digest = _digest(t for r in before.values() for t in r["tensors"].items())
     gguf = sum(1 for target in before if target.lower().endswith(".gguf"))
     # A GGUF tensor is hashed in canonical form on both sides: bytes the format never
@@ -468,7 +479,7 @@ def _canonical_outcome(
         if not r["ok"]
     ]
     if fails:
-        return _Outcome(Status.FAILED, _listed(fails))
+        return _Outcome(Status.FAILED, _listed(fails), reason=Reason.FINDING)
     warns, notes = [], []
     for target, result in before.items():
         cleanup = result.get("cleanup")
@@ -507,7 +518,9 @@ def _canonical_outcome(
                 f"{target}: {cleanup['trailing']} zero byte(s) after the last tensor dropped"
             )
     if warns:
-        return _Outcome(Status.WARNING, _listed(warns + notes), items=warns + notes)
+        return _Outcome(
+            Status.WARNING, _listed(warns + notes), items=warns + notes, reason=Reason.FINDING
+        )
     head = f"{len(after)} rebuilt file(s) are canonical"
     return _Outcome(Status.PASSED, _listed([head, *notes]))
 

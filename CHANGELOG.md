@@ -5,6 +5,42 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `docs/evaluation-roadmap.md`: how the evaluation would have to change before it could
+  say anything about backdoors in the weights, following Yan et al. (EMNLP 2025).
+
+### Fixed
+
+- A scanner that found something and also could not finish kept only one of the two: a
+  warning was dropped behind the error, and a failing finding hid the error. Checks now
+  carry each fact with its own reason and severity. The gate still fails the check; the
+  benchmark counts the sample as detected and as a scanner error, a warning stays a
+  warning, and the per-scanner columns show `flagged+error` or `blocked+error`.
+- A scanner that found something and also could not finish its scan was recorded as a
+  scanner error only, so the finding was lost from the check and the benchmark. The
+  failing findings are now kept beside the error and the check counts as a finding. The
+  benchmark's per-scanner columns are read from reason codes, not from the wording.
+- A check that could not finish, in words no rule knew (an ONNX check timing out, say),
+  was scored as a finding and got detection credit. Every step now records why each check
+  failed or warned where it builds it, a new `error` reason covers checks that did not
+  finish, and a check given no reason is `error`, never a finding. Words are read only
+  for results and runs stored before reasons were recorded; reading the committed corpus
+  results that way changes none of them.
+- Benchmark scoring read reasons from message text and counted the rebuild step's
+  downstream "not run" sandbox check as a setup failure; `keras-lambda-left-out` was
+  listed as refused without a detection though a finding was raised. Checks now record a
+  reason code, results files are schema 3 (detection, the defence held, and the causes of
+  a refusal kept apart, with one category per attack), and a check confirms each results
+  file agrees with itself. The committed results are rescored; still 17 of 19.
+- The benchmark counted a run refused for a setup failure or a scanner crash as a
+  blocked attack, and a flagged sample as neutralised even when its hidden bytes would
+  be promoted. Results now keep detection, refusal and neutralisation apart, list each
+  failed or warned check with its kind, and carry a `schema` (2). `lazaret bench
+  relabel` scores older results files again from what they stored. The committed results
+  were relabelled: the defence held for 17 of 19 attack samples, not 19; the other 2
+  were refused only by scanner errors.
+
 ## [0.48.0] - 2026-12-15
 
 ### Fixed

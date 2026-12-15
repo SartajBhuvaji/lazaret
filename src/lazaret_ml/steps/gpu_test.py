@@ -54,7 +54,7 @@ from lazaret_ml.gpu.machine import (
     rented,
     run_session,
 )
-from lazaret_ml.runs import Check, ExecutedImage, Execution, RunState, Status, image_digest
+from lazaret_ml.runs import Check, ExecutedImage, Execution, Reason, RunState, Status, image_digest
 from lazaret_ml.steps.promote import promoted_files
 
 CHECKS = ("machine", "files", "load", "prompts", "activity", "teardown")
@@ -100,8 +100,13 @@ def run_gpu_test(
     step.status = Status.RUNNING
     step.checks = []
 
-    def record(name: str, status: Status, detail: str, routine: bool = False) -> None:
-        step.checks.append(Check(name=name, status=status, detail=detail, routine=routine))
+    def record(
+        name: str, status: Status, detail: str, routine: bool = False, reason: Reason | None = None
+    ) -> None:
+        # A check given no reason gets the fail-closed one when the step finishes: only
+        # what is marked a finding here counts as one.
+        check = Check(name=name, status=status, detail=detail, routine=routine, reason=reason)
+        step.checks.append(check)
 
     def executed(status: str, **fields: object) -> None:
         data = {"step": "gpu-test", "status": status, "at": datetime.now(UTC), **fields}
@@ -268,7 +273,7 @@ def _judge(session: Session, job: Job, record: Callable[[str, Status, str], None
 def _judge_result(
     result: dict[str, Any],
     job: Job,
-    record: Callable[[str, Status, str], None],
+    record: Callable[..., None],
     log: str = "",
     session: Session | None = None,
 ) -> None:
@@ -300,6 +305,7 @@ def _judge_result(
                     "prompts",
                     Status.WARNING,
                     f"empty answer to prompt(s) {', '.join(map(str, empty))}: {sample}",
+                    reason=Reason.FINDING,
                 )
             else:
                 record(
@@ -316,24 +322,28 @@ def _judge_result(
             "activity",
             Status.FAILED,
             f"the container could see network interfaces: {', '.join(interfaces) or 'none'}",
+            reason=Reason.SETUP,
         )
     elif session.watch_error:
         record(
             "activity",
             Status.FAILED,
             f"the container was not watched from the host: {session.watch_error}",
+            reason=Reason.SETUP,
         )
     elif result.get("watch_error"):
         record(
             "activity",
             Status.FAILED,
             f"the programs in the container were not watched: {result['watch_error']}",
+            reason=Reason.SETUP,
         )
     elif unexpected:
         record(
             "activity",
             Status.FAILED,
             f"unexpected program(s) ran in the container: {', '.join(unexpected)}",
+            reason=Reason.FINDING,
         )
     else:
         record(

@@ -45,7 +45,7 @@ from typing import Any
 
 from lazaret_ml import findings as identities
 from lazaret_ml.config import Config
-from lazaret_ml.runs import PinnedFile, RunState, Status
+from lazaret_ml.runs import Fact, PinnedFile, Reason, RunState, Status
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.sandbox.monitor import MonitorReport, Programs, blind_reason, findings, summary
 from lazaret_ml.steps.download import _monitor_sees, _Outcome, _selftest_outcome, listed
@@ -104,10 +104,14 @@ class _Activity:
 
     def outcome(self) -> _Outcome:
         if self.blind:
-            return _Outcome(Status.FAILED, "monitor is blind: " + "; ".join(self.blind))
+            return _Outcome(
+                Status.FAILED, "monitor is blind: " + "; ".join(self.blind), reason=Reason.SETUP
+            )
         if self.lines:
             more = f" (+{len(self.lines) - SHOWN} more)" if len(self.lines) > SHOWN else ""
-            return _Outcome(Status.FAILED, "; ".join(self.lines[:SHOWN]) + more)
+            return _Outcome(
+                Status.FAILED, "; ".join(self.lines[:SHOWN]) + more, reason=Reason.FINDING
+            )
         if not self.seen:
             return _Outcome(Status.PASSED, "nothing ran in the sandbox")
         return _Outcome(Status.PASSED, "nothing unexpected: " + "; ".join(self.seen))
@@ -163,7 +167,7 @@ def run_scan(
     def not_run(reason: str) -> None:
         for name in names:
             if name not in results:
-                record(name, _Outcome(Status.FAILED, f"not run: {reason}"))
+                record(name, _Outcome(Status.FAILED, f"not run: {reason}", reason=Reason.NOT_RUN))
         step.finish()
 
     download = run.step("download").status
@@ -178,7 +182,7 @@ def run_scan(
     try:
         outcome = prove_read_only_sandbox(sandbox, quarantine)
     except SandboxSetupError as exc:
-        record("sandbox", _Outcome(Status.FAILED, f"setup: {exc}"))
+        record("sandbox", _Outcome(Status.FAILED, f"setup: {exc}", reason=Reason.SETUP))
         not_run("no sandbox")
         return
     record("sandbox", outcome)
@@ -217,7 +221,7 @@ def run_scan(
                     covered[path].add(scanner.name)
             record(scanner.name, _scanner_outcome(report, quiet))
     except SandboxSetupError as exc:
-        record("sandbox", _Outcome(Status.FAILED, f"setup: {exc}"))
+        record("sandbox", _Outcome(Status.FAILED, f"setup: {exc}", reason=Reason.SETUP))
         not_run("no sandbox")
         return
 
@@ -257,7 +261,10 @@ def _headers(
         bad = [p for p in found if p.status is status]
         if bad:
             items = [item for p in bad for item in p.items]
-            return _Outcome(status, "; ".join(p.detail for p in bad), items=items)
+            # A finding in any part makes it a finding; otherwise the first part's reason.
+            reasons = [p.reason for p in bad]
+            reason = Reason.FINDING if Reason.FINDING in reasons else reasons[0]
+            return _Outcome(status, "; ".join(p.detail for p in bad), items=items, reason=reason)
     return _Outcome(Status.PASSED, "; ".join(p.detail for p in found))
 
 
@@ -277,12 +284,14 @@ def _safetensors(
     activity.add(HEADERS, output.monitor, output.container_id)
     result = output.result
     if output.error or not isinstance(result, dict) or not isinstance(result.get("files"), list):
-        return _Outcome(Status.FAILED, f"did not finish: {output.error or 'no result'}")
+        return _Outcome(
+            Status.FAILED, f"did not finish: {output.error or 'no result'}", reason=Reason.ERROR
+        )
     problems: list[str] = []
     tensors = 0
     for item in result["files"]:
         if not isinstance(item, dict) or item.get("path") not in covered:
-            return _Outcome(Status.FAILED, "result is malformed")
+            return _Outcome(Status.FAILED, "result is malformed", reason=Reason.ERROR)
         covered[str(item["path"])].add(HEADERS)
         tensors += int(item.get("tensors", 0))
         if item.get("ok") is not True:
@@ -290,7 +299,11 @@ def _safetensors(
             problems.append(f"{item['path']}: {'; '.join(str(e) for e in errors[:2])}")
     problems.extend(str(e) for e in result.get("index_errors", []))
     if problems or result.get("ok") is not True:
-        return _Outcome(Status.FAILED, "; ".join(problems[:SHOWN] or ["not ok"]))
+        return _Outcome(
+            Status.FAILED,
+            "; ".join(problems[:SHOWN] or ["not ok"]),
+            reason=Reason.FINDING if problems else Reason.ERROR,
+        )
     count = sum(p.endswith(".safetensors") for p in paths)
     return _Outcome(Status.PASSED, f"{count} safetensors file(s), {tensors} tensors, all valid")
 
@@ -321,7 +334,9 @@ def _onnx(
         or not isinstance(result.get("unused_data"), list)
     ):
         reason = output.error or (result or {}).get("error") or "no result"
-        return _Outcome(Status.FAILED, f"ONNX check did not finish: {str(reason)[:300]}")
+        return _Outcome(
+            Status.FAILED, f"ONNX check did not finish: {str(reason)[:300]}", reason=Reason.ERROR
+        )
     models = {p for p in paths if p.endswith(".onnx")}
     data = set(paths) - models
     problems: list[str] = []
@@ -330,11 +345,11 @@ def _onnx(
     seen: set[str] = set()
     for item in result["files"]:
         if not isinstance(item, dict) or item.get("path") not in models:
-            return _Outcome(Status.FAILED, "ONNX check result is malformed")
+            return _Outcome(Status.FAILED, "ONNX check result is malformed", reason=Reason.ERROR)
         path = str(item["path"])
         external = item.get("external", [])
         if not isinstance(external, list) or not set(external) <= data:
-            return _Outcome(Status.FAILED, "ONNX check result is malformed")
+            return _Outcome(Status.FAILED, "ONNX check result is malformed", reason=Reason.ERROR)
         seen.add(path)
         covered[path].add(HEADERS)
         for name in external:
@@ -347,16 +362,22 @@ def _onnx(
             runtime_ops.add(path)
         warnings.extend(f"{path}: {w}" for w in item.get("warnings", []))
     if seen != models:
-        return _Outcome(Status.FAILED, "ONNX check skipped a model")
+        return _Outcome(Status.FAILED, "ONNX check skipped a model", reason=Reason.ERROR)
     unused = [str(p) for p in result["unused_data"] if p in data]
     for name in unused:
         covered[name].add(HEADERS)  # read and found to be used by no model; never promoted
     warnings.extend(f"{name}: external data no model reads, dropped" for name in unused)
     if problems or result.get("ok") is not True:
-        return _Outcome(Status.FAILED, "; ".join(problems[:SHOWN] or ["ONNX check not ok"]))
+        return _Outcome(
+            Status.FAILED,
+            "; ".join(problems[:SHOWN] or ["ONNX check not ok"]),
+            reason=Reason.FINDING if problems else Reason.ERROR,
+        )
     head = f"{len(models)} ONNX model(s), {tensors} tensors, valid"
     if warnings:
-        return _Outcome(Status.WARNING, f"{head}; {listed(warnings)}", items=warnings)
+        return _Outcome(
+            Status.WARNING, f"{head}; {listed(warnings)}", items=warnings, reason=Reason.FINDING
+        )
     return _Outcome(Status.PASSED, head)
 
 
@@ -378,14 +399,18 @@ def _data_files(
     result = output.result
     if output.error or not isinstance(result, dict) or not isinstance(result.get("files"), list):
         return _Outcome(
-            Status.FAILED, f"data file check did not finish: {output.error or 'no result'}"
+            Status.FAILED,
+            f"data file check did not finish: {output.error or 'no result'}",
+            reason=Reason.ERROR,
         )
     problems: list[str] = []
     warnings: list[str] = []
     seen: set[str] = set()
     for item in result["files"]:
         if not isinstance(item, dict) or item.get("path") not in paths:
-            return _Outcome(Status.FAILED, "data file check result is malformed")
+            return _Outcome(
+                Status.FAILED, "data file check result is malformed", reason=Reason.ERROR
+            )
         path = str(item["path"])
         seen.add(path)
         covered[path].add(HEADERS)
@@ -394,12 +419,18 @@ def _data_files(
             problems.append(f"{path}: {'; '.join(str(e) for e in errors[:2])}")
         warnings.extend(f"{path}: {w}" for w in item.get("warnings", []))
     if seen != set(paths):
-        return _Outcome(Status.FAILED, "data file check skipped a file")
+        return _Outcome(Status.FAILED, "data file check skipped a file", reason=Reason.ERROR)
     if problems or result.get("ok") is not True:
-        return _Outcome(Status.FAILED, "; ".join(problems[:SHOWN] or ["data file check not ok"]))
+        return _Outcome(
+            Status.FAILED,
+            "; ".join(problems[:SHOWN] or ["data file check not ok"]),
+            reason=Reason.FINDING if problems else Reason.ERROR,
+        )
     head = f"{len(paths)} data file(s) strictly valid"
     if warnings:
-        return _Outcome(Status.WARNING, f"{head}; {listed(warnings)}", items=warnings)
+        return _Outcome(
+            Status.WARNING, f"{head}; {listed(warnings)}", items=warnings, reason=Reason.FINDING
+        )
     return _Outcome(Status.PASSED, head)
 
 
@@ -435,6 +466,7 @@ def _detonate(
     if not paths:
         return _Outcome(Status.PASSED, "no pickle files")
     bad: list[str] = []
+    silent: list[str] = []  # no answer: not a finding, still a failure
     unfinished: list[str] = []
     loaded = 0
     for path in paths:
@@ -449,13 +481,13 @@ def _detonate(
         events = report.for_container(output.container_id) if output.container_id else []
         blind = blind_reason(report, events)
         if blind is not None:
-            bad.append(f"{path}: monitor is blind: {blind}")
+            silent.append(f"{path}: monitor is blind: {blind}")
         else:
             bad.extend(f"{path}: {line}" for line in findings(events))
         result = output.result
         if output.error or not isinstance(result, dict) or result.get("ok") is not True:
             reason = output.error or (result or {}).get("error") or "no result"
-            bad.append(f"{path}: did not report back: {str(reason)[:200]}")
+            silent.append(f"{path}: did not report back: {str(reason)[:200]}")
             continue
         for event in result.get("events", []):
             if isinstance(event, dict):
@@ -467,12 +499,24 @@ def _detonate(
             if item.get("error"):
                 unfinished.append(f"{path} ({item.get('name')}): {item['error']}")
     if bad:
-        more = f" (+{len(bad) - SHOWN} more)" if len(bad) > SHOWN else ""
-        return _Outcome(Status.FAILED, "loading ran code: " + "; ".join(bad[:SHOWN]) + more)
+        # Code ran while loading: a finding, whatever else happened.
+        lines = bad + silent
+        more = f" (+{len(lines) - SHOWN} more)" if len(lines) > SHOWN else ""
+        detail = "loading ran code: " + "; ".join(lines[:SHOWN]) + more
+        return _Outcome(Status.FAILED, detail, reason=Reason.FINDING)
+    if silent:
+        # A worker that never reported back proves nothing either way: it still blocks.
+        more = f" (+{len(silent) - SHOWN} more)" if len(silent) > SHOWN else ""
+        detail = "loading did not finish: " + "; ".join(silent[:SHOWN]) + more
+        return _Outcome(Status.FAILED, detail, reason=Reason.ERROR)
     head = f"{loaded} pickle(s) in {len(paths)} file(s) loaded for real"
     if unfinished:
         shown = "; ".join(unfinished[:SHOWN])
-        return _Outcome(Status.WARNING, f"{head}; nothing seen, but not loaded to the end: {shown}")
+        return _Outcome(
+            Status.WARNING,
+            f"{head}; nothing seen, but not loaded to the end: {shown}",
+            reason=Reason.ERROR,
+        )
     return _Outcome(Status.PASSED, f"{head}; nothing seen")
 
 
@@ -503,9 +547,12 @@ def _accept_onnx_gaps(report: ScanReport, left_out: set[str], runtime_ops: set[s
 
 
 def _scanner_outcome(report: ScanReport, quiet: set[str] | None = None) -> _Outcome:
-    """The check for one scanner. Warnings on ``quiet`` files (never promoted) are notes."""
-    if report.errors:
-        return _Outcome(Status.FAILED, "scanner error: " + "; ".join(report.errors[:3]))
+    """The check for one scanner. Warnings on ``quiet`` files (never promoted) are notes.
+
+    A scan can find something and also fail to finish. Both are kept: an error always
+    fails the check, and the findings stay beside it as their own fact at their own
+    severity, so a warning is still a detection but never becomes a blocking finding, and
+    a failing finding still counts as one without hiding the error."""
     by_level: dict[str, list[Finding]] = {"fail": [], "warn": [], "info": []}
     for finding in report.findings:
         level = finding.level
@@ -513,20 +560,48 @@ def _scanner_outcome(report: ScanReport, quiet: set[str] | None = None) -> _Outc
             level = "info"
         by_level[level].append(finding)
     head = f"{report.scanner} {report.version}, {len(report.scanned)} file(s) scanned"
-    for level, status in (("fail", Status.FAILED), ("warn", Status.WARNING)):
-        found = by_level[level]
-        if found:
-            # Decided over every finding; only the lines kept are capped. What is cut is
-            # summed up in a last line with a digest, so the identities still tell a
-            # different set of findings apart.
-            lines = list(dict.fromkeys(f"{f.path}: {f.message}" for f in found))
-            if len(lines) > MAX_FINDINGS:
-                cut = lines[MAX_FINDINGS:]
-                digest = hashlib.sha256("\n".join(cut).encode()).hexdigest()[:16]
-                lines = [*lines[:MAX_FINDINGS], f"{len(cut)} more finding(s), digest {digest}"]
-            noun = "failing" if level == "fail" else "warning"
-            counted = f"{head}; {len(found)} {noun} finding(s)"
-            return _Outcome(status, f"{counted}: {listed(lines)}", items=lines)
+    found_level, found_status = next(
+        (
+            (lv, st)
+            for lv, st in (("fail", Status.FAILED), ("warn", Status.WARNING))
+            if by_level[lv]
+        ),
+        (None, None),
+    )
+    lines: list[str] = []
+    summary = ""
+    if found_level is not None:
+        # Decided over every finding; only the lines kept are capped. What is cut is
+        # summed up in a last line with a digest, so the identities still tell a
+        # different set of findings apart.
+        lines = list(dict.fromkeys(f"{f.path}: {f.message}" for f in by_level[found_level]))
+        if len(lines) > MAX_FINDINGS:
+            cut = lines[MAX_FINDINGS:]
+            digest = hashlib.sha256("\n".join(cut).encode()).hexdigest()[:16]
+            lines = [*lines[:MAX_FINDINGS], f"{len(cut)} more finding(s), digest {digest}"]
+        noun = "failing" if found_level == "fail" else "warning"
+        summary = f"{len(by_level[found_level])} {noun} finding(s): {listed(lines)}"
+    if report.errors:
+        errors = "scanner error: " + "; ".join(report.errors[:3])
+        if found_status is Status.FAILED:
+            return _Outcome(
+                Status.FAILED,
+                f"{head}; {summary}; also {errors}",
+                items=lines,
+                reason=Reason.FINDING,
+                facts=[Fact(reason=Reason.SCANNER_ERROR, status=Status.FAILED)],
+            )
+        if found_status is Status.WARNING:
+            return _Outcome(
+                Status.FAILED,
+                f"{errors}; also {summary}",
+                items=lines,
+                reason=Reason.SCANNER_ERROR,
+                facts=[Fact(reason=Reason.FINDING, status=Status.WARNING)],
+            )
+        return _Outcome(Status.FAILED, errors, reason=Reason.SCANNER_ERROR)
+    if found_status is not None:
+        return _Outcome(found_status, f"{head}; {summary}", items=lines, reason=Reason.FINDING)
     info = f"; {len(by_level['info'])} note(s)" if by_level["info"] else ""
     return _Outcome(Status.PASSED, f"{head}, nothing found{info}")
 
@@ -554,7 +629,9 @@ def _coverage(run: RunState, files: list[PinnedFile], covered: dict[str, set[str
         if f.kind in REQUIRED and f.kind not in {TRAINING_ARGS_KIND, ONNX_DATA_KIND, DATA_KIND}
     )
     if gaps:
-        return _Outcome(Status.FAILED, "not fully scanned: " + "; ".join(gaps[:SHOWN]))
+        return _Outcome(
+            Status.FAILED, "not fully scanned: " + "; ".join(gaps[:SHOWN]), reason=Reason.COVERAGE
+        )
     detail = f"{weights} weight file(s) fully scanned"
     if not_scanned:
         return _Outcome(
@@ -562,5 +639,6 @@ def _coverage(run: RunState, files: list[PinnedFile], covered: dict[str, set[str
             f"{detail}; left-out file(s) not scanned: {listed(not_scanned, ', ')}",
             items=not_scanned,
             routine=True,
+            reason=Reason.INAPPLICABLE,
         )
     return _Outcome(Status.PASSED, detail)

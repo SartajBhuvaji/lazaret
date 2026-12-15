@@ -27,8 +27,6 @@ def fake_sandbox(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeSandbox]:
 # expectation is still checked, and a fix that makes one pass fails the suite until its
 # entry here is removed. Never add to this list to hide a regression.
 REVIEW_OPEN = {
-    "test_marker_retained_is_not_neutralisation": "F: benchmark outcomes",
-    "test_setup_failure_does_not_count_as_detection": "F: benchmark outcomes",
     "test_local_bucket_round_trip": "G7: file URL decoding",
     "test_per_warning_completion_matches_ui": "G3: server-side review progress",
 }

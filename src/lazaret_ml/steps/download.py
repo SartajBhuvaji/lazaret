@@ -29,7 +29,7 @@ from typing import Any
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import HubClient, HubError, resolve_url
 from lazaret_ml.paths import linked_part
-from lazaret_ml.runs import Check, PinnedFile, RunState, Status
+from lazaret_ml.runs import Check, Fact, PinnedFile, Reason, RunState, Status, reason_for
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError, TaskOutput
 from lazaret_ml.sandbox.monitor import MonitorReport, blind_reason, findings, summary
 from lazaret_ml.steps.resolve import TRAINING_LOG_KIND
@@ -56,12 +56,22 @@ class _Outcome:
     # for a warning: each line is one finding, which gets its own identity.
     items: list[str] = field(default_factory=list)
     routine: bool = False
+    # Why it failed or warned, when the detail alone does not say (see runs.reason_for).
+    reason: Reason | None = None
+    # Further independent facts with their own severity (runs.Fact).
+    facts: list[Fact] = field(default_factory=list)
 
     def check(self, name: str) -> Check:
         shortened = any(item not in self.detail for item in self.items)
         items = list(self.items) if shortened or self.status is Status.WARNING else []
         return Check(
-            name=name, status=self.status, detail=self.detail, items=items, routine=self.routine
+            name=name,
+            status=self.status,
+            detail=self.detail,
+            items=items,
+            routine=self.routine,
+            reason=self.reason or reason_for(name, self.status, self.detail, self.routine),
+            facts=list(self.facts),
         )
 
 
@@ -108,7 +118,7 @@ def run_download(
     def not_run(reason: str) -> None:
         for name in CHECKS:
             if name not in results:
-                record(name, _Outcome(Status.FAILED, f"not run: {reason}"))
+                record(name, _Outcome(Status.FAILED, f"not run: {reason}", reason=Reason.NOT_RUN))
         step.finish()
 
     wanted, not_scanned = files_to_download(run, config)
@@ -164,7 +174,7 @@ def fetch_files(
         description = sandbox.describe()
         selftest = sandbox.run_task({"task": "selftest"}, quarantine, egress=True)
     except SandboxSetupError as exc:
-        record("sandbox", _Outcome(Status.FAILED, f"setup: {exc}"))
+        record("sandbox", _Outcome(Status.FAILED, f"setup: {exc}", reason=Reason.SETUP))
         return found
     outcome = _selftest_outcome(description, selftest.result, selftest.error)
     if outcome.status is Status.PASSED:
@@ -178,7 +188,12 @@ def fetch_files(
     jobs: list[dict[str, Any]] = []
     host_fetch: list[PinnedFile] = []
     if needs_token and secrets.get("HF_TOKEN") is None:
-        record("download", _Outcome(Status.FAILED, "setup: gated or private model needs HF_TOKEN"))
+        record(
+            "download",
+            _Outcome(
+                Status.FAILED, "setup: gated or private model needs HF_TOKEN", reason=Reason.SETUP
+            ),
+        )
         return found
     try:
         for file in wanted:
@@ -191,7 +206,10 @@ def fetch_files(
                 url = signed
             jobs.append({"path": file.path, "size": file.size, "url": url})
     except HubError as exc:
-        record("download", _Outcome(Status.FAILED, f"cannot get download links: {exc}"))
+        record(
+            "download",
+            _Outcome(Status.FAILED, f"cannot get download links: {exc}", reason=Reason.SETUP),
+        )
         return found
 
     # 3. Download in the sandbox; small gated files as bytes on the host.
@@ -204,7 +222,7 @@ def fetch_files(
                 {"task": "download", "files": jobs, "dest": dest}, quarantine, egress=True
             )
         except SandboxSetupError as exc:
-            record("download", _Outcome(Status.FAILED, f"setup: {exc}"))
+            record("download", _Outcome(Status.FAILED, f"setup: {exc}", reason=Reason.SETUP))
             return found
         proxy_log = output.proxy_log
         activity = _check_activity(output)
@@ -222,7 +240,7 @@ def fetch_files(
     if not_scanned:
         detail += f"; {not_scanned} left-out file(s) too large, not scanned"
     if errors:
-        record("download", _Outcome(Status.FAILED, "; ".join(errors[:5])))
+        record("download", _Outcome(Status.FAILED, "; ".join(errors[:5]), reason=Reason.ERROR))
     else:
         record("download", _Outcome(Status.PASSED, detail))
 
@@ -250,19 +268,25 @@ def _selftest_outcome(
     description: str, result: dict[str, Any] | None, error: str | None
 ) -> _Outcome:
     if error or result is None:
-        return _Outcome(Status.FAILED, f"self-test did not finish: {error or 'no result'}")
+        return _Outcome(
+            Status.FAILED, f"self-test did not finish: {error or 'no result'}", reason=Reason.ERROR
+        )
     checks = result.get("checks")
     if not isinstance(checks, list) or not checks:
-        return _Outcome(Status.FAILED, "self-test returned no checks")
+        return _Outcome(Status.FAILED, "self-test returned no checks", reason=Reason.ERROR)
     if not all(isinstance(c, dict) for c in checks):
-        return _Outcome(Status.FAILED, "self-test result is malformed")
+        return _Outcome(Status.FAILED, "self-test result is malformed", reason=Reason.ERROR)
     failed = [
         f"{c.get('name')}: {c.get('detail')}"
         for c in checks
         if not (isinstance(c, dict) and c.get("ok") is True)
     ]
     if failed or result.get("ok") is not True:
-        return _Outcome(Status.FAILED, "self-test failed: " + "; ".join(failed or ["not ok"]))
+        return _Outcome(
+            Status.FAILED,
+            "self-test failed: " + "; ".join(failed or ["not ok"]),
+            reason=Reason.SETUP,
+        )
     kernel = next((c.get("detail") for c in checks if c.get("name") == "gvisor"), "")
     return _Outcome(Status.PASSED, f"{description}; {kernel}; {len(checks)} self-checks passed")
 
@@ -283,7 +307,7 @@ def _monitor_sees(selftest: TaskOutput, passed: _Outcome) -> _Outcome:
         if missing:
             blind = "did not see the self-test's probes: " + ", ".join(missing)
     if blind is not None:
-        return _Outcome(Status.FAILED, f"monitor is blind: {blind}")
+        return _Outcome(Status.FAILED, f"monitor is blind: {blind}", reason=Reason.SETUP)
     return _Outcome(Status.PASSED, f"{passed.detail}; monitor saw the self-test's probes")
 
 
@@ -292,12 +316,12 @@ def _check_activity(output: TaskOutput) -> _Outcome:
     events = report.for_container(output.container_id) if output.container_id else []
     blind = blind_reason(report, events)
     if blind is not None:
-        return _Outcome(Status.FAILED, f"monitor is blind: {blind}")
+        return _Outcome(Status.FAILED, f"monitor is blind: {blind}", reason=Reason.SETUP)
     allowed = frozenset({output.proxy_address}) if output.proxy_address else frozenset()
     found = findings(events, allowed)
     if found:
         more = f" (+{len(found) - 5} more)" if len(found) > 5 else ""
-        return _Outcome(Status.FAILED, "; ".join(found[:5]) + more)
+        return _Outcome(Status.FAILED, "; ".join(found[:5]) + more, reason=Reason.FINDING)
     return _Outcome(Status.PASSED, f"nothing unexpected ({summary(events)})")
 
 
@@ -362,7 +386,7 @@ def _check_hashes(files: list[PinnedFile], base: Path) -> _Outcome:
             bad.append(f"{file.path}: git blob id does not match the Hub")
     if bad:
         more = f" (+{len(bad) - 5} more)" if len(bad) > 5 else ""
-        return _Outcome(Status.FAILED, "; ".join(bad[:5]) + more)
+        return _Outcome(Status.FAILED, "; ".join(bad[:5]) + more, reason=Reason.FINDING)
     return _Outcome(Status.PASSED, f"{len(files)} file(s) match the pinned commit")
 
 
@@ -383,7 +407,7 @@ def _check_files(expected: set[str], quarantine: Path) -> _Outcome:
     if extra:
         problems.append("unexpected files: " + ", ".join(extra[:5]))
     if problems:
-        return _Outcome(Status.FAILED, "; ".join(problems))
+        return _Outcome(Status.FAILED, "; ".join(problems), reason=Reason.FINDING)
     return _Outcome(Status.PASSED, "quarantine holds only the expected files")
 
 
@@ -397,7 +421,9 @@ def _check_egress(log: list[dict[str, Any]]) -> _Outcome:
     )
     allowed = sorted({str(e.get("host")) for e in log if e.get("allowed") is True})
     if refused:
-        return _Outcome(Status.FAILED, "tried to reach: " + ", ".join(refused[:10]))
+        return _Outcome(
+            Status.FAILED, "tried to reach: " + ", ".join(refused[:10]), reason=Reason.FINDING
+        )
     if not log:
         return _Outcome(Status.PASSED, "no connections")
     return _Outcome(Status.PASSED, f"{len(log)} connection(s), only to {', '.join(allowed)}")
