@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.50.3] - 2026-12-15
+
 ### Fixed
 
 - A remote sandbox on DigitalOcean never became ready: DigitalOcean expires root's
