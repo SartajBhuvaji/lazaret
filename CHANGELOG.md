@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- CI and release jobs now run on Jog.
+
 ### Fixed
 
 - A rejection could be lost: a pipeline process that read the run before the rejection
