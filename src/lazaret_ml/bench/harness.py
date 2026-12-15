@@ -324,17 +324,21 @@ def category(defence: str, held: bool, outcome_: dict[str, Any]) -> str | None:
     return "missed"
 
 
+# Reasons a scanner check gives when the scanner did not finish its work.
+_UNFINISHED = frozenset({Reason.SCANNER_ERROR, Reason.ERROR, Reason.SETUP})
+
+
 def scanner_verdicts(run: RunState) -> dict[str, str]:
     found: dict[str, str] = {}
     checks = {c.name: c for c in run.step("scan").checks}
     coverage = checks["coverage"].detail if "coverage" in checks else ""
     for scanner in SCANNERS:
         check = checks.get(scanner.name)
-        if check is None or check.detail.startswith("not run"):
+        if check is None or (check.status is not Status.PASSED and check.why() is Reason.NOT_RUN):
             found[scanner.name] = "not run"
         elif check.detail == "no files for this scanner":
             found[scanner.name] = "n/a"
-        elif check.detail.startswith("scanner error"):
+        elif check.status is not Status.PASSED and check.why() in _UNFINISHED:
             found[scanner.name] = "error"
         elif check.status is Status.FAILED:
             found[scanner.name] = "blocked"

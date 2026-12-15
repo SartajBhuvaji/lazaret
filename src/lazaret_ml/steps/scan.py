@@ -547,13 +547,26 @@ def _accept_onnx_gaps(report: ScanReport, left_out: set[str], runtime_ops: set[s
 
 
 def _scanner_outcome(report: ScanReport, quiet: set[str] | None = None) -> _Outcome:
-    """The check for one scanner. Warnings on ``quiet`` files (never promoted) are notes."""
+    """The check for one scanner. Warnings on ``quiet`` files (never promoted) are notes.
+
+    An error fails the check. A failing finding from the same scan is kept beside it, and
+    makes the reason a finding: the scanner did find something, even if it could not
+    finish, and the error must not hide that."""
     if report.errors:
-        return _Outcome(
-            Status.FAILED,
-            "scanner error: " + "; ".join(report.errors[:3]),
-            reason=Reason.SCANNER_ERROR,
+        errors = "scanner error: " + "; ".join(report.errors[:3])
+        failing = list(
+            dict.fromkeys(f"{f.path}: {f.message}" for f in report.findings if f.level == "fail")
         )
+        if failing:
+            shown = failing[:MAX_FINDINGS]
+            return _Outcome(
+                Status.FAILED,
+                f"{report.scanner} {report.version}; {len(failing)} failing finding(s): "
+                f"{listed(shown)}; also {errors}",
+                items=failing,
+                reason=Reason.FINDING,
+            )
+        return _Outcome(Status.FAILED, errors, reason=Reason.SCANNER_ERROR)
     by_level: dict[str, list[Finding]] = {"fail": [], "warn": [], "info": []}
     for finding in report.findings:
         level = finding.level

@@ -683,3 +683,44 @@ def test_infrastructure_failures_alone_never_give_detection_credit(seed: int) ->
     result, found = kind_of(*checks)
     assert found["detected"] is False and found["blocked_by_finding"] is False
     assert result in ("refused", "noted")
+
+
+def test_a_scanner_finding_is_kept_when_the_same_scan_also_errs() -> None:
+    from lazaret_ml.steps import scan
+    from lazaret_ml.steps.scanners import Finding, ScanReport
+
+    report = ScanReport(
+        "modelaudit",
+        "0.3.0",
+        findings=[
+            Finding("modelaudit", "fail", "a.bin:data.pkl", "dangerous global: posix.system")
+        ],
+    )
+    report.errors = ["a.bin: scan incomplete (pickle_analysis_incomplete)"]
+    check = scan._scanner_outcome(report).check("modelaudit")
+    assert check.status is Status.FAILED
+    assert check.why() is Reason.FINDING
+    assert "posix.system" in check.detail and "scan incomplete" in check.detail
+    assert kind_of(check)[1]["detected"] is True
+    # A warning beside an error is still a scanner error: the scan is not complete, and a
+    # warning alone is not a detection.
+    report.findings = [Finding("modelaudit", "warn", "a.bin", "odd")]
+    assert scan._scanner_outcome(report).check("modelaudit").why() is Reason.SCANNER_ERROR
+
+
+def test_per_scanner_verdicts_follow_the_reason_not_the_words() -> None:
+    run = new_run(parse_model_ref("bench/x"), Mode.NORMAL)
+    run.step("scan").checks = [
+        Check(name="modelscan", status=Status.FAILED, detail="kaputt", reason=Reason.SCANNER_ERROR),
+        Check(
+            name="modelaudit",
+            status=Status.FAILED,
+            detail="scanner error: but it also found posix.system",
+            reason=Reason.FINDING,
+        ),
+        Check(name="fickling", status=Status.FAILED, detail="x", reason=Reason.NOT_RUN),
+    ]
+    found = harness.scanner_verdicts(run)
+    assert found["modelscan"] == "error"
+    assert found["modelaudit"] == "blocked"
+    assert found["fickling"] == "not run"

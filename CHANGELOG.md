@@ -12,6 +12,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A scanner that found something and also could not finish its scan was recorded as a
+  scanner error only, so the finding was lost from the check and the benchmark. The
+  failing findings are now kept beside the error and the check counts as a finding. The
+  benchmark's per-scanner columns are read from reason codes, not from the wording.
 - A check that could not finish, in words no rule knew (an ONNX check timing out, say),
   was scored as a finding and got detection credit. Every step now records why each check
   failed or warned where it builds it, a new `error` reason covers checks that did not
