@@ -60,6 +60,7 @@ CGROUP = "8812"
 # What bpftrace on the host saw start in the container's cgroup, and elsewhere.
 WATCHED = [
     "/usr/bin/python3",
+    "/usr/bin/uname",
     "/usr/local/cuda/bin/ptxas",
 ]
 
@@ -721,7 +722,7 @@ def test_a_clean_run_says_it_was_watched_from_the_host(tmp_path: Path) -> None:
     host = FakeHost()
     found = gpu(tmp_path, ready_run(tmp_path), host)
     assert found["activity"][0] is Status.PASSED
-    assert "watched from the host: ptxas, python3, python3.12" in found["activity"][1]
+    assert "watched from the host: ptxas, python3, python3.12, uname" in found["activity"][1]
     # The monitor ran around the container, which was removed afterwards.
     order = [c for c in host.commands if "bpftrace -e" in c or "run -d" in c or "kill -INT" in c]
     assert ["bpftrace" in order[0], "run -d" in order[1], "kill -INT 4242" in order[2]] == [

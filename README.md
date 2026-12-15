@@ -325,8 +325,8 @@ filesystem and the model mounted read-only, with remote code off.
 - `files`: exactly the promoted files, with their hashes.
 - `load`: the engine loaded the model.
 - `prompts`: every prompt got an answer; an empty one is a warning.
-- `activity`: only the loopback interface, and only Python and the compilers Triton
-  calls ran in the container. Anything else fails. Programs are watched from the host:
+- `activity`: only the loopback interface, and only Python, the compilers Triton
+  calls and `uname` ran in the container. Anything else fails. Programs are watched from the host:
   while the container runs, `bpftrace` records every program started on the machine with
   its cgroup, and Lazaret keeps those in the container's cgroup. Code in the container
   cannot hide from it or change what it reports. The harness inside the container also

@@ -60,10 +60,11 @@ from lazaret_ml.steps.promote import promoted_files
 CHECKS = ("machine", "files", "load", "prompts", "activity", "teardown")
 SESSIONS_FILE = "gpu_sessions.jsonl"
 SHOWN = 60
-# Programs a serving stack runs: the interpreter, and the compilers and loaders Triton
-# and PyTorch call to build GPU kernels.
+# Programs a serving stack runs: the interpreter, the compilers and loaders Triton and
+# PyTorch call to build GPU kernels, and uname, which Python's platform module runs to
+# ask for the CPU type (seen from the host on a real vLLM load).
 _EXPECTED = re.compile(
-    r"(python\d*(\.\d+)?|ptxas|nvcc|cicc|fatbinary|nvlink|gcc(-\d+)?|cc|cc1|cc1plus|as|ld"
+    r"(python\d*(\.\d+)?|uname|ptxas|nvcc|cicc|fatbinary|nvlink|gcc(-\d+)?|cc|cc1|cc1plus|as|ld"
     r"|ld\.bfd|collect2|x86_64-linux-gnu-gcc(-\d+)?|ldconfig(\.real)?|ninja)"
 )
 
