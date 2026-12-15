@@ -6,6 +6,10 @@ the signing key is used. Checks:
 - ``gate``: nothing blocks promotion (see :meth:`RunState.promotion_blockers`). A run in
   testing mode, with a skipped or failed check, or that stopped can never pass. A run
   still waiting on a step or on approvals leaves the step pending, to be run again.
+  With a run store, the gate also takes the publication reservation
+  (:meth:`RunStore.reserve_publication`): the decisions are read again under the run's
+  lock, and from that moment no approval or rejection is accepted. An attempt that fails
+  before writing anything gives the reservation back.
 - ``files``: the promoted set is staged: the kept files from the pinned commit that are
   not weights, plus the rebuilt weights. Each is hashed again while it is copied and
   must match the hash pinned at resolve time or recorded by the rebuild.
@@ -37,7 +41,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from lazaret_ml.config import Config, Secrets, SigningConfig, StorageConfig
-from lazaret_ml.runs import Check, Promotion, RunState, Status
+from lazaret_ml.runs import Check, Promotion, RunState, RunStateError, RunStore, Status
 from lazaret_ml.steps.download import _Outcome
 from lazaret_ml.steps.rebuild import KINDS, REBUILT_DIR, REPLACED_KINDS
 from lazaret_ml.trust import manifest, provenance
@@ -65,6 +69,7 @@ def run_promote(
     stage: Path,
     bucket_factory: BucketFactory = make_bucket,
     now: datetime | None = None,
+    store: RunStore | None = None,
 ) -> None:
     step = run.step("promote")
     step.checks = []
@@ -85,6 +90,15 @@ def run_promote(
         not_run("already promoted")
         return
     blockers = run.promotion_blockers(config.approvals.required, config.approvals.approvers)
+    if not blockers and store is not None:
+        try:
+            _, blockers = store.reserve_publication(
+                run, config.approvals.required, config.approvals.approvers, now
+            )
+        except RunStateError as exc:
+            record("gate", _Outcome(Status.FAILED, f"cannot reserve publication: {exc}"))
+            not_run("publication was not reserved")
+            return
     if blockers:
         detail = "; ".join(blockers[:SHOWN]) + (
             f" (+{len(blockers) - SHOWN} more)" if len(blockers) > SHOWN else ""
@@ -98,12 +112,17 @@ def run_promote(
         return
     record("gate", _Outcome(Status.PASSED, "every check passed or was signed off"))
 
+    def give_back(reason: str) -> None:
+        if store is not None:
+            store.release_publication(run, reason)
+
     shutil.rmtree(stage, ignore_errors=True)
     model_dir = stage / MODEL_DIR
     files, problems = stage_files(run, quarantine, model_dir)
     if problems:
         record("files", _Outcome(Status.FAILED, _listed(problems)))
         not_run("the files could not be staged")
+        give_back("the files could not be staged")
         return
     size = sum(f.size for f in files)
     record("files", _Outcome(Status.PASSED, f"{len(files)} file(s), {size} bytes, hashes match"))
@@ -133,6 +152,7 @@ def run_promote(
     except SigningError as exc:
         record("signature", _Outcome(Status.FAILED, str(exc)))
         not_run("not signed")
+        give_back("not signed")
         return
     record("signature", _Outcome(Status.PASSED, how))
 
@@ -183,6 +203,8 @@ def run_promote(
             )
         record("upload", _Outcome(Status.FAILED, detail))
         step.finish()
+        if not written and not kept:
+            give_back("nothing was uploaded")
         return
     location = bucket.url(prefix)
     again = f", {kept} already there from an earlier attempt" if kept else ""
@@ -198,6 +220,8 @@ def run_promote(
         files=len(files),
     )
     step.finish()
+    if store is not None:
+        store.mark_published(run)
 
 
 def promoted_files(run: RunState) -> list[tuple[str, str]]:

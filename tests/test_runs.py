@@ -113,7 +113,8 @@ def test_save_and_load_round_trip(tmp_path: Path) -> None:
     loaded = store.load(run.run_id)
     assert loaded == run
     assert store.list_ids() == [run.run_id]
-    assert list(path.parent.iterdir()) == [path]  # no temp files left behind
+    # No temp files left behind: only the state and the run's lock file.
+    assert sorted(p.name for p in path.parent.iterdir()) == [".lock", "run.json"]
 
 
 def test_saved_json_records_mode_and_skips(tmp_path: Path) -> None:
@@ -322,7 +323,10 @@ def test_saved_state_carries_a_mac_that_load_checks(tmp_path: Path) -> None:
     store = RunStore(tmp_path, KEY)
     run = passed_run()
     path = store.save(run)
-    assert (path.parent / MAC_FILE).is_file()
+    # The MAC is written in the same file as the state, so the two can never disagree.
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert isinstance(data["mac"], str) and data["revision"] == 1
+    assert not (path.parent / MAC_FILE).exists()
     assert store.load(run.run_id, require_mac=True).run_id == run.run_id
 
 

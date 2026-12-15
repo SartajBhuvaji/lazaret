@@ -11,6 +11,7 @@ import os
 import shutil
 import tempfile
 import webbrowser
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -180,26 +181,37 @@ def request(
 
     hub = _hub(settings)
     sandbox: Sandbox | None = None
+    run_dir = store.path(run.run_id).parent
+    quarantine = run_dir / "quarantine"
     try:
         run_resolve(run, settings.config, settings.secrets, hub)
         store.save(run)
-        quarantine = store.path(run.run_id).parent / "quarantine"
         sandbox = _sandbox(settings)
-        run_download(run, settings.config, settings.secrets, hub, sandbox, quarantine)
-        store.save(run)
-        run_scan(run, settings.config, sandbox, quarantine)
-        store.save(run)
-        templates_dir = store.path(run.run_id).parent / "templates"
-        run_template(run, settings.config, hub, sandbox, quarantine, templates_dir)
-        store.save(run)
-        run_weight_diff(run, settings.config, settings.secrets, hub, sandbox, quarantine)
-        store.save(run)
-        run_rebuild(run, sandbox, quarantine)
-        store.save(run)
-        run_gpu_test(run, settings.config, settings.secrets, quarantine, store.root)
-        store.save(run)
-        run_dir = store.path(run.run_id).parent
-        run_promote(run, settings.config, settings.secrets, quarantine, run_dir / "promote")
+        steps: list[Callable[[], None]] = [
+            lambda: run_download(run, settings.config, settings.secrets, hub, sandbox, quarantine),
+            lambda: run_scan(run, settings.config, sandbox, quarantine),
+            lambda: run_template(
+                run, settings.config, hub, sandbox, quarantine, run_dir / "templates"
+            ),
+            lambda: run_weight_diff(
+                run, settings.config, settings.secrets, hub, sandbox, quarantine
+            ),
+            lambda: run_rebuild(run, sandbox, quarantine),
+            lambda: run_gpu_test(run, settings.config, settings.secrets, quarantine, store.root),
+            lambda: run_promote(
+                run,
+                settings.config,
+                settings.secrets,
+                quarantine,
+                run_dir / "promote",
+                store=store,
+            ),
+        ]
+        for step in steps:
+            if run.rejected is not None:  # a reviewer rejected it while it ran: stop
+                break
+            step()
+            store.save(run)
     finally:
         store.save(run)
         close = getattr(hub, "close", None)
@@ -238,6 +250,10 @@ def gpu_test(
         _fail(str(exc), json_out)
     if run.promoted is not None:
         _fail("this run is already promoted", json_out)
+    if run.rejected is not None:
+        _fail(f"this run was rejected by {run.rejected.by}", json_out)
+    if run.reservation is not None:
+        _fail("publication of this run has started; its GPU test cannot change", json_out)
     run_dir = store.path(run.run_id).parent
     try:
         run_gpu_test(run, settings.config, settings.secrets, run_dir / "quarantine", store.root)
@@ -338,7 +354,12 @@ def promote(
     run_dir = store.path(run.run_id).parent
     try:
         run_promote(
-            run, settings.config, settings.secrets, run_dir / "quarantine", run_dir / "promote"
+            run,
+            settings.config,
+            settings.secrets,
+            run_dir / "quarantine",
+            run_dir / "promote",
+            store=store,
         )
     finally:
         store.save(run)

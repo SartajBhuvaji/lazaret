@@ -2,7 +2,10 @@
 
 Both front ends go through these functions, so they apply the same rules: the person
 deciding must be listed in ``approvals.approvers`` and give a reason, the run is read
-back with its MAC checked, and a promoted or rejected run cannot be decided on again.
+back with its MAC checked, and a promoted or rejected run, or one whose publication has
+started, cannot be decided on again. Each decision is appended to the run's decision log
+under its lock (see :class:`RunStore`), so two people deciding at once both count, and
+a pipeline process saving an older copy of the run cannot undo either.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from lazaret_ml.config import ApprovalsConfig, Settings
 from lazaret_ml.runs import (
     MIN_STATE_KEY,
     STATE_KEY_NAME,
+    Approval,
     Check,
     Rejection,
     RunState,
@@ -71,6 +75,11 @@ def load_for_decision(store: RunStore, run_id: str) -> RunState:
         raise DecisionError("this run is already promoted")
     if run.rejected is not None:
         raise DecisionError(f"this run was rejected by {run.rejected.by}")
+    if run.reservation is not None:
+        raise DecisionError(
+            f"publication of this run started at {run.reservation.at:%Y-%m-%d %H:%M:%S} UTC; "
+            "it can no longer be approved or rejected"
+        )
     return run
 
 
@@ -107,8 +116,18 @@ def approve(
     new = [w for w in chosen if who.lower() not in run.approvers_of(w[0], w[1], [who])]
     if not new:
         raise DecisionError(f"{who} has already signed off these warnings")
-    run.sign_off(who, reason.strip(), warnings=new)
-    store.save(run)
+    approval = Approval(
+        by=who,
+        at=datetime.now(UTC),
+        reason=reason.strip(),
+        covers=[check.key(step_id) for step_id, check in new],
+        checks=[check.label(step_id) for step_id, check in new],
+        warnings_digest=run.warnings_digest(),
+    )
+    try:
+        run = store.decide(run_id, "approval", approval.model_dump(mode="json"))
+    except RunStateError as exc:
+        raise DecisionError(str(exc)) from exc
     return run, new
 
 
@@ -117,7 +136,9 @@ def reject(
 ) -> RunState:
     """Reject a run: it can never be promoted. This cannot be undone."""
     who = decider(approvals, who, reason)
-    run = load_for_decision(store, run_id)
-    run.rejected = Rejection(by=who, at=datetime.now(UTC), reason=reason.strip())
-    store.save(run)
-    return run
+    load_for_decision(store, run_id)
+    rejection = Rejection(by=who, at=datetime.now(UTC), reason=reason.strip())
+    try:
+        return store.decide(run_id, "rejection", rejection.model_dump(mode="json"))
+    except RunStateError as exc:
+        raise DecisionError(str(exc)) from exc
