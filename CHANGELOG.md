@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-15
+
 ### Fixed
 
 - Provenance still read the sandbox provider and review model from the config at
