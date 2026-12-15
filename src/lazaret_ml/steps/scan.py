@@ -37,10 +37,13 @@ Runs only if the download step passed or warned.
 
 from __future__ import annotations
 
+import hashlib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from lazaret_ml import findings as identities
 from lazaret_ml.config import Config
 from lazaret_ml.runs import PinnedFile, RunState, Status
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
@@ -52,7 +55,7 @@ from lazaret_ml.steps.resolve import (
     TRAINING_ARGS_KIND,
     TRAINING_LOG_KIND,
 )
-from lazaret_ml.steps.scanners import SCANNERS, Finding, Scanner, ScanReport
+from lazaret_ml.steps.scanners import MAX_FINDINGS, SCANNERS, Finding, Scanner, ScanReport
 
 HEADERS = "headers"
 DATA_KIND = "data"
@@ -134,7 +137,15 @@ def prove_sandbox(
     return outcome
 
 
-def run_scan(run: RunState, config: Config, sandbox: Sandbox, quarantine: Path) -> None:
+def run_scan(
+    run: RunState,
+    config: Config,
+    sandbox: Sandbox,
+    quarantine: Path,
+    sources: Mapping[str, identities.Source] | None = None,
+) -> None:
+    """Scan the downloaded files. ``sources`` says which pinned file each scanned path
+    stands for, for finding identities; by default each file stands for itself."""
     step = run.step("scan")
     if step.status is Status.SKIPPED or run.stopped is not None:
         return
@@ -213,6 +224,9 @@ def run_scan(run: RunState, config: Config, sandbox: Sandbox, quarantine: Path) 
         file.scanned_by = sorted(covered[file.path])
     record("coverage", _coverage(run, files, covered))
     record("activity", activity.outcome())
+    if sources is None:
+        sources = identities.intake_sources(run, quarantine)
+    identities.assign(run, "scan", step.checks, sources, identities.policy_digest(config))
     step.finish()
 
 
@@ -496,8 +510,17 @@ def _scanner_outcome(report: ScanReport, quiet: set[str] | None = None) -> _Outc
     for level, status in (("fail", Status.FAILED), ("warn", Status.WARNING)):
         found = by_level[level]
         if found:
-            lines = [f"{f.path}: {f.message}" for f in found]
-            return _Outcome(status, f"{head}; {listed(lines)}", items=lines)
+            # Decided over every finding; only the lines kept are capped. What is cut is
+            # summed up in a last line with a digest, so the identities still tell a
+            # different set of findings apart.
+            lines = list(dict.fromkeys(f"{f.path}: {f.message}" for f in found))
+            if len(lines) > MAX_FINDINGS:
+                cut = lines[MAX_FINDINGS:]
+                digest = hashlib.sha256("\n".join(cut).encode()).hexdigest()[:16]
+                lines = [*lines[:MAX_FINDINGS], f"{len(cut)} more finding(s), digest {digest}"]
+            noun = "failing" if level == "fail" else "warning"
+            counted = f"{head}; {len(found)} {noun} finding(s)"
+            return _Outcome(status, f"{counted}: {listed(lines)}", items=lines)
     info = f"; {len(by_level['info'])} note(s)" if by_level["info"] else ""
     return _Outcome(Status.PASSED, f"{head}, nothing found{info}")
 

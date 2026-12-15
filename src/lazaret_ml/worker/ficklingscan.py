@@ -26,7 +26,7 @@ MAX_PICKLES = 64
 # torch.load reads exactly five, so the bytes after them are data, not a pickle.
 LEGACY_MAGIC = b"\x80\x02\x8a\x0a" + (0x1950A86A20F9469CFC6C).to_bytes(10, "little") + b"."
 LEGACY_PICKLES = 5
-MAX_FINDINGS = 200
+MAX_FINDINGS = 10_000
 
 
 def _pickles(data: bytes) -> list[tuple[str, Any]]:
@@ -65,23 +65,33 @@ def analyzer() -> Any:  # noqa: ANN401
 
 
 def scan_file(path: Path) -> dict[str, Any]:
+    """Every distinct finding in the file. Nothing is dropped to keep the report short: a
+    cap here could hide the one finding that matters behind many harmless ones. A file
+    with more than MAX_FINDINGS distinct findings is reported as ``truncated``, which the
+    host treats as a scanner error, so it fails."""
     checker = analyzer()
     findings: list[dict[str, str]] = []
+    seen: set[tuple[str, ...]] = set()
+    truncated = False
     pickles = _pickles(path.read_bytes())
     for name, pickled in pickles:
         for result in checker.analyze(pickled).results:
+            finding = {
+                "pickle": name,
+                "analysis": str(result.analysis_name),
+                "severity": result.severity.name,
+                "trigger": str(getattr(result, "trigger", "") or "")[:300],
+                "message": str(result.message)[:300],
+            }
+            key = tuple(v for k, v in finding.items() if k != "pickle")
+            if key in seen:
+                continue
             if len(findings) >= MAX_FINDINGS:
+                truncated = True
                 break
-            findings.append(
-                {
-                    "pickle": name,
-                    "analysis": str(result.analysis_name),
-                    "severity": result.severity.name,
-                    "trigger": str(getattr(result, "trigger", "") or "")[:300],
-                    "message": str(result.message)[:300],
-                }
-            )
-    return {"pickles": len(pickles), "findings": findings}
+            seen.add(key)
+            findings.append(finding)
+    return {"pickles": len(pickles), "findings": findings, "truncated": truncated}
 
 
 def main(argv: list[str] | None = None) -> int:

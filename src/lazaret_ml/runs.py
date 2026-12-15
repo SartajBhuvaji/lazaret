@@ -129,13 +129,26 @@ class Check(_Model):
     # A warning that a check could not apply to this model ("not applicable"), as opposed
     # to something suspicious it found. Routine warnings can be signed off together.
     routine: bool = False
+    # The identity of each finding of a warning (lazaret_ml.findings), set by the step
+    # that raised it. Approvals and the manifest record them; rescan compares them.
+    findings: list[str] = Field(default_factory=list)
 
     def label(self, step_id: str) -> str:
         return f"{step_id}/{self.name}"
 
+    def identities(self) -> list[str]:
+        """Its finding identities as a set: sorted, each once, so order does not matter."""
+        return sorted(set(self.findings))
+
     def key(self, step_id: str) -> str:
-        """What an approval of this check is tied to: if any of it changes, it is new."""
-        data = [step_id, self.name, self.status.value, self.detail, self.items, self.routine]
+        """What an approval of this check is tied to: if any of it changes, it is new.
+        That includes its finding identities, so the same text with a different finding
+        (another file, tool version or policy) is a new warning. A check without
+        identities (runs from before them) keeps the key it always had."""
+        data: list[Any] = [step_id, self.name, self.status.value, self.detail, self.items]
+        data.append(self.routine)
+        if self.findings:
+            data.append(self.identities())
         return hashlib.sha256(json.dumps(data).encode()).hexdigest()
 
 
@@ -168,6 +181,8 @@ class Approval(_Model):
     # RunState.warnings_digest when it was given. An approval from before per-warning
     # sign-off has no ``covers`` and counts for every warning while this still matches.
     warnings_digest: str = ""
+    # The finding identities of the warnings it covers, when they had any.
+    findings: list[str] = Field(default_factory=list)
 
     def covers_check(self, key: str, digest: str) -> bool:
         if self.covers:
@@ -337,7 +352,10 @@ class RunState(_Model):
     def warnings_digest(self) -> str:
         """A digest of every warning (step, check and detail), for the manifest. Approvals
         from before per-warning sign-off are tied to it."""
-        items = sorted([step_id, check.name, check.detail] for step_id, check in self.warnings())
+        items = sorted(
+            [step_id, check.name, check.detail] + ([check.identities()] if check.findings else [])
+            for step_id, check in self.warnings()
+        )
         return hashlib.sha256(json.dumps(items).encode()).hexdigest()
 
     def sign_off(
@@ -357,6 +375,7 @@ class RunState(_Model):
             covers=[check.key(step_id) for step_id, check in chosen],
             checks=[check.label(step_id) for step_id, check in chosen],
             warnings_digest=self.warnings_digest(),
+            findings=sorted({f for _, check in chosen for f in check.findings}),
         )
         self.approvals.append(approval)
         return approval

@@ -737,30 +737,28 @@ def _pin_files(
     for file in files:
         if not _safe_path(file.path):
             continue
-        kept = kept_onnx_kind(file.path, onnx_patterns) if keep_onnx else None
-        if kept is not None:
-            pinned.append(
-                PinnedFile(
-                    path=file.path,
-                    size=file.size,
-                    blob_id=file.blob_id,
-                    sha256=file.sha256,
-                    kind=kept,
-                )
-            )
-            continue
-        other = left_out_kind(file.path)
+        kind, left_out = file_role(file.path, keep_onnx, onnx_patterns)
         pinned.append(
             PinnedFile(
                 path=file.path,
                 size=file.size,
                 blob_id=file.blob_id,
                 sha256=file.sha256,
-                kind=other or classify(file.path) or "unsupported",
-                left_out=other is not None,
+                kind=kind,
+                left_out=left_out,
             )
         )
     return pinned
+
+
+def file_role(path: str, keep_onnx: bool, onnx_models: Iterable[str]) -> tuple[str, bool]:
+    """A file's kind and whether it is left out. The one classifier for both the intake
+    (resolve) and ``lazaret rescan``, so the two read a file the same way."""
+    kept = kept_onnx_kind(path, onnx_models) if keep_onnx else None
+    if kept is not None:
+        return kept, False
+    other = left_out_kind(path)
+    return other or classify(path) or "unsupported", other is not None
 
 
 def left_out_kind(path: str) -> str | None:

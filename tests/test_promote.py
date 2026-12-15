@@ -725,3 +725,34 @@ def test_the_manifest_lists_pinned_bases_and_trust(tmp_path: Path) -> None:
     props = {(p["name"], p["value"]) for p in bom["metadata"]["component"]["properties"]}
     assert ("lazaret:base_model_pinned", f"org/base@{'b' * 40} (trusted: ok)") in props
     assert ("lazaret:base_model_pinned", "evil/base@- (not trusted: not on the Hub)") in props
+
+
+def test_an_approval_from_before_identities_still_covers_its_warning(
+    tmp_path: Path, key: Path
+) -> None:
+    # A run from before finding identities: its warning was signed off without any.
+    # Promotion must not add identities to it, which would change what was approved.
+    run = passed_run(tmp_path)
+    run.step("resolve").checks.append(Check(name="author", status=Status.WARNING, detail="new"))
+    run.step("resolve").finish()
+    run.sign_off("reviewer", "looked")
+    run = promote(tmp_path, run, config_for(tmp_path, key, ["reviewer"]))
+    assert run.promoted is not None, run.step("promote").checks
+    assert run.step("resolve").checks[-1].findings == []
+    bom = json.loads((target(tmp_path) / "model" / "lazaret.cdx.json").read_text("utf-8"))
+    props = {p["name"]: p["value"] for p in bom["properties"]}
+    assert props["lazaret:approval:1"].startswith("reviewer")
+    assert "lazaret:approval:1:findings" not in props
+
+
+def test_each_step_gives_its_warnings_identities_before_sign_off(tmp_path: Path, key: Path) -> None:
+    from lazaret_ml.findings import assign_all
+
+    run = passed_run(tmp_path)
+    run.step("resolve").checks.append(Check(name="author", status=Status.WARNING, detail="new"))
+    assign_all(run, tmp_path / "quarantine", config_for(tmp_path, key, ["reviewer"]))
+    check = run.step("resolve").checks[-1]
+    assert len(check.findings) == 1
+    run.sign_off("reviewer", "looked")
+    assert run.approvals[0].findings == check.findings
+    assert run.promotion_blockers(1, ["reviewer"]) == []

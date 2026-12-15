@@ -9,10 +9,16 @@ coverage and sandbox activity.
 The result:
 
 - ``failed``: the folder did not verify, or a scan check failed. Stop using the model.
-- ``warning``: a scan check warned and that check had no signed-off warning when the
-  model was promoted (the signed manifest lists those). Someone should look at it.
-- ``passed``: every check passed, or warned only where the promotion already had a
-  signed-off warning for the same check.
+- ``warning``: a scan check raised a finding that no approval covered when the model was
+  promoted. Findings are compared by identity (lazaret_ml.findings): the same file, the
+  same evidence, the same tool version and policy. The signed manifest lists the
+  identities each approval covered. A model promoted before identities were recorded has
+  none, so any warning goes back for review. Someone should look at it.
+- ``passed``: every check passed, or warned only with findings an approval covered.
+
+The files are scanned in the roles the signed manifest gives them (ONNX models, ONNX
+external data, ...), read with the intake's own classifier; a file whose signed role
+and name disagree, or that the manifest does not list, fails the ``roles`` check.
 
 Nothing in the bucket changes: promoted files are written once and never replaced.
 Taking a model out of use is up to whoever runs the bucket.
@@ -25,11 +31,12 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from lazaret_ml import findings as identities
 from lazaret_ml.config import Config
 from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import Check, Mode, PinnedFile, Status, new_run
 from lazaret_ml.sandbox.docker import Sandbox
-from lazaret_ml.steps.resolve import classify
+from lazaret_ml.steps.resolve import file_role
 from lazaret_ml.steps.scan import run_scan
 from lazaret_ml.trust import provenance
 from lazaret_ml.trust.verify import (
@@ -41,7 +48,7 @@ from lazaret_ml.trust.verify import (
     verify_promoted,
 )
 
-WARNING_PREFIX = "lazaret:warning:scan/"
+APPROVAL_PREFIX = "lazaret:approval:"
 
 
 @dataclass
@@ -49,12 +56,17 @@ class Rescan:
     verification: Verification
     checks: list[Check] = field(default_factory=list)
     scanners: dict[str, str] = field(default_factory=dict)
-    # Scan checks that had a signed-off warning when the model was promoted.
+    # Finding identities an approval covered when the model was promoted (signed manifest).
     signed_off: set[str] = field(default_factory=set)
 
     def new_warnings(self) -> list[Check]:
+        """Warnings with any finding no approval covered at promotion. A warning whose
+        findings cannot be compared (no identities) always counts as new."""
         return [
-            c for c in self.checks if c.status is Status.WARNING and c.name not in self.signed_off
+            c
+            for c in self.checks
+            if c.status is Status.WARNING
+            and not (c.findings and set(c.findings) <= self.signed_off)
         ]
 
     @property
@@ -67,15 +79,72 @@ class Rescan:
         return Status.WARNING if self.new_warnings() else Status.PASSED
 
 
-def signed_off_checks(manifest: Path) -> set[str]:
-    """Scan checks the promotion's signed manifest lists a warning for."""
+@dataclass(frozen=True)
+class SignedFile:
+    """A promoted file as the signed manifest lists it."""
+
+    path: str
+    sha256: str
+    source: str
+    source_sha256: str
+    kind: str  # empty in manifests from before file roles were recorded
+
+
+def _props(item: object) -> dict[str, str]:
+    if not isinstance(item, dict):
+        return {}
+    found = {}
+    for prop in item.get("properties", []):
+        if isinstance(prop, dict) and isinstance(prop.get("name"), str):
+            found[prop["name"]] = str(prop.get("value", ""))
+    return found
+
+
+def signed_off_findings(manifest: Path) -> set[str]:
+    """Finding identities an approval covered, as the promotion's signed manifest lists
+    them. Manifests from before finding identities have none, so every warning a rescan
+    raises on such a model goes back for review."""
     data = json.loads(manifest.read_text(encoding="utf-8"))
-    names = set()
-    for prop in data.get("properties", []):
-        name = prop.get("name", "") if isinstance(prop, dict) else ""
-        if name.startswith(WARNING_PREFIX):
-            names.add(name[len(WARNING_PREFIX) :].split(":", 1)[0])
-    return names
+    found: set[str] = set()
+    for name, value in _props(data).items():
+        if name.startswith(APPROVAL_PREFIX) and name.endswith(":findings"):
+            found.update(value.split())
+    return found
+
+
+def signed_files(manifest: Path) -> dict[str, SignedFile]:
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    files = {}
+    for component in data.get("components", []):
+        props = _props(component)
+        if not isinstance(component, dict) or props.get("lazaret:promoted") != "true":
+            continue
+        name = str(component.get("name", ""))
+        hashes = component.get("hashes") or [{}]
+        sha256 = str(hashes[0].get("content", "")) if isinstance(hashes[0], dict) else ""
+        source = props.get("lazaret:source", name)
+        files[name] = SignedFile(
+            path=name,
+            sha256=sha256,
+            source=source if source != "written by lazaret" else name,
+            source_sha256=props.get("lazaret:source_sha256", sha256),
+            kind=props.get("lazaret:kind", ""),
+        )
+    return files
+
+
+def _role(path: str, signed: SignedFile | None, config: Config) -> tuple[str, str | None]:
+    """The kind to scan ``path`` as, and a problem if the signed role and the file
+    disagree. The classifier is the intake's own; any ONNX name counts as a kept model,
+    since the promotion already decided which ones it kept."""
+    kind, left_out = file_role(path, True, ["*"])
+    if left_out:
+        return kind, f"{path}: a left-out format, never promoted"
+    if signed is None:
+        return kind, f"{path}: not in the signed manifest"
+    if signed.kind and signed.kind != kind:
+        return kind, f"{path}: signed as {signed.kind}, reads as {kind}"
+    return kind, None
 
 
 def rescan_promoted(
@@ -104,9 +173,12 @@ def rescan_promoted(
         return result
 
     model_dir = fetched / MODEL_DIR
-    result.signed_off = signed_off_checks(model_dir / MANIFEST)
+    result.signed_off = signed_off_findings(model_dir / MANIFEST)
+    signed = signed_files(model_dir / MANIFEST)
     quarantine = work / "quarantine"
     files: list[PinnedFile] = []
+    sources: dict[str, identities.Source] = {}
+    problems: list[str] = []
     for path in sorted(p for p in model_dir.rglob("*") if p.is_file()):
         relative = path.relative_to(model_dir).as_posix()
         if relative in {MANIFEST, provenance.FILE_NAME}:
@@ -114,21 +186,32 @@ def rescan_promoted(
         target = quarantine / "files" / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(path, target)
+        entry = signed.get(relative)
+        kind, problem = _role(relative, entry, config)
+        if problem:
+            problems.append(problem)
+        if entry is not None:
+            sources[relative] = identities.Source(entry.source, entry.source_sha256)
         files.append(
             PinnedFile(
                 path=relative,
                 size=target.stat().st_size,
                 blob_id="",
-                kind=classify(relative) or "other",
+                kind=kind,
                 downloaded=True,
             )
+        )
+    roles = Check(name="roles", status=Status.PASSED, detail=f"{len(files)} file(s) as signed")
+    if problems:
+        roles = Check(
+            name="roles", status=Status.FAILED, detail="; ".join(problems[:5]), items=problems
         )
 
     run = new_run(parse_model_ref(verification.repo_id), Mode.NORMAL)
     run.source.commit = verification.commit
     run.files = files
     run.step("download").status = Status.PASSED
-    run_scan(run, config, sandbox, quarantine)
-    result.checks = list(run.step("scan").checks)
+    run_scan(run, config, sandbox, quarantine, sources=sources)
+    result.checks = [roles, *run.step("scan").checks]
     result.scanners = dict(run.scanners)
     return result

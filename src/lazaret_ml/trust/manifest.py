@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from lazaret_ml import __version__
+from lazaret_ml import __version__, findings
 from lazaret_ml.runs import RunState
 
 FILE_NAME = "lazaret.cdx.json"
@@ -30,6 +30,7 @@ class PromotedFile:
     source_sha256: str | None = None  # for rebuilt weights: the original file's sha256
     rebuilt: bool = False
     tensor_digest: str = ""
+    kind: str = ""  # the file's role: a weight format, onnx-data, data, docs, ...
 
 
 def _prop(name: str, value: object) -> dict[str, str]:
@@ -84,6 +85,8 @@ def build(run: RunState, files: list[PromotedFile], now: datetime | None = None)
     components: list[dict[str, Any]] = []
     for file in sorted(files, key=lambda f: f.path):
         props = [_prop("promoted", "true"), _prop("source", file.source)]
+        if file.kind:
+            props.append(_prop("kind", file.kind))
         if file.rebuilt:
             props.append(_prop("rebuilt", "true"))
             if file.source_sha256:
@@ -126,8 +129,26 @@ def build(run: RunState, files: list[PromotedFile], now: datetime | None = None)
         properties.append(_prop(f"warning:{step_id}/{check.name}", f"{kind}: {check.detail}"))
         for number, item in enumerate(check.items, 1):
             properties.append(_prop(f"warning:{step_id}/{check.name}:{number}", item))
+        for finding, line in zip(check.findings, check.items or [check.detail], strict=False):
+            properties.append(_prop(f"finding:{finding}", f"{step_id}/{check.name}: {line}"))
     properties.append(_prop("warnings_digest", run.warnings_digest()))
+    properties.append(_prop("finding_schema", findings.SCHEMA))
+    digest = run.warnings_digest()
     for number, approval in enumerate(run.approvals, 1):
+        # Only findings the approval saw: its warning is unchanged (the key binds the
+        # identities) and the identity is among those the approval recorded.
+        seen = set(approval.findings)
+        covered = sorted(
+            {
+                finding
+                for step_id, check in run.warnings()
+                if approval.covers_check(check.key(step_id), digest)
+                for finding in check.findings
+                if finding in seen
+            }
+        )
+        if covered:
+            properties.append(_prop(f"approval:{number}:findings", " ".join(covered)))
         properties.append(
             _prop(
                 f"approval:{number}",

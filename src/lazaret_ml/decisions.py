@@ -127,6 +127,7 @@ def approve(
             covers=[check.key(step_id) for step_id, check in new],
             checks=[check.label(step_id) for step_id, check in new],
             warnings_digest=run.warnings_digest(),
+            findings=[f for _, check in new for f in check.findings],
         )
         return approval.model_dump(mode="json")
 

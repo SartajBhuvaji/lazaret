@@ -6,12 +6,20 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from fakes import FakeSandbox
+from fakes import CONFIG, FakeSandbox
 from lazaret_ml.cli import app
+from lazaret_ml.findings import assign_all
 from lazaret_ml.runs import Check, Status
 from lazaret_ml.sandbox.docker import ProgramOutput
 from lazaret_ml.steps.scan import CHECKS as SCAN_CHECKS
-from lazaret_ml.trust.rescan import Rescan, rescan_promoted, signed_off_checks
+from lazaret_ml.steps.scanners import pinned_versions
+from lazaret_ml.trust.rescan import (
+    Rescan,
+    SignedFile,
+    _role,
+    rescan_promoted,
+    signed_off_findings,
+)
 from lazaret_ml.trust.verify import CHECKS, FileReader, Signer, Verification
 from test_promote import config_for, key, passed_run, promote, target
 from test_scan import fixture
@@ -60,7 +68,7 @@ def test_a_clean_promoted_model_rescans_clean(tmp_path: Path, key: Path, promote
     sandbox = FakeSandbox()
     result = rescan(tmp_path, key, promoted, sandbox)
     assert result.verification.verified
-    assert [c.name for c in result.checks] == list(SCAN_CHECKS)
+    assert [c.name for c in result.checks] == ["roles", *SCAN_CHECKS]
     assert result.status is Status.PASSED, statuses(result)
     # Every promoted file is scanned; Lazaret's own manifest and provenance are not.
     audit = next(c for c in sandbox.commands if c[0] == "modelaudit")
@@ -102,25 +110,137 @@ def verified() -> Verification:
     return result
 
 
-def test_a_warning_signed_off_at_promotion_passes() -> None:
-    checks = [Check(name="modelaudit", status=Status.WARNING, detail="odd")]
+def test_a_warning_is_signed_off_only_by_its_findings() -> None:
+    checks = [Check(name="modelaudit", status=Status.WARNING, detail="odd", findings=["a"])]
     assert Rescan(verified(), checks).status is Status.WARNING
-    assert Rescan(verified(), checks, signed_off={"modelaudit"}).status is Status.PASSED
+    assert Rescan(verified(), checks, signed_off={"a"}).status is Status.PASSED
+    assert Rescan(verified(), checks, signed_off={"b"}).status is Status.WARNING
     failed = [*checks, Check(name="activity", status=Status.FAILED)]
-    assert Rescan(verified(), failed, signed_off={"modelaudit"}).status is Status.FAILED
+    assert Rescan(verified(), failed, signed_off={"a"}).status is Status.FAILED
     assert Rescan(verified(), []).status is Status.FAILED
+    # A warning with no identities cannot be compared, so it always needs a look.
+    bare = [Check(name="modelaudit", status=Status.WARNING, detail="odd")]
+    assert Rescan(verified(), bare, signed_off={"a"}).status is Status.WARNING
 
 
-def test_signed_off_checks_reads_the_manifest(tmp_path: Path) -> None:
+def test_signed_off_findings_reads_the_approvals(tmp_path: Path) -> None:
     manifest = tmp_path / "lazaret.cdx.json"
     properties = [
         {"name": "lazaret:warning:scan/modelaudit", "value": "finding: odd"},
-        {"name": "lazaret:warning:scan/modelaudit:1", "value": "x: odd"},
-        {"name": "lazaret:warning:template/diff", "value": "finding: new"},
-        {"name": "lazaret:check:scan/coverage", "value": "passed: fine"},
+        {"name": "lazaret:finding:aa", "value": "scan/modelaudit: x: odd"},
+        {"name": "lazaret:finding:cc", "value": "scan/modelaudit: y: odd"},
+        {"name": "lazaret:approval:1", "value": "alice ..."},
+        {"name": "lazaret:approval:1:findings", "value": "aa bb"},
     ]
     manifest.write_text(json.dumps({"properties": properties}), encoding="utf-8")
-    assert signed_off_checks(manifest) == {"modelaudit"}
+    # Listed but not approved (cc) does not count; only what an approval covered.
+    assert signed_off_findings(manifest) == {"aa", "bb"}
+
+
+def promote_with_warning(tmp_path: Path, key: Path, line: str, version: str = "") -> Path:
+    """Promote a run whose modelaudit check warned with ``line``, signed off."""
+    run = passed_run(tmp_path)
+    run.scanners["modelaudit"] = version or pinned_versions()["modelaudit"]
+    run.step("scan").checks.append(
+        Check(name="modelaudit", status=Status.WARNING, detail=line, items=[line])
+    )
+    run.step("scan").finish()
+    config = config_for(tmp_path, key, ["reviewer"])
+    # As the pipeline does when the scan step finishes: identities before any sign-off.
+    assign_all(run, tmp_path / "quarantine", config)
+    run.sign_off("reviewer", "looked at it")
+    run = promote(tmp_path, run, config)
+    assert run.promoted is not None, run.step("promote").checks
+    return target(tmp_path)
+
+
+def audit_issues(*issues: tuple[str, str]) -> ProgramOutput:
+    report = {
+        "assets": [{"path": "/quarantine/files/model.safetensors", "type": "safetensors"}],
+        "issues": [
+            {"severity": "warning", "location": f"/quarantine/files/{path}", "message": message}
+            for path, message in issues
+        ],
+    }
+    return ProgramOutput(1, json.dumps(report), "")
+
+
+def rescan_as_reviewer(tmp_path: Path, key: Path, folder: Path, sandbox: FakeSandbox) -> Rescan:
+    work = tmp_path / "work"
+    work.mkdir()
+    config = config_for(tmp_path, key, ["reviewer"])
+    return rescan_promoted(location(folder), FileReader(folder), public(key), work, config, sandbox)
+
+
+@pytest.mark.parametrize(
+    ("issues", "expected"),
+    [
+        ([("model.safetensors", "odd")], Status.PASSED),  # unchanged
+        ([("model.safetensors", "stranger")], Status.WARNING),  # changed evidence
+        ([("config.json", "odd")], Status.WARNING),  # same text, another file
+        ([("model.safetensors", "odd"), ("config.json", "new")], Status.WARNING),  # added
+        ([], Status.PASSED),  # removed
+    ],
+)
+def test_rescan_compares_findings_by_identity(
+    tmp_path: Path, key: Path, issues: list[tuple[str, str]], expected: Status
+) -> None:
+    folder = promote_with_warning(tmp_path, key, "model.safetensors: odd")
+    sandbox = FakeSandbox(programs={"modelaudit": audit_issues(*issues)})
+    result = rescan_as_reviewer(tmp_path, key, folder, sandbox)
+    assert result.verification.verified
+    assert result.status is expected, [(c.name, c.status, c.detail) for c in result.checks]
+
+
+def test_a_new_scanner_version_sends_a_finding_back(tmp_path: Path, key: Path) -> None:
+    folder = promote_with_warning(tmp_path, key, "model.safetensors: odd", version="0.0.1")
+    sandbox = FakeSandbox(programs={"modelaudit": audit_issues(("model.safetensors", "odd"))})
+    assert rescan_as_reviewer(tmp_path, key, folder, sandbox).status is Status.WARNING
+
+
+def test_a_manifest_without_identities_sends_every_warning_back(
+    tmp_path: Path, key: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lazaret_ml import findings
+
+    # A promotion from before identities: no finding or approval-finding properties.
+    monkeypatch.setattr(findings, "assign", lambda *args, **kwargs: None)
+    folder = promote_with_warning(tmp_path, key, "model.safetensors: odd")
+    monkeypatch.undo()
+    bom = json.loads((folder / "model" / "lazaret.cdx.json").read_text(encoding="utf-8"))
+    assert not [p for p in bom["properties"] if p["name"].endswith(":findings")]
+    sandbox = FakeSandbox(programs={"modelaudit": audit_issues(("model.safetensors", "odd"))})
+    assert rescan_as_reviewer(tmp_path, key, folder, sandbox).status is Status.WARNING
+
+
+def test_the_manifest_records_roles_and_identities(tmp_path: Path, key: Path) -> None:
+    folder = promote_with_warning(tmp_path, key, "model.safetensors: odd")
+    bom = json.loads((folder / "model" / "lazaret.cdx.json").read_text(encoding="utf-8"))
+    kinds = {
+        c["name"]: p["value"]
+        for c in bom["components"]
+        for p in c["properties"]
+        if p["name"] == "lazaret:kind"
+    }
+    assert kinds == {"config.json": "data", "README.md": "docs", "model.safetensors": "safetensors"}
+    findings = [p for p in bom["properties"] if p["name"].startswith("lazaret:finding:")]
+    assert len(findings) == 1 and findings[0]["value"] == "scan/modelaudit: model.safetensors: odd"
+    approval = next(p for p in bom["properties"] if p["name"] == "lazaret:approval:1:findings")
+    assert approval["value"] == findings[0]["name"].removeprefix("lazaret:finding:")
+
+
+def test_a_role_that_disagrees_with_the_file_fails(tmp_path: Path) -> None:
+    signed = SignedFile("model.safetensors", "a", "model.safetensors", "a", "gguf")
+    assert _role("model.safetensors", signed, CONFIG)[1] == (
+        "model.safetensors: signed as gguf, reads as safetensors"
+    )
+    assert _role("extra.json", None, CONFIG)[1] == "extra.json: not in the signed manifest"
+    assert (
+        _role("model.tflite", signed, CONFIG)[1]
+        == "model.tflite: a left-out format, never promoted"
+    )
+    onnx = SignedFile("onnx/model.onnx_data", "a", "onnx/model.onnx_data", "a", "onnx-data")
+    assert _role("onnx/model.onnx_data", onnx, CONFIG) == ("onnx-data", None)
 
 
 def test_cli_rescan(tmp_path: Path, key: Path, promoted: Path, fake_sandbox: FakeSandbox) -> None:

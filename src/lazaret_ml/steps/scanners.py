@@ -28,6 +28,8 @@ from lazaret_ml.sandbox.monitor import Program, Programs
 
 FILES = "/quarantine/files"
 Level = Literal["fail", "warn", "info"]
+# Findings kept with a check, per scanner. Only what is stored and shown is capped: the
+# check's status is decided over every finding the scanner reported.
 MAX_FINDINGS = 200
 
 # File kinds each scanner must cover when they are present.
@@ -237,7 +239,7 @@ class ModelScan:
             report.scanned = {_relative(p).split(":", 1)[0] for p in scanned if isinstance(p, str)}
             for error in data.get("errors", []):
                 report.errors.append(str(error)[:300])
-            for issue in data.get("issues", [])[:MAX_FINDINGS]:
+            for issue in data.get("issues", []):
                 level = self.levels.get(str(issue.get("severity")).upper(), "fail")
                 report.findings.append(
                     Finding(
@@ -312,7 +314,7 @@ class ModelAudit:
             for asset in data.get("assets", []):
                 if isinstance(asset, dict) and asset.get("type") not in {None, "unknown"}:
                     report.scanned.add(_relative(asset.get("path")))
-            for issue in data.get("issues", [])[:MAX_FINDINGS]:
+            for issue in data.get("issues", []):
                 level = self.levels.get(str(issue.get("severity")).lower(), "fail")
                 if level == "warn" and _torch_rebuild_only(issue):
                     level = "info"
@@ -508,10 +510,13 @@ class Fickling:
                 if item.get("error"):
                     report.errors.append(f"{path}: {_text(item['error'])[:200]}")
                     continue
+                if item.get("truncated"):
+                    report.errors.append(f"{path}: too many findings to report them all")
+                    continue
                 report.scanned.add(path)
                 for found in item.get("findings", []):
                     message = _text(found.get("message"))
-                    if (path, message) in seen or len(report.findings) >= MAX_FINDINGS:
+                    if (path, message) in seen:
                         continue
                     seen.add((path, message))
                     level = self.level(

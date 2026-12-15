@@ -176,3 +176,71 @@ def test_modelaudit_partial_scan_does_not_count() -> None:
 def test_modelaudit_incomplete_coverage_without_a_file_is_an_error() -> None:
     out = json.dumps({"assets": [], "issues": [], "incomplete_coverage": True})
     assert ModelAudit().parse(ProgramOutput(0, out, ""), []).errors
+
+
+def test_a_failing_finding_after_many_warnings_still_fails() -> None:
+    """Findings were capped at 200 while parsing, so a critical one after 200 warnings was
+    dropped and the check only warned. The status is now decided over all of them."""
+    from lazaret_ml.steps.scan import _scanner_outcome
+    from lazaret_ml.steps.scanners import MAX_FINDINGS
+
+    issues = [
+        {"severity": "warning", "location": "/quarantine/files/a.bin", "message": f"odd {n}"}
+        for n in range(250)
+    ]
+    issues.append({"severity": "critical", "location": "/quarantine/files/a.bin", "message": "rce"})
+    out = json.dumps(
+        {"assets": [{"path": "/quarantine/files/a.bin", "type": "pickle"}], "issues": issues}
+    )
+    report = ModelAudit().parse(ProgramOutput(1, out, ""), ["a.bin"])
+    assert len(report.findings) == 251
+    outcome = _scanner_outcome(report)
+    assert outcome.status.value == "failed" and "a.bin: rce" in outcome.items
+
+    warned = ModelAudit().parse(ProgramOutput(1, json.dumps({"issues": issues[:250]}), ""), [])
+    outcome = _scanner_outcome(warned)
+    assert outcome.status.value == "warning" and "250 warning finding(s)" in outcome.detail
+    assert len(outcome.items) == MAX_FINDINGS + 1
+    assert outcome.items[-1].startswith("50 more finding(s), digest ")
+
+
+def test_modelscan_keeps_every_issue() -> None:
+    issues = [{"severity": "LOW", "source": "a.bin", "description": f"x {n}"} for n in range(300)]
+    issues.append({"severity": "CRITICAL", "source": "a.bin", "description": "rce"})
+    summary = {"scanned": {"scanned_files": ["a.bin"]}}
+    out = json.dumps({"summary": summary, "issues": issues, "errors": []})
+    report = ModelScan().parse(ProgramOutput(1, out, ""), [])
+    assert [f.level for f in report.findings].count("fail") >= 1
+
+
+def test_fickling_too_many_findings_is_an_error() -> None:
+    from lazaret_ml.steps.scanners import Fickling
+
+    data = {"fickling": "0.1", "files": [{"path": "a.bin", "truncated": True, "findings": []}]}
+    report = Fickling().parse(ProgramOutput(0, json.dumps(data), ""), ["a.bin"])
+    assert report.errors == ["a.bin: too many findings to report them all"]
+
+
+def test_the_fickling_worker_keeps_every_distinct_finding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker used to stop at 200 findings, so one after them was never reported."""
+    from types import SimpleNamespace
+
+    from lazaret_ml.worker import ficklingscan
+
+    def result(n: int, severity: str = "SUSPICIOUS") -> SimpleNamespace:
+        return SimpleNamespace(
+            analysis_name="A", severity=SimpleNamespace(name=severity), trigger="", message=f"m{n}"
+        )
+
+    results = [result(n % 300) for n in range(600)] + [result(999, "OVERTLY_MALICIOUS")]
+    checker = SimpleNamespace(analyze=lambda _: SimpleNamespace(results=results))
+    monkeypatch.setattr(ficklingscan, "analyzer", lambda: checker)
+    monkeypatch.setattr(ficklingscan, "_pickles", lambda data: [("data.pkl", object())])
+    (tmp_path / "a.bin").write_bytes(b"x")
+    found = ficklingscan.scan_file(tmp_path / "a.bin")
+    assert len(found["findings"]) == 301 and found["truncated"] is False
+    assert found["findings"][-1]["severity"] == "OVERTLY_MALICIOUS"
+    monkeypatch.setattr(ficklingscan, "MAX_FINDINGS", 100)
+    assert ficklingscan.scan_file(tmp_path / "a.bin")["truncated"] is True

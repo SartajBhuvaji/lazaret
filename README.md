@@ -579,11 +579,22 @@ new quarantine and runs the scan step on them in the configured sandbox: header 
 every scanner, coverage and sandbox activity. Lazaret's own manifest and provenance are
 not scanned. The bucket is never changed.
 
-It exits 1 if the folder does not verify, a check fails, or a check warns that had no
-signed-off warning when the model was promoted (the signed manifest lists those). A
-warning on a check that was already signed off is shown but does not change the exit
-code. Taking a failed model out of use is up to you; promoted files are never replaced.
-Run it from a schedule, for example after updating Lazaret or the worker image.
+Each file is scanned in the role the signed manifest gives it (an ONNX model, ONNX
+external data, a data file, ...), read with the same classifier the intake uses. A file
+whose signed role and name disagree, or that the manifest does not list, fails the
+`roles` check.
+
+It exits 1 if the folder does not verify, a check fails, or a check raises a finding that
+no approval covered when the model was promoted. Every warning is made of findings, and
+each finding has an identity: the file in the pinned commit it is about and that file's
+hash (a rebuilt weight counts as the original it came from), the evidence, the tool and
+its version, and a digest of the scan and policy config. The signed manifest lists each
+warning's identities and the ones each approval covered. A finding that differs in any
+of these, including the same text on another file or from a newer scanner, goes back for
+review. A model promoted before identities were recorded has none, so any warning on it
+goes back for review. Taking a failed model out of use is up to you; promoted files are
+never replaced. Run it from a schedule, for example after updating Lazaret or the
+worker image.
 
 ## Evaluation
 
