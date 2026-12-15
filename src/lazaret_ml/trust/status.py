@@ -39,7 +39,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from lazaret_ml import approver_keys
 from lazaret_ml.trust.bucket import BucketError
@@ -52,6 +52,9 @@ SCHEMA = 1
 STATUS_SUFFIX = ".status"
 KEY_ENV = "LAZARET_STATUS_KEY"
 MAX_RECORDS = 10_000
+# How far a record or a rescan may be dated ahead of the verifying clock, or a rescan
+# ahead of its record, before it is treated as wrongly dated: clocks differ a little.
+SKEW = timedelta(minutes=5)
 _NUMBERED = re.compile(r"([0-9]{6})\.json(\.sig)?")
 
 
@@ -60,14 +63,49 @@ class StatusError(ValueError):
 
 
 class Rescan(BaseModel):
+    """One check of a rescan. Fields that are None were not recorded: entries signed
+    before Lazaret recorded what each scanner read leave them out (see :meth:`evidence`).
+    None fields are left out of the signed form, so those records still verify."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     scanner: str
     version: str = ""
-    at: datetime
+    at: AwareDatetime
     result: Literal["clean", "finding", "error"]
     detail: str = ""
     run_id: str = ""  # the run that rescanned
+    # "scanner": a scanner that ran. "check": one of Lazaret's own checks (file roles,
+    # headers, coverage, ...), which is never evidence that a named scanner ran.
+    kind: Literal["scanner", "check"] | None = None
+    # The verified files the scanner read, among the record's ``files``.
+    scanned: list[str] | None = None
+    # The scanner found something and also could not finish its scan.
+    incomplete: bool | None = None
+
+    @property
+    def is_scanner(self) -> bool:
+        """Whether this entry can speak for the scanner it names. An older entry has no
+        kind; it may be a scanner, so its findings count, but see :meth:`evidence`."""
+        return self.kind != "check"
+
+    def evidence(self) -> str | None:
+        """Why this clean entry does not show its scanner completed applicable work on
+        the record's files, or None when it does."""
+        if self.result != "clean":
+            return f"the rescan by {self.scanner} did not complete cleanly"
+        if self.kind is None or self.scanned is None:
+            return (
+                f"the clean rescan by {self.scanner} predates records of what each scanner "
+                "read, so it may have had nothing to scan: rescan again"
+            )
+        if self.kind != "scanner":
+            return f"{self.scanner} is not a scanner"
+        if not self.scanned:
+            return f"{self.scanner} had no files to scan here"
+        if self.incomplete:
+            return f"the rescan by {self.scanner} did not finish"
+        return None
 
 
 class StatusRecord(BaseModel):
@@ -78,7 +116,7 @@ class StatusRecord(BaseModel):
     commit: str
     manifest_sha256: str
     sequence: int = Field(ge=1)
-    issued_at: datetime
+    issued_at: AwareDatetime
     revoked: bool = False
     reason: str = ""
     # The promoted files the rescans read, path -> sha256: the artifact they are bound to.
@@ -86,7 +124,9 @@ class StatusRecord(BaseModel):
     rescans: list[Rescan] = Field(default_factory=list)
 
     def canonical(self) -> bytes:
-        body = self.model_dump(mode="json", by_alias=True)
+        # None marks a field that was not recorded; leaving it out keeps records written
+        # before the field existed in the exact form they were signed in.
+        body = self.model_dump(mode="json", by_alias=True, exclude_none=True)
         return json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
 
 
@@ -135,7 +175,26 @@ def parse(data: bytes) -> StatusRecord:
 
 
 def age(record: StatusRecord, now: datetime) -> timedelta:
-    return now - record.issued_at.astimezone(UTC)
+    return _utc(now) - record.issued_at.astimezone(UTC)
+
+
+def _utc(now: datetime) -> datetime:
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise StatusError("the verifying clock must carry a time zone")
+    return now.astimezone(UTC)
+
+
+def dating_problems(record: StatusRecord, now: datetime) -> list[str]:
+    """Why ``record`` is wrongly dated against ``now``: dated ahead of it by more than
+    :data:`SKEW`, or with a rescan dated after the record that holds it. A wrongly dated
+    record cannot show freshness or clear a finding; its revocation still counts."""
+    problems = []
+    if record.issued_at.astimezone(UTC) > _utc(now) + SKEW:
+        problems.append(f"dated {record.issued_at.isoformat()}, ahead of the verifying clock")
+    for rescan in record.rescans:
+        if rescan.at.astimezone(UTC) > record.issued_at.astimezone(UTC) + SKEW:
+            problems.append(f"the rescan by {rescan.scanner} is dated after the record")
+    return problems
 
 
 def existing(reader: Reader) -> list[str]:
@@ -180,6 +239,10 @@ def publish(
         own = approver_keys.public_of(private)
     except approver_keys.ApproverKeyError as exc:
         raise StatusError(f"the status key: {exc}") from None
+    clock = _utc(now)
+    for rescan in rescans or []:
+        if rescan.at.astimezone(UTC) > clock + SKEW:
+            raise StatusError(f"the rescan by {rescan.scanner} is dated after this record")
     names = existing(reader)
     taken = sorted({int(m[1]) for n in names if (m := _NUMBERED.fullmatch(n))}, reverse=True)
     previous: StatusRecord | None = None

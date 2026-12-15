@@ -55,7 +55,10 @@ APPROVAL_PREFIX = "lazaret:approval:"
 class Rescan:
     verification: Verification
     checks: list[Check] = field(default_factory=list)
+    # The version of each scanner that ran (one with no files for it is absent).
     scanners: dict[str, str] = field(default_factory=dict)
+    # The verified files each scanner read, by scanner name.
+    scanned_by: dict[str, list[str]] = field(default_factory=dict)
     # Finding identities an approval covered when the model was promoted (signed manifest).
     signed_off: set[str] = field(default_factory=set)
 
@@ -226,4 +229,7 @@ def rescan_promoted(
     run_scan(run, config, sandbox, quarantine, sources=sources)
     result.checks = [roles, *run.step("scan").checks]
     result.scanners = dict(run.scanners)
+    for file in run.files:
+        for name in file.scanned_by:
+            result.scanned_by.setdefault(name, []).append(file.path)
     return result

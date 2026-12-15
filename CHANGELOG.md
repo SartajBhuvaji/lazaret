@@ -42,6 +42,18 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Status records could not tell a scanner that had nothing to scan from one that ran
+  clean, so an inapplicable scanner met `require_rescan`. Rescan entries now record
+  whether they come from a scanner or from one of Lazaret's own checks and which verified
+  files the scanner read; a scanner with nothing to read is left out. Older clean entries
+  still verify but no longer meet a requirement.
+- A trusted rescan finding passed verify unless that scanner was in `require_rescan`.
+  Every trusted finding about these files now fails both modes until a later completed
+  clean rescan by the same scanner clears it.
+- Status records or rescans dated in the future met any age limit. Times must carry a
+  time zone; evidence more than five minutes ahead of the clock, or a rescan dated after
+  its record, cannot show freshness or clear a finding, and the publisher refuses to write
+  such a rescan. Revocations still count however they are dated.
 - A scanner that found something and also could not finish kept only one of the two: a
   warning was dropped behind the error, and a failing finding hid the error. Checks now
   carry each fact with its own reason and severity. The gate still fails the check; the

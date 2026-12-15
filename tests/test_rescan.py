@@ -424,7 +424,10 @@ def test_rescan_records_use_the_reason_codes(
         detail="did not finish" if expected == "finding" else "trailing bytes",  # words lie
         reason=Reason(reason) if reason else None,
     )
-    [entry] = _rescans(Rescan(verified, checks=[check]))
+    ran = Rescan(verified, checks=[check], scanners={"modelaudit": "0.3.0"})
+    ran.scanned_by = {"modelaudit": ["model.safetensors"]}
+    [entry] = _rescans(ran)
+    assert entry.kind == "scanner" and entry.scanned == ["model.safetensors"]
     assert entry.result == expected
 
 

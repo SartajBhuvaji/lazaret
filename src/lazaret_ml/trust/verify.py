@@ -413,34 +413,41 @@ def check_status(
         trusted.append((name, found))
     if not trusted:
         return [], soft, ""
+    # A revocation from any authentic record counts, however it is dated: it cannot be
+    # taken back, and a bad date must not hide it.
     hard = [
         f"revoked by {name} at {found.issued_at.isoformat()}: {found.reason or 'no reason given'}"
         for name, found in trusted
         if found.revoked
     ]
-    name, newest = trusted[0]
+    dated: list[tuple[str, status.StatusRecord]] = []
+    for name, found in trusted:
+        wrong = status.dating_problems(found, now)
+        soft += [f"{name}: {problem}" for problem in wrong]
+        if not wrong:
+            dated.append((name, found))
+    hard += _active_findings(trusted, dated, promoted_files)
+    if not dated:
+        return hard, soft or ["no trusted status record with a valid date"], ""
+    name, newest = dated[0]
     old = status.age(newest, now)
     if policy.max_status_age_days is not None and old > timedelta(days=policy.max_status_age_days):
         soft.append(
             f"the newest trusted status record ({name}) is {old.days} day(s) old; the policy "
             f"allows {policy.max_status_age_days}"
         )
-    latest: dict[str, status.Rescan] = {}
-    for _, found in reversed(trusted):  # oldest first: on equal times the later one wins
-        if found.files != promoted_files:
-            continue  # rescans of other bytes say nothing about these
-        for rescan in found.rescans:
-            if rescan.scanner not in latest or rescan.at >= latest[rescan.scanner].at:
-                latest[rescan.scanner] = rescan
     for scanner in policy.require_rescan:
-        if scanner not in latest:
+        rescan = _latest(dated, promoted_files, scanner)
+        if rescan is None:
             soft.append(f"no trusted rescan by {scanner} of these files")
             continue
-        rescan = latest[scanner]
         if rescan.result == "finding":
-            hard.append(f"the rescan by {scanner} found: {rescan.detail or 'a finding'}")
-        elif rescan.result == "error":
-            soft.append(f"the rescan by {scanner} did not complete: {rescan.detail}")
+            continue  # already a failure above, until a later clean rescan clears it
+        problem = rescan.evidence()
+        if problem:
+            if rescan.result == "error":
+                problem = f"the rescan by {scanner} did not complete: {rescan.detail}"
+            soft.append(problem)
         since = now - rescan.at.astimezone(UTC)
         if policy.max_rescan_age_days is not None and since > timedelta(
             days=policy.max_rescan_age_days
@@ -454,6 +461,63 @@ def check_status(
         "not revoked"
     )
     return hard, soft, summary
+
+
+# On equal times the more adverse entry wins: a finding is not cleared by a clean rescan
+# with the same time, and an error is not hidden by one.
+_SEVERITY = {"clean": 0, "error": 1, "finding": 2}
+
+
+def _entries(
+    records: list[tuple[str, status.StatusRecord]], promoted_files: dict[str, str]
+) -> list[status.Rescan]:
+    """Each rescan of exactly these files once (later records copy earlier entries),
+    oldest first, and among equal times the more adverse last."""
+    seen: dict[str, status.Rescan] = {}
+    for _, found in records:
+        if found.files != promoted_files:
+            continue  # rescans of other bytes say nothing about these
+        for rescan in found.rescans:
+            seen.setdefault(rescan.model_dump_json(), rescan)
+    return sorted(seen.values(), key=lambda r: (r.at.astimezone(UTC), _SEVERITY[r.result]))
+
+
+def _active_findings(
+    trusted: list[tuple[str, status.StatusRecord]],
+    dated: list[tuple[str, status.StatusRecord]],
+    promoted_files: dict[str, str],
+) -> list[str]:
+    """Findings from trusted rescans of these files that nothing has cleared, whatever
+    the policy requires. A finding stands until a later clean rescan by the same
+    scanner, from a correctly dated record, shows that scanner completed its work on
+    these files. An error, a skipped scanner or a scan of other files clears nothing,
+    and a finding from a wrongly dated record still counts."""
+    valid = {r.model_dump_json() for r in _entries(dated, promoted_files)}
+    active: dict[tuple[bool, str], status.Rescan] = {}
+    for rescan in _entries(trusted, promoted_files):
+        key = (rescan.is_scanner, rescan.scanner)
+        if rescan.result == "finding":
+            active[key] = rescan
+        elif (
+            key in active
+            and rescan.model_dump_json() in valid
+            and rescan.evidence() is None
+            and rescan.at > active[key].at
+        ):
+            del active[key]
+    return [
+        f"the rescan by {r.scanner} found: {r.detail or 'a finding'} ({r.at.isoformat()})"
+        for r in active.values()
+    ]
+
+
+def _latest(
+    dated: list[tuple[str, status.StatusRecord]], promoted_files: dict[str, str], scanner: str
+) -> status.Rescan | None:
+    """The newest correctly dated rescan of these files by ``scanner`` itself (not one of
+    Lazaret's own checks of that name)."""
+    found = [r for r in _entries(dated, promoted_files) if r.scanner == scanner and r.is_scanner]
+    return found[-1] if found else None
 
 
 def _check_provenance(path: Path, repo_id: str, commit: str, files: dict[str, str]) -> list[str]:

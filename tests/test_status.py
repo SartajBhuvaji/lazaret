@@ -225,8 +225,13 @@ def test_an_unreadable_status_folder_is_unavailable_evidence(
     assert status_check(strict) == (Status.FAILED, "status records unavailable: connection reset")
 
 
-def rescan(scanner: str, result: str, at: datetime = NOW) -> Rescan:
-    return Rescan.model_validate({"scanner": scanner, "version": "1.0", "at": at, "result": result})
+def rescan(scanner: str, result: str, at: datetime = NOW, *, legacy: bool = False) -> Rescan:
+    """A scanner's rescan entry as Lazaret writes it now: a scanner that ran and read the
+    promoted file. ``legacy``: as written before, with no record of what it read."""
+    data: dict[str, Any] = {"scanner": scanner, "version": "1.0", "at": at, "result": result}
+    if not legacy:
+        data.update(kind="scanner", scanned=["model.safetensors"])
+    return Rescan.model_validate(data)
 
 
 RESCANNED = ConsumerPolicy(

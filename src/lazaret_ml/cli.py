@@ -771,21 +771,35 @@ def rescan(
 
 
 def _rescans(result: Any) -> list[Any]:  # noqa: ANN401 - trust.rescan.Rescan
-    """The rescan as status-record entries, one per scan check."""
+    """The rescan as status-record entries.
+
+    A scanner gets an entry only if it ran, with the verified files it read; one that had
+    no files here is left out, so it can never stand as a clean rescan. Lazaret's own
+    checks (file roles, headers, coverage, ...) are entries of kind ``check``, never
+    evidence that a scanner ran. Each entry's result comes from the check's reasons, every
+    fact included: a finding beside an error is a finding, marked incomplete."""
     from lazaret_ml.runs import Reason
+    from lazaret_ml.steps.scanners import SCANNERS
     from lazaret_ml.trust.status import Rescan
 
     if not result.verification.verified:
         return []
+    scanner_names = {s.name for s in SCANNERS}
     new = {c.name for c in result.new_warnings()}
     now = datetime.now(UTC)
     entries = []
     for check in result.checks:
+        is_scanner = check.name in scanner_names
+        if is_scanner and check.name not in result.scanners:
+            continue  # it had nothing to scan, so it says nothing
+        kinds = {kind for kind, _ in check.reasons()}
+        adverse = bool(kinds & {Reason.FINDING, Reason.POLICY})
+        unfinished = bool(kinds - {Reason.FINDING, Reason.POLICY})
         if check.status is Status.PASSED or (
-            check.status is Status.WARNING and check.name not in new
+            check.status is Status.WARNING and check.name not in new and not unfinished
         ):
             outcome = "clean"
-        elif check.why() in {Reason.FINDING, Reason.POLICY}:
+        elif adverse:
             # Something today's gate would refuse the model for: consumers fail on it.
             outcome = "finding"
         else:
@@ -800,6 +814,9 @@ def _rescans(result: Any) -> list[Any]:  # noqa: ANN401 - trust.rescan.Rescan
                 result=outcome,
                 detail=check.detail[:500],
                 run_id=result.verification.run_id or "",
+                kind="scanner" if is_scanner else "check",
+                scanned=sorted(result.scanned_by.get(check.name, [])) if is_scanner else None,
+                incomplete=(adverse and unfinished) if outcome == "finding" else None,
             )
         )
     return entries

@@ -741,14 +741,30 @@ With `status_keys` in your policy, verify adds a `status` check:
 | Evidence | Strict (default) | `--report-only` |
 | --- | --- | --- |
 | A trusted record revokes the model (any record, not just the newest) | fails | fails |
-| A trusted rescan of these files found something | fails | fails |
+| A trusted rescan of these files found something, required or not, and no later clean rescan by that scanner cleared it | fails | fails |
 | No record, or the status folder cannot be read | fails | warns |
 | A record not signed by a trusted key, changed, or about another promotion | fails | warns |
+| A record dated ahead of the verifying clock, or with a rescan dated after it | fails | warns |
 | The newest trusted record, or a required rescan, is older than the policy allows | fails | warns |
 | No trusted rescan of these exact files by a required scanner | fails | warns |
+| A required scanner's latest rescan did not finish, had no files to scan, or predates records of what it read | fails | warns |
 
 A rescan counts only if it lists the same promoted files, with the same hashes, as the
-folder being verified. Whoever controls the bucket can hide newer records, a revocation
+folder being verified. A record notes, for each scanner, the verified files it read; a
+scanner with nothing to read is left out, and Lazaret's own checks (file roles, headers,
+coverage) are marked as such, so none of them can stand in for a required scanner.
+Records signed before Lazaret noted what each scanner read still verify, but their clean
+rescans no longer meet `require_rescan`: run `lazaret rescan --record` again.
+
+A finding stays until a later clean rescan by the same scanner, of the same files, that
+finished and read them. An error, a scanner with nothing to read, an older-style clean
+rescan, a rescan of other files, or one with the same time as the finding clears
+nothing. A revocation is never cleared.
+
+Times must carry a time zone and are compared in UTC. A record or rescan may be up to
+five minutes ahead of the verifying clock; past that it is wrongly dated and cannot show
+freshness or clear a finding, though its revocations and findings still count.
+`rescan --record` refuses to write a rescan dated after its record. Whoever controls the bucket can hide newer records, a revocation
 included, but only until the newest record left visible is older than
 `max_status_age_days`; without a maximum age a hidden revocation goes unnoticed, so set
 one and publish a record (a rescan, say) more often than that.
