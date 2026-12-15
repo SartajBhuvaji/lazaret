@@ -24,6 +24,7 @@ from lazaret_ml.runs import (
     RunState,
     RunStateError,
     RunStore,
+    Status,
     StepId,
 )
 
@@ -43,12 +44,51 @@ class DecisionError(Exception):
     """A decision that cannot be made, with the reason to show."""
 
 
+# Where a run stands, for scripts (``decision`` in --json, and the exit status).
+DECISIONS = (
+    "promoted",  # in the trusted bucket
+    "promotable",  # nothing blocks it; promote has not run or not finished
+    "needs-review",  # only warnings that need sign-off block it
+    "waiting",  # a step has not run yet (the GPU test with no provider), nothing failed
+    "failed",  # a failed or skipped check, testing mode, or no pinned commit
+    "stopped",  # the run stopped early (the Hub could not be read, ...)
+    "rejected",  # a reviewer rejected it; final
+)
+
+
+def decision(run: RunState, approvals: ApprovalsConfig) -> str:
+    """One of :data:`DECISIONS`."""
+    if run.promoted is not None:
+        return "promoted"
+    if run.rejected is not None:
+        return "rejected"
+    if run.stopped is not None:
+        return "stopped"
+    blockers = run.promotion_blockers(approvals.required, approvals.approvers, approvals.keys)
+    if not blockers:
+        return "promotable"
+    short = run.unsigned(approvals.required, approvals.approvers, approvals.keys)
+    others = blockers[:-1] if short else blockers
+    if not others:
+        return "needs-review"
+    waiting = {Status.PENDING, Status.RUNNING}
+    if all(
+        b.startswith("step ")
+        and any(b == f"step {s.id} is {s.status.value}" for s in run.steps if s.status in waiting)
+        for b in others
+    ):
+        return "waiting"
+    return "failed"
+
+
 def run_report(run: RunState, approvals: ApprovalsConfig) -> dict[str, Any]:
-    """The run as JSON, plus whether it can be promoted and what blocks it."""
+    """The run as JSON, plus whether it can be promoted, what blocks it, and where it
+    stands (``decision``)."""
     blockers = run.promotion_blockers(approvals.required, approvals.approvers, approvals.keys)
     data: dict[str, Any] = run.model_dump(mode="json")
     data["promotable"] = not blockers
     data["blockers"] = blockers
+    data["decision"] = decision(run, approvals)
     data["review"] = run.review_progress(approvals.required, approvals.approvers, approvals.keys)
     return data
 

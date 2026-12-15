@@ -165,9 +165,13 @@ def request(
             help=f"Comma-separated steps to skip (testing mode only): {', '.join(STEP_IDS)}."
         ),
     ] = None,
+    strict: StrictOption = False,
     json_out: JsonOption = False,
 ) -> None:
-    """Start a run for a model."""
+    """Start a run for a model.
+
+    Exits 1 if the run failed, stopped or was rejected, 0 otherwise; with --strict, 0
+    only if it is promotable or promoted."""
     settings = _settings(ctx, json_out)
     try:
         ref = parse_model_ref(model, revision)
@@ -223,7 +227,7 @@ def request(
             close()
         _close_sandbox(sandbox)
 
-    _report(run, settings, json_out)
+    found = _report(run, settings, json_out)
     if not json_out and settings.config.sandbox.provider == "local":
         typer.echo(LOCAL_SANDBOX_NOTE, err=True)
     if not json_out and settings.config.gpu_test.provider == "none":
@@ -232,6 +236,7 @@ def request(
             f"`lazaret gpu-test {run.run_id}`.",
             err=True,
         )
+    _exit_for(found, strict)
 
 
 @app.command("gpu-test")
@@ -387,15 +392,16 @@ def promote(
 def status(
     ctx: typer.Context,
     run_id: Annotated[str, typer.Argument(help="Run id from `lazaret request`.")],
+    strict: StrictOption = False,
     json_out: JsonOption = False,
 ) -> None:
-    """Show where a run is and what blocks promotion."""
+    """Show where a run is and what blocks promotion. Exit statuses as for `request`."""
     settings = _settings(ctx, json_out)
     try:
         run = _store(settings).load(run_id)
     except RunStateError as exc:
         _fail(str(exc), json_out)
-    _report(run, settings, json_out)
+    _exit_for(_report(run, settings, json_out), strict)
 
 
 @app.command()
@@ -958,14 +964,40 @@ def _parse_skip(skip: str | None) -> list[StepId]:
     return cast(list[StepId], names)
 
 
-def _report(run: RunState, settings: Settings, json_out: bool) -> None:
+# Exit statuses of `request` and `status`, by decisions.decision. Errors in the command
+# itself (bad arguments, setup, unreadable state) exit 2.
+EXIT_REFUSED = 1  # failed, stopped or rejected
+EXIT_NEEDS_REVIEW = 3  # with --strict only
+EXIT_WAITING = 4  # with --strict only
+StrictOption = Annotated[
+    bool,
+    typer.Option(
+        "--strict",
+        help="Exit 0 only if the run is promotable or promoted: 3 if it needs sign-off, "
+        "4 if a step is still to run. Failed, stopped or rejected runs exit 1 either way.",
+    ),
+]
+
+
+def _exit_for(found: str, strict: bool) -> None:
+    if found in ("failed", "stopped", "rejected"):
+        raise typer.Exit(EXIT_REFUSED)
+    if strict and found == "needs-review":
+        raise typer.Exit(EXIT_NEEDS_REVIEW)
+    if strict and found == "waiting":
+        raise typer.Exit(EXIT_WAITING)
+
+
+def _report(run: RunState, settings: Settings, json_out: bool) -> str:
+    """Print the run; return its decision (decisions.decision)."""
     approvals = settings.config.approvals
     blockers = run.promotion_blockers(approvals.required, approvals.approvers, approvals.keys)
     if run.mode is Mode.TESTING:
         typer.secho(TESTING_WARNING, fg=typer.colors.YELLOW, err=True)
     if json_out:
-        _print_json(decisions.run_report(run, approvals))
-        return
+        report = decisions.run_report(run, approvals)
+        _print_json(report)
+        return str(report["decision"])
 
     commit = run.source.commit or "commit not pinned yet"
     typer.echo(f"Run      {run.run_id}")
@@ -1005,6 +1037,8 @@ def _report(run: RunState, settings: Settings, json_out: bool) -> None:
         note = "" if counted else " (not counted: those warnings have changed since)"
         when = f"{approval.at:%Y-%m-%d %H:%M} UTC"
         what = f" for {', '.join(approval.checks)}" if approval.checks else ""
+        if not note and not run.approval_counts(approval, settings.config.approvals.keys):
+            note = " (not counted: no valid signature by this approver's key)"
         typer.echo(f"Approved by {approval.by} at {when}{what}{note}: {approval.reason}")
     if run.rejected:
         typer.secho(
@@ -1022,6 +1056,9 @@ def _report(run: RunState, settings: Settings, json_out: bool) -> None:
         typer.echo(f"Promoted to {run.promoted.location}")
     else:
         typer.echo("Promotion: nothing blocks it")
+    found = decisions.decision(run, approvals)
+    typer.echo(f"Decision {found}")
+    return found
 
 
 def _print_json(data: object) -> None:

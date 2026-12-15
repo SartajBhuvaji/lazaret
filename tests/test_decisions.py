@@ -368,3 +368,24 @@ def test_checks_refuses_an_unknown_step(config: Path) -> None:
     run = saved(config)
     result = cli(config, "checks", run.run_id, "--step", "nope", "--json")
     assert result.exit_code == 2 and "unknown step" in json.loads(result.stdout)["error"]
+
+
+def test_decision_says_where_the_run_stands(config: Path) -> None:
+    from lazaret_ml.config import load_config
+    from lazaret_ml.decisions import decision
+
+    approvals = load_config(config).approvals
+    run = saved(config)
+    assert decision(run, approvals) == "needs-review"
+    run.sign_off("ana@example.com", "checked")
+    assert decision(run, approvals) == "promotable"
+    gpu = run.step("gpu-test")
+    gpu.status, saved_checks = Status.PENDING, gpu.checks
+    gpu.checks = []
+    assert decision(run, approvals) == "waiting"
+    gpu.status, gpu.checks = Status.PASSED, saved_checks
+    run.step("scan").checks.append(Check(name="x", status=Status.FAILED, detail="bad"))
+    assert decision(run, approvals) == "failed"
+    run.stopped = "the Hub could not be read"
+    assert decision(run, approvals) == "stopped"
+    assert decision(saved(config, mode=Mode.TESTING), approvals) == "failed"
