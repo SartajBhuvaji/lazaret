@@ -117,3 +117,23 @@ you; the ones below change behaviour you may rely on.
   state checks may carry `facts`; older run state loads as before. Benchmark results keep
   their schema, with one reason per fact, and per-scanner columns can read
   `flagged+error` or `blocked+error`.
+
+## Fourth round of review fixes
+
+- A clean rescan entry now counts only for the files the gate has that scanner read
+  (the scan step's coverage rule, by file role). `require_rescan` naming a scanner with
+  no such file in the promotion now always fails in strict mode and warns in report-only
+  mode: ModelScan, for example, on a model with no pickle files. Require the scanners
+  that apply to your models.
+- Signed entries that list files outside the promotion, list a file twice, or miss a
+  file the scanner must read no longer count, and do not clear findings. Nothing signed
+  is rewritten; run `lazaret rescan --record` again.
+- A finding is now cleared only by a later clean scan that also read every file the
+  finding's scan read; models whose finding was "cleared" by a partial rescan start
+  failing again until a complete rescan is recorded.
+- Each rescan time is checked against the verifying clock on its own, so a rescan more
+  than five minutes ahead fails even when its record is within the allowance.
+- One of Lazaret's own checks (headers, roles, ...) now clears its own earlier finding
+  with a later clean run that finished. Rescans no longer record checks that had nothing
+  to apply to, and checks that passed that way carry the `inapplicable` reason in run
+  state.

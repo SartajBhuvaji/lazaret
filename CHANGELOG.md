@@ -43,6 +43,7 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Upgrade notes for the fourth round of review fixes to status records.
 - A clean rescan entry counted for `require_rescan` whatever files it listed, and a later
   clean rescan of other files cleared a finding. Entries now count only if they list
   verified files, each once, and every file the gate's coverage rule has that scanner
