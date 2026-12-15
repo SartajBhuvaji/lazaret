@@ -9,13 +9,14 @@ version. Never any secret: only run state goes in, and run state holds none.
 
 from __future__ import annotations
 
+import base64
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from lazaret_ml import __version__, findings
+from lazaret_ml import __version__, approver_keys, findings
 from lazaret_ml.runs import PinnedFile, RunState
 
 FILE_NAME = "lazaret.cdx.json"
@@ -183,6 +184,14 @@ def build(
         properties.append(_prop(f"approval:{number}:covers", " ".join(current)))
         signed = bool(approval_keys) and run.approval_counts(approval, approval_keys)
         properties.append(_prop(f"approval:{number}:signed", str(signed).lower()))
+        if approval.signature:
+            # What the approver signed and their signature, so a consumer can check it
+            # with the approver's key itself instead of taking ``signed`` on trust.
+            statement = approver_keys.statement(run, approval)
+            properties.append(
+                _prop(f"approval:{number}:statement", base64.b64encode(statement).decode())
+            )
+            properties.append(_prop(f"approval:{number}:signature", approval.signature))
         # Only findings the approval saw: its warning is unchanged (the key binds the
         # identities) and the identity is among those the approval recorded.
         seen = set(approval.findings)

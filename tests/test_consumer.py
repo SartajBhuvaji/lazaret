@@ -16,6 +16,8 @@ from test_verify import cli, location, public
 __all__ = ["key"]  # the fixture, used by name
 
 ANA_PRIVATE, ANA_PUBLIC = approver_keys.generate()
+MALLORY_PRIVATE, MALLORY_PUBLIC = approver_keys.generate()
+ANA_KEYS = {"ana@example.com": ANA_PUBLIC}
 
 
 def warned(tmp_path: Path) -> RunState:
@@ -88,7 +90,10 @@ def test_the_gate_policy_alone_passes(single: Path, key: Path) -> None:
             ConsumerPolicy(min_approvers=2),
             "warning scan/modelaudit has 1 approver(s), the policy needs 2",
         ),
-        (ConsumerPolicy(signed_approvals=True), "the gate was not in team mode"),
+        (
+            ConsumerPolicy(signed_approvals=True, approver_keys=ANA_KEYS),
+            "the gate was not in team mode",
+        ),
         (ConsumerPolicy(passed_steps=["scan"]), "step scan is warning, not passed"),
         (ConsumerPolicy(allowed_kinds=["safetensors"]), "config.json is data"),
     ],
@@ -104,7 +109,8 @@ def test_stricter_rules_fail_verification(
 
 
 def test_signed_approvals_from_team_mode_pass(team: Path, key: Path) -> None:
-    result = verify(team, key, ConsumerPolicy(signed_approvals=True, min_approvers=1))
+    policy = ConsumerPolicy(signed_approvals=True, min_approvers=1, approver_keys=ANA_KEYS)
+    result = verify(team, key, policy)
     assert result.verified, result.checks
     bom = json.loads((team / "out" / "model" / "lazaret.cdx.json").read_text("utf-8"))
     props = {p["name"]: p["value"] for p in bom["properties"]}
@@ -133,8 +139,108 @@ def test_an_unsigned_approval_in_team_mode_does_not_count(tmp_path: Path, key: P
         ),
         encoding="utf-8",
     )
-    problems = consumer.check(ConsumerPolicy(signed_approvals=True, min_approvers=1), manifest)
+    policy = ConsumerPolicy(signed_approvals=True, min_approvers=1, approver_keys=ANA_KEYS)
+    problems = consumer.check(policy, manifest, "org/m", "c" * 40)
     assert problems == ["warning scan/x has 0 signed approver(s), the policy needs 1"]
+
+
+def test_signed_approvals_need_the_consumers_own_keys() -> None:
+    with pytest.raises(ValueError, match="signed_approvals needs approver_keys"):
+        ConsumerPolicy(signed_approvals=True)
+    with pytest.raises(ValueError, match="an approver key must start with"):
+        ConsumerPolicy(signed_approvals=True, approver_keys={"ana@example.com": "nope"})
+
+
+def _manifest_props(team: Path) -> tuple[Path, dict[str, str]]:
+    path = team / "out" / "model" / "lazaret.cdx.json"
+    bom = json.loads(path.read_text("utf-8"))
+    return path, {p["name"]: p["value"] for p in bom["properties"]}
+
+
+def _rewrite(path: Path, changes: dict[str, str]) -> None:
+    bom = json.loads(path.read_text("utf-8"))
+    for prop in bom["properties"]:
+        if prop["name"] in changes:
+            prop["value"] = changes[prop["name"]]
+    path.write_text(json.dumps(bom), encoding="utf-8")
+
+
+def _signed_check(path: Path, keys: dict[str, str]) -> list[str]:
+    from lazaret_ml.trust import consumer
+
+    policy = ConsumerPolicy(signed_approvals=True, min_approvers=1, approver_keys=keys)
+    repo, commit = _team_source()
+    return consumer.check(policy, path, repo, commit)
+
+
+def _team_source() -> tuple[str, str]:
+    from fakes import COMMIT
+
+    return "org/model", COMMIT
+
+
+def test_the_gate_saying_signed_is_not_enough(team: Path, key: Path) -> None:
+    """The manifest's ``signed: true`` is the gate's word; the consumer checks the
+    signature itself, with its own key for that approver."""
+    assert verify(team, key, None).verified
+    path, props = _manifest_props(team)
+    assert props["lazaret:approval:1:signed"] == "true"
+    assert _signed_check(path, ANA_KEYS) == []
+    # The consumer trusts another key for ana: the same manifest does not count.
+    assert _signed_check(path, {"ana@example.com": MALLORY_PUBLIC}) == [
+        "warning scan/modelaudit has 0 signed approver(s), the policy needs 1"
+    ]
+    # No key for ana at all.
+    assert _signed_check(path, {"bob@example.com": ANA_PUBLIC})
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["by", "statement-run", "statement-commit", "statement-checks", "signature", "missing"],
+)
+def test_a_forged_or_moved_approval_does_not_count(team: Path, key: Path, change: str) -> None:
+    import base64
+
+    assert verify(team, key, None).verified
+    path, props = _manifest_props(team)
+    base = "lazaret:approval:1"
+    statement = json.loads(base64.b64decode(props[f"{base}:statement"]))
+
+    def resigned(body: dict[str, object]) -> dict[str, str]:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        raw = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+        private = Ed25519PrivateKey.from_private_bytes(
+            base64.b64decode(ANA_PRIVATE.removeprefix("ed25519-private:"))
+        )
+        return {
+            f"{base}:statement": base64.b64encode(raw).decode(),
+            f"{base}:signature": base64.b64encode(private.sign(raw)).decode(),
+        }
+
+    if change == "by":  # recorded under someone else, who also has a key here
+        changes = {f"{base}:by": "bob@example.com"}
+        keys = {**ANA_KEYS, "bob@example.com": ANA_PUBLIC}
+    elif change == "statement-run":  # ana's real signature, from another run
+        changes, keys = resigned({**statement, "run_id": "other"}), ANA_KEYS
+    elif change == "statement-commit":
+        changes, keys = resigned({**statement, "commit": "0" * 40}), ANA_KEYS
+    elif change == "statement-checks":  # signed for another warning only
+        changes, keys = resigned({**statement, "checks": ["scan/other"]}), ANA_KEYS
+    elif change == "signature":
+        bad = MALLORY_PRIVATE  # signed by someone else's key
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        raw = base64.b64decode(props[f"{base}:statement"])
+        private = Ed25519PrivateKey.from_private_bytes(
+            base64.b64decode(bad.removeprefix("ed25519-private:"))
+        )
+        changes = {f"{base}:signature": base64.b64encode(private.sign(raw)).decode()}
+        keys = ANA_KEYS
+    else:
+        changes, keys = {f"{base}:statement": "", f"{base}:signature": ""}, ANA_KEYS
+    _rewrite(path, changes)
+    assert _signed_check(path, keys), change
 
 
 def test_policy_is_not_read_from_a_manifest_whose_signature_failed(single: Path, key: Path) -> None:
