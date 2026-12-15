@@ -9,12 +9,14 @@ version. Never any secret: only run state goes in, and run state holds none.
 
 from __future__ import annotations
 
+import base64
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from lazaret_ml import __version__, findings
+from lazaret_ml import __version__, approver_keys, findings
 from lazaret_ml.runs import PinnedFile, RunState
 
 FILE_NAME = "lazaret.cdx.json"
@@ -40,7 +42,14 @@ def _prop(name: str, value: object) -> dict[str, str]:
     return {"name": f"lazaret:{name}", "value": str(value)}
 
 
-def build(run: RunState, files: list[PromotedFile], now: datetime | None = None) -> dict[str, Any]:
+def build(
+    run: RunState,
+    files: list[PromotedFile],
+    now: datetime | None = None,
+    approval_keys: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """The CycloneDX ML-BOM for a promotion. ``approval_keys`` (team mode) decides which
+    approvals are recorded as signed; consumers can require that (trust.consumer)."""
     now = now or datetime.now(UTC)
     source = run.source
     commit = source.commit or ""
@@ -161,8 +170,28 @@ def build(run: RunState, files: list[PromotedFile], now: datetime | None = None)
             properties.append(_prop(f"finding:{finding}", f"{step_id}/{check.name}: {line}"))
     properties.append(_prop("warnings_digest", run.warnings_digest()))
     properties.append(_prop("finding_schema", findings.SCHEMA))
+    properties.append(_prop("approvals_mode", "team" if approval_keys else "single-operator"))
     digest = run.warnings_digest()
     for number, approval in enumerate(run.approvals, 1):
+        # Structured, for consumer policies: who, which current warnings it covers, and
+        # whether it carries a signature that checked against the approver's key.
+        current = [
+            check.label(step_id)
+            for step_id, check in run.warnings()
+            if approval.covers_check(check.key(step_id), digest)
+        ]
+        properties.append(_prop(f"approval:{number}:by", approval.by.strip().lower()))
+        properties.append(_prop(f"approval:{number}:covers", " ".join(current)))
+        signed = bool(approval_keys) and run.approval_counts(approval, approval_keys)
+        properties.append(_prop(f"approval:{number}:signed", str(signed).lower()))
+        if approval.signature:
+            # What the approver signed and their signature, so a consumer can check it
+            # with the approver's key itself instead of taking ``signed`` on trust.
+            statement = approver_keys.statement(run, approval)
+            properties.append(
+                _prop(f"approval:{number}:statement", base64.b64encode(statement).decode())
+            )
+            properties.append(_prop(f"approval:{number}:signature", approval.signature))
         # Only findings the approval saw: its warning is unchanged (the key binds the
         # identities) and the identity is among those the approval recorded.
         seen = set(approval.findings)

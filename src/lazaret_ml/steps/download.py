@@ -4,7 +4,9 @@ Checks:
 
 - ``sandbox``: the sandbox is set up and its self-test passes (gVisor, not root, no
   secrets, read-only root, no direct route out, proxy reaches only Hugging Face).
-- ``download``: every file to be checked was fetched.
+- ``download``: every file to be checked was fetched. Before anything is fetched, the
+  total size is checked against ``download.max_total_gb`` and the free disk space; the
+  detail says how much was fetched.
 - ``hashes``: the host hashes each file again and compares it with the Hub's listing
   at the pinned commit: sha256 for large (LFS) files, the git blob id for the rest.
 - ``files``: quarantine holds exactly the expected files: nothing extra, no links.
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -122,6 +125,13 @@ def run_download(
         step.finish()
 
     wanted, not_scanned = files_to_download(run, config)
+    total = sum(f.size for f in wanted)
+    refused = _size_refusal(total, config, quarantine)
+    if refused is not None:
+        record("sandbox", _Outcome(Status.FAILED, f"not run: {refused.detail}"))
+        record("download", refused)
+        not_run("nothing was fetched")
+        return
     outcomes = fetch_files(
         run.source.repo_id,
         commit,
@@ -143,7 +153,37 @@ def run_download(
     verified = results["hashes"].status is Status.PASSED
     for file in wanted:
         file.downloaded = verified
+    for check in step.checks:
+        if check.name == "download" and check.status is Status.PASSED:
+            check.detail += f"; {total / GB:.2f} GB in {len(wanted)} file(s)"
     step.finish()
+
+
+def _size_refusal(total: int, config: Config, quarantine: Path) -> _Outcome | None:
+    """Why the files cannot be fetched at all: over the size cap, or not enough disk."""
+    cap = config.download.max_total_gb * GB
+    if total > cap:
+        return _Outcome(
+            Status.FAILED,
+            f"{total / GB:.2f} GB to fetch, over download.max_total_gb "
+            f"({config.download.max_total_gb:g} GB)",
+        )
+    need = total * config.download.disk_factor
+    folder = quarantine
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    try:
+        free = shutil.disk_usage(folder).free
+    except OSError as exc:
+        return _Outcome(Status.FAILED, f"setup: cannot read free disk space: {exc}")
+    if free < need:
+        return _Outcome(
+            Status.FAILED,
+            f"setup: {total / GB:.2f} GB to fetch needs about {need / GB:.2f} GB free "
+            f"(download.disk_factor {config.download.disk_factor:g}), "
+            f"{free / GB:.2f} GB free at {folder}",
+        )
+    return None
 
 
 def fetch_files(

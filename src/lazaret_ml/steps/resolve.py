@@ -35,7 +35,10 @@ Checks, in order:
 - ``code-review`` (only when the repo has ``.py`` files): the advisory LLM review of
   that code (see :mod:`lazaret_ml.review`). Malicious fails, suspicious is a warning,
   benign changes nothing: the remote code still needs sign-off. A review that cannot
-  run (no ``review_model`` or ``REVIEW_MODEL_API_KEY``, the API failing) fails.
+  run (no ``review_model`` or ``REVIEW_MODEL_API_KEY``, the API failing) fails. The
+  source of a private or gated model is sent to the review model's provider only with
+  ``review_private_source``; otherwise nothing is sent, and the check is a warning that
+  a person has to read the code.
 - ``base-model`` (when the model card names a base): each base is pinned to a commit and
   judged by ``policy.trusted_base_orgs`` and ``policy.trusted_bases``. The card is the
   uploader's own claim, so only a trusted base is used as a reference by the template,
@@ -684,6 +687,19 @@ def _check_code_review(
 ) -> tuple[_Outcome, Execution]:
     """The advisory LLM review. It can fail or warn a run, never clear one. Also what was
     done, for provenance: which reviewer actually answered, or why none did."""
+    if (info.private or info.gated) and not config.review_private_source:
+        kind = "private" if info.private else "gated"
+        return _Outcome(
+            Status.WARNING,
+            f"not sent for review: this model is {kind}, and review_private_source is off, "
+            f"so its {len(code)} Python file(s) were not sent to "
+            f"{config.review_model or 'a review model'}; a person has to read them",
+        ), Execution(
+            step="code-review",
+            status="not-run",
+            at=now,
+            detail=f"{kind} source, review_private_source is off",
+        )
     size = sum(len(text) for text in code.values())
     sent = {"files": str(len(code)), "characters": str(size)}
     if size > MAX_REVIEW_CHARS:

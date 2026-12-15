@@ -21,6 +21,7 @@ import difflib
 import hmac
 import ipaddress
 import json
+import os
 import re
 import secrets
 import subprocess
@@ -36,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from lazaret_ml import decisions
+from lazaret_ml.approver_keys import KEY_ENV
 from lazaret_ml.config import Settings
 from lazaret_ml.hub.source import SourceError, parse_model_ref
 from lazaret_ml.runs import RUN_FILE, Mode, RunState, RunStateError, RunStore, Status
@@ -168,7 +170,12 @@ class UiApp:
                 found.append(self.summary(run))
         with self.lock:
             requests = [r.summary() for r in reversed(self.requests)]
-        return {"runs": found, "requests": requests, "approver": self.approver}
+        return {
+            "runs": found,
+            "requests": requests,
+            "approver": self.approver,
+            "approval_mode": "team" if self.settings.config.approvals.keys else "single-operator",
+        }
 
     def summary(self, run: RunState) -> dict[str, Any]:
         report = decisions.run_report(run, self.settings.config.approvals)
@@ -205,12 +212,11 @@ class UiApp:
                 "detail": check.detail,
                 "items": check.items,
                 "routine": check.routine,
-                "approvers": run.approvers_of(step_id, check, approvals.approvers),
+                "approvers": run.approvers_of(step_id, check, approvals.approvers, approvals.keys),
             }
             for step_id, check in run.warnings()
         ]
         report["approvals_required"] = approvals.required
-        report["approvals_counted"] = run.counted_approvers(approvals.approvers)
         report["approver"] = self.approver
         report["now"] = self.now().isoformat()
         report["template_views"] = template_views(run, store.path(run_id).parent / "templates")
@@ -219,6 +225,11 @@ class UiApp:
     # Acting
 
     def request(self, body: dict[str, Any]) -> dict[str, Any]:
+        if not self.approver:
+            raise UiError(
+                HTTPStatus.FORBIDDEN,
+                "read only: start `lazaret ui` with --by or LAZARET_APPROVER to request runs",
+            )
         model = str(body.get("model") or "").strip()
         revision = str(body.get("revision") or "").strip() or None
         try:
@@ -272,6 +283,7 @@ class UiApp:
                     reason,
                     [str(c) for c in checks],
                     routine=body.get("routine") is True,
+                    private_key=os.environ.get(KEY_ENV),
                 )
             else:
                 decisions.reject(store, approvals, run_id, self.approver, reason)

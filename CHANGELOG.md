@@ -5,6 +5,79 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Status records beside a promoted folder: `lazaret revoke` and `lazaret rescan --record`
+  publish signed, write-once records, and `verify` checks them with the status keys,
+  maximum ages and required rescans in the consumer policy. `--report-only` turns
+  missing or stale evidence into a warning; a trusted revocation always fails.
+- The manifest carries each signed approval's statement and signature, and
+  `signed_approvals` now checks them with the consumer's own `approver_keys` instead of
+  trusting the gate's `signed` flag.
+- `lazaret verify --policy FILE`: the consumer's own rules (no warnings, forbidden
+  checks, approver count, signed approvals, steps that must pass, file kinds), checked
+  against the signed manifest. The manifest records each approval's approver, the
+  warnings it covers and whether it was signed.
+- Team mode: approvals signed with each reviewer's own Ed25519 key
+  (`approvals.keys`, `lazaret approver-key`, `LAZARET_APPROVER_KEY`). Only signed
+  approvals count toward promotion there.
+- `download.max_total_gb` and a free disk check before step 2 fetches anything.
+- A data-flow table in the README: what leaves the machine and what the host reads.
+
+### Changed
+
+- `request` and `status` exit 1 when the run failed, stopped or was rejected (they
+  exited 0), and give a `decision` in their JSON. `--strict` exits 0 only for a
+  promotable or promoted run (3 needs sign-off, 4 waiting).
+- `approvals.required` above 1 now needs `approvals.keys` (team mode). Without keys an
+  approver's name is not checked, so a config asking for more than one is refused.
+- The code of a private or gated model is no longer sent to the review model unless
+  `review_private_source: true`; the check is then a warning that a person reads it.
+- `storage.quarantine_bucket` is optional and unused.
+- The CPU sandbox is closed after the rebuild, before the GPU test and promotion.
+
+### Fixed
+
+- A clean rescan entry counted for `require_rescan` whatever files it listed, and a later
+  clean rescan of other files cleared a finding. Entries now count only if they list
+  verified files, each once, and every file the gate's coverage rule has that scanner
+  read, plus the files the finding came from; each finding is tracked on its own.
+- A record a few minutes ahead of the clock could hold a rescan further ahead still.
+  Each time is now held to the verifying clock with the five-minute allowance.
+- A clean run of one of Lazaret's own checks could not clear that check's earlier
+  finding. It now does, when it finished; a check that had nothing to apply to is left
+  out of status records.
+- Status records could not tell a scanner that had nothing to scan from one that ran
+  clean, so an inapplicable scanner met `require_rescan`. Rescan entries now record
+  whether they come from a scanner or from one of Lazaret's own checks and which verified
+  files the scanner read; a scanner with nothing to read is left out. Older clean entries
+  still verify but no longer meet a requirement.
+- A trusted rescan finding passed verify unless that scanner was in `require_rescan`.
+  Every trusted finding about these files now fails both modes until a later completed
+  clean rescan by the same scanner clears it.
+- Status records or rescans dated in the future met any age limit. Times must carry a
+  time zone; evidence more than five minutes ahead of the clock, or a rescan dated after
+  its record, cannot show freshness or clear a finding, and the publisher refuses to write
+  such a rescan. Revocations still count however they are dated.
+- `rescan --record` downloaded the model a second time and signed the hashes of that
+  copy, not of the one it had verified and scanned. The record now carries the verified
+  manifest digest and file hashes, a folder that did not verify gets no record, checks
+  are recorded as findings or errors by their reason code, and a status store that cannot
+  be read is an error rather than an empty folder.
+- A consumer policy with `signed_approvals` passed with no verified signature when
+  `min_approvers` was left at 0. Signed approvals now need at least one verified
+  signature per warning, a signature counts only if it names every finding the manifest
+  lists for that warning, approver names are compared case-insensitively, and a policy
+  that could never be met is refused. In team mode, rescan no longer treats findings of
+  an approval whose signature failed as signed off.
+- The web UI said a run with several warnings was not signed off when each warning had
+  its approvals from different people, which the gate accepts. Review progress now
+  comes from the server, by the gate's rule.
+- The read-only web UI (no `--by`) could still start runs, and said "Signed in as" for
+  a name nobody checked. It now refuses requests and says who it decides as.
+- `file://` bucket URLs were not percent-decoded, so a promoted folder with a space or
+  `#` in its path could not be verified from the location Lazaret printed.
+
 ## [0.49.0] - 2026-12-15
 
 ### Added

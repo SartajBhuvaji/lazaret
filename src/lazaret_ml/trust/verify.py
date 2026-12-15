@@ -18,6 +18,20 @@ read-only access, downloads it, and checks:
 
 A check that cannot run (no key configured, an unreadable bucket) is failed. Every check
 that can run does, so all problems show at once.
+
+With a consumer policy two more checks can run, both read only from a folder whose
+signature verified:
+
+- ``policy``: the signed manifest meets the consumer's own rules (trust.consumer).
+- ``status``: with ``status_keys`` in the policy, the status records beside the folder
+  (trust.status). A revocation, or a rescan that found something, signed by a trusted key
+  always fails. Evidence that is missing, unreadable, unverifiable or too old fails in
+  strict mode (the default) and is a warning in report-only mode.
+
+What verify proves: these bytes are what the gate promoted for this repo and commit,
+signed by the expected signer, and the signed records say how they were checked. It does
+not prove the model is safe, that the gate's checks were enough, or that nothing newer was
+published about it than the records it can see.
 """
 
 from __future__ import annotations
@@ -25,16 +39,19 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable
+import tempfile
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from lazaret_ml.config import Secrets
 from lazaret_ml.providers import StoreProvider, read_client
 from lazaret_ml.runs import STEP_IDS, Check, Status
-from lazaret_ml.trust import provenance
+from lazaret_ml.trust import consumer, provenance, status
 from lazaret_ml.trust.bucket import BucketError, bucket_and_prefix, file_path
+from lazaret_ml.trust.consumer import ConsumerPolicy
 
 if TYPE_CHECKING:
     from model_signing.hashing import Config as HashingConfig
@@ -48,6 +65,7 @@ MAX_OBJECTS = 10_000
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _LOCATION = re.compile(r"(?P<repo>[\w.-]+/[\w.-]+)/(?P<commit>[0-9a-f]{40})/?$")
+_RECORD = re.compile(r"[0-9]{6}\.json")
 
 
 class VerifyError(Exception):
@@ -75,12 +93,24 @@ class Verification:
     commit: str
     checks: list[Check] = field(default_factory=list)
     run_id: str | None = None
+    report_only: bool = False
+    # SHA-256 of each object as it was downloaded and checked, by bucket key: what a
+    # status record about this verification describes, without reading the bucket again.
+    hashes: dict[str, str] = field(default_factory=dict)
 
     @property
     def verified(self) -> bool:
-        return len(self.checks) == len(CHECKS) and all(
-            c.status is Status.PASSED for c in self.checks
-        )
+        """Every check ran and passed: :data:`CHECKS`, then ``policy`` and ``status`` when
+        a policy asked for them. In report-only mode ``status`` may also warn."""
+        names = [c.name for c in self.checks]
+        expected = list(CHECKS) + [n for n in ("policy", "status") if n in names]
+
+        def ok(check: Check) -> bool:
+            if check.status is Status.PASSED:
+                return True
+            return self.report_only and check.name == "status" and check.status is Status.WARNING
+
+        return names == expected and all(ok(c) for c in self.checks)
 
 
 class Reader(Protocol):
@@ -168,12 +198,21 @@ def parse_location(location: str) -> tuple[str, str]:
     return found["repo"], found["commit"]
 
 
+def status_location(location: str) -> str:
+    """Where the status records of the promoted folder at ``location`` are."""
+    _, commit = parse_location(location)
+    return location.rstrip("/")[: -len(commit)] + commit + status.STATUS_SUFFIX + "/"
+
+
 def make_reader(
     location: str, region: str | None, secrets: Secrets, provider: StoreProvider = "aws"
 ) -> Reader:
     """A reader for the folder; for s3://, a client for the provider's object store."""
     if location.startswith("file://"):
-        return FileReader(file_path(location.rstrip("/")))
+        try:
+            return FileReader(file_path(location.rstrip("/")))
+        except ValueError as exc:
+            raise VerifyError(str(exc)) from None
     bucket, prefix = bucket_and_prefix(location)
     try:
         client = read_client(provider, region, secrets)
@@ -188,11 +227,22 @@ def _safe(key: str) -> bool:
 
 
 def verify_promoted(
-    location: str, reader: Reader, signer: Signer | None, target: Path
+    location: str,
+    reader: Reader,
+    signer: Signer | None,
+    target: Path,
+    policy: ConsumerPolicy | None = None,
+    status_reader: Reader | None = None,
+    report_only: bool = False,
+    now: datetime | None = None,
 ) -> Verification:
-    """Download the folder at ``location`` into ``target`` (empty) and check it."""
+    """Download the folder at ``location`` into ``target`` (empty) and check it. With a
+    consumer ``policy``, a ``policy`` check is added, read from the signed manifest, and
+    with its ``status_keys`` a ``status`` check, read through ``status_reader``."""
     repo_id, commit = parse_location(location)
-    result = Verification(location=location, repo_id=repo_id, commit=commit)
+    result = Verification(
+        location=location, repo_id=repo_id, commit=commit, report_only=report_only
+    )
 
     def record(name: str, problems: list[str], passed: str) -> None:
         detail = "; ".join(problems[:5]) + (
@@ -219,6 +269,7 @@ def verify_promoted(
                 Check(name=name, status=Status.FAILED, detail="not run: not fetched")
             )
         return result
+    result.hashes = dict(hashes)
     size = sum((target / k).stat().st_size for k in hashes)
     record("fetch", [], f"{len(hashes)} object(s), {size} bytes")
 
@@ -259,7 +310,285 @@ def verify_promoted(
     # provenance
     problems = _check_provenance(model_dir / provenance.FILE_NAME, repo_id, commit, model_files)
     record("provenance", problems, f"SLSA v1 from {repo_id}@{commit[:12]}, {promoted} subject(s)")
+
+    # policy: only from a manifest whose signature checked
+    if policy is not None:
+        signed = all(c.status is Status.PASSED for c in result.checks if c.name == "signature")
+        if not signed:
+            record("policy", ["not run: the signature did not verify"], "")
+        else:
+            problems = consumer.check(policy, model_dir / MANIFEST, repo_id, commit)
+            record("policy", problems, "the manifest meets the consumer policy")
+        if policy.checks_status:
+            manifest_key = f"{MODEL_DIR}/{MANIFEST}"
+            if not signed or manifest_key not in hashes:
+                record("status", ["not run: the signature did not verify"], "")
+            else:
+                promoted_files = {
+                    k: v
+                    for k, v in model_files.items()
+                    if k not in {MANIFEST, provenance.FILE_NAME}
+                }
+                with tempfile.TemporaryDirectory(prefix="lazaret-status-") as scratch:
+                    hard, soft, summary = check_status(
+                        status_reader,
+                        Path(scratch),
+                        repo_id,
+                        commit,
+                        hashes[manifest_key],
+                        promoted_files,
+                        policy,
+                        now or datetime.now(UTC),
+                    )
+                if hard or (soft and not report_only):
+                    record("status", hard + soft, "")
+                elif soft:
+                    result.checks.append(
+                        Check(
+                            name="status",
+                            status=Status.WARNING,
+                            detail="report only: " + "; ".join(soft[:5]),
+                        )
+                    )
+                else:
+                    record("status", [], summary)
     return result
+
+
+def check_status(
+    reader: Reader | None,
+    target: Path,
+    repo_id: str,
+    commit: str,
+    manifest_sha256: str,
+    promoted_files: dict[str, str],
+    policy: ConsumerPolicy,
+    now: datetime,
+) -> tuple[list[str], list[str], str]:
+    """(problems that always fail, problems report-only mode only warns about, summary).
+
+    A revocation in any record signed by a trusted key fails, so a later record cannot
+    take it back; so does a trusted rescan that found something. Evidence that is missing,
+    unreadable, unverifiable or too old is the second kind."""
+    if reader is None:
+        return [], ["no status location to read"], ""
+    try:
+        keys = reader.keys()
+    except (BucketError, OSError) as exc:
+        if isinstance(reader, FileReader) and not reader.root.exists():
+            return [], ["no status record"], ""
+        return [], [f"status records unavailable: {exc}"], ""
+    names = sorted((k for k in keys if _RECORD.fullmatch(k)), reverse=True)
+    if len(names) > status.MAX_RECORDS:
+        return [], [f"more than {status.MAX_RECORDS} status records"], ""
+    if not names:
+        return [], ["no status record"], ""
+    soft: list[str] = []
+    trusted: list[tuple[str, status.StatusRecord]] = []
+    for name in names:
+        try:
+            reader.fetch(name, target / name)
+            reader.fetch(f"{name}.sig", target / f"{name}.sig")
+        except (BucketError, OSError) as exc:
+            soft.append(f"{name}: unreadable: {exc}")
+            continue
+        data = (target / name).read_bytes()
+        if (
+            status.signed_by(data, (target / f"{name}.sig").read_bytes(), policy.status_keys)
+            is None
+        ):
+            soft.append(f"{name}: not signed by a trusted status key")
+            continue
+        try:
+            found = status.parse(data)
+        except status.StatusError as exc:
+            soft.append(f"{name}: {exc}")
+            continue
+        if status.record_name(found.sequence) != name:
+            soft.append(f"{name}: names sequence {found.sequence}")
+            continue
+        if (found.repo, found.commit, found.manifest_sha256) != (repo_id, commit, manifest_sha256):
+            soft.append(f"{name}: about another promotion")
+            continue
+        trusted.append((name, found))
+    if not trusted:
+        return [], soft, ""
+    # A revocation from any authentic record counts, however it is dated: it cannot be
+    # taken back, and a bad date must not hide it.
+    hard = [
+        f"revoked by {name} at {found.issued_at.isoformat()}: {found.reason or 'no reason given'}"
+        for name, found in trusted
+        if found.revoked
+    ]
+    dated: list[tuple[str, status.StatusRecord]] = []
+    for name, found in trusted:
+        wrong = status.dating_problems(found, now)
+        soft += [f"{name}: {problem}" for problem in wrong]
+        if not wrong:
+            dated.append((name, found))
+    hard += _active_findings(trusted, dated, promoted_files)
+    if not dated:
+        return hard, soft or ["no trusted status record with a valid date"], ""
+    name, newest = dated[0]
+    old = status.age(newest, now)
+    if policy.max_status_age_days is not None and old > timedelta(days=policy.max_status_age_days):
+        soft.append(
+            f"the newest trusted status record ({name}) is {old.days} day(s) old; the policy "
+            f"allows {policy.max_status_age_days}"
+        )
+    for scanner in policy.require_rescan:
+        if not must_read(scanner, promoted_files):
+            soft.append(
+                f"Lazaret has {scanner} read none of these files, so no rescan by it can count"
+            )
+            continue
+        rescan = _latest(dated, promoted_files, scanner)
+        if rescan is None:
+            soft.append(f"no trusted rescan by {scanner} of these files")
+            continue
+        if rescan.result == "finding":
+            continue  # already a failure above, until a later clean rescan clears it
+        if rescan.result == "error":
+            soft.append(f"the rescan by {scanner} did not complete: {rescan.detail}")
+        elif problem := _scan_problem(rescan, promoted_files):
+            soft.append(problem)
+        since = now - rescan.at.astimezone(UTC)
+        if policy.max_rescan_age_days is not None and since > timedelta(
+            days=policy.max_rescan_age_days
+        ):
+            soft.append(
+                f"the rescan by {scanner} is {since.days} day(s) old; the policy allows "
+                f"{policy.max_rescan_age_days}"
+            )
+    summary = (
+        f"{len(trusted)} trusted record(s), newest {name} from {newest.issued_at.date()}, "
+        "not revoked"
+    )
+    return hard, soft, summary
+
+
+# On equal times the more adverse entry wins: a finding is not cleared by a clean rescan
+# with the same time, and an error is not hidden by one.
+_SEVERITY = {"clean": 0, "error": 1, "finding": 2}
+
+
+def _entries(
+    records: list[tuple[str, status.StatusRecord]], promoted_files: dict[str, str]
+) -> list[status.Rescan]:
+    """Each rescan of exactly these files once (later records copy earlier entries),
+    oldest first, and among equal times the more adverse last."""
+    seen: dict[str, status.Rescan] = {}
+    for _, found in records:
+        if found.files != promoted_files:
+            continue  # rescans of other bytes say nothing about these
+        for rescan in found.rescans:
+            seen.setdefault(rescan.model_dump_json(), rescan)
+    return sorted(seen.values(), key=lambda r: (r.at.astimezone(UTC), _SEVERITY[r.result]))
+
+
+def must_read(scanner: str, promoted_files: dict[str, str]) -> set[str]:
+    """The promoted files a rescan by ``scanner`` has to read: those whose role (as the
+    rescan reads it, from the path) the scan step's coverage rule names that scanner for.
+    Empty for a scanner Lazaret does not run, or one with nothing it must read here."""
+    from lazaret_ml.steps.resolve import file_role
+    from lazaret_ml.steps.scan import REQUIRED
+    from lazaret_ml.steps.scanners import SCANNERS
+
+    if scanner not in {s.name for s in SCANNERS}:
+        return set()
+    return {
+        path
+        for path in promoted_files
+        if scanner in REQUIRED.get(file_role(path, True, ["*"])[0], ())
+    }
+
+
+def _role(rescan: status.Rescan) -> str:
+    """ "scanner" or "check". An entry from before kinds were recorded is a scanner's if
+    it names one of Lazaret's scanners: those were the only scanner entries written."""
+    if rescan.kind is not None:
+        return rescan.kind
+    from lazaret_ml.steps.scanners import SCANNERS
+
+    return "scanner" if rescan.scanner in {s.name for s in SCANNERS} else "check"
+
+
+def _scan_problem(
+    rescan: status.Rescan, promoted_files: dict[str, str], also: Iterable[str] = ()
+) -> str | None:
+    """Why a clean scanner entry is not evidence that the scanner read these files, or
+    None. It must list only verified files, each once, and every file the scanner has to
+    read (:func:`must_read`), plus ``also``: the files an earlier finding came from."""
+    problem = rescan.evidence()
+    if problem:
+        return problem
+    if rescan.kind != "scanner" or rescan.scanned is None:
+        return f"{rescan.scanner} is not a scanner"
+    listed = rescan.scanned
+    name = rescan.scanner
+    if len(set(listed)) != len(listed):
+        return f"the rescan by {name} lists a file more than once"
+    unknown = sorted(set(listed) - set(promoted_files))
+    if unknown:
+        return f"the rescan by {name} lists files not in this promotion: {', '.join(unknown[:5])}"
+    needed = must_read(name, promoted_files)
+    if not needed:
+        return f"Lazaret has {name} read none of these files, so no rescan by it can count"
+    missing = sorted((needed | set(also)) - set(listed))
+    if missing:
+        return f"the rescan by {name} did not read {', '.join(missing[:5])}"
+    return None
+
+
+def _clears(clean: status.Rescan, finding: status.Rescan, promoted_files: dict[str, str]) -> bool:
+    """Whether ``clean`` (same role and name, from a correctly dated record) resolves
+    ``finding``: strictly later, and complete. A scanner's must read every file it has
+    to and every file the finding's scan read; an entry that does not say what the
+    finding's scan read needs a complete scan, which :func:`_scan_problem` asks for
+    anyway. A check's must be an explicit check entry that ran to the end."""
+    if clean.at.astimezone(UTC) <= finding.at.astimezone(UTC):
+        return False
+    if _role(finding) == "check":
+        return clean.kind == "check" and clean.evidence() is None
+    affected = set(finding.scanned or []) & set(promoted_files)
+    return _scan_problem(clean, promoted_files, affected) is None
+
+
+def _active_findings(
+    trusted: list[tuple[str, status.StatusRecord]],
+    dated: list[tuple[str, status.StatusRecord]],
+    promoted_files: dict[str, str],
+) -> list[str]:
+    """Findings from trusted rescans of these files that nothing has cleared, whatever
+    the policy requires. Each finding stands on its own until a later clean entry by the
+    same scanner (or the same one of Lazaret's checks), from a correctly dated record,
+    shows complete work on every file it concerns (:func:`_clears`). An error, a skip, a
+    tie, a partial scan or a scan of other files clears nothing, a later finding never
+    replaces an earlier one, and a finding from a wrongly dated record still counts."""
+    valid = {r.model_dump_json() for r in _entries(dated, promoted_files)}
+    active: dict[tuple[str, str], list[status.Rescan]] = {}
+    for rescan in _entries(trusted, promoted_files):
+        key = (_role(rescan), rescan.scanner)
+        if rescan.result == "finding":
+            active.setdefault(key, []).append(rescan)
+        elif rescan.result == "clean" and rescan.model_dump_json() in valid and active.get(key):
+            active[key] = [f for f in active[key] if not _clears(rescan, f, promoted_files)]
+    return [
+        f"the rescan by {r.scanner} found: {r.detail or 'a finding'} ({r.at.isoformat()})"
+        for found in active.values()
+        for r in found
+    ]
+
+
+def _latest(
+    dated: list[tuple[str, status.StatusRecord]], promoted_files: dict[str, str], scanner: str
+) -> status.Rescan | None:
+    """The newest correctly dated rescan of these files by ``scanner`` itself (not one of
+    Lazaret's own checks of that name)."""
+    found = [
+        r for r in _entries(dated, promoted_files) if r.scanner == scanner and _role(r) == "scanner"
+    ]
+    return found[-1] if found else None
 
 
 def _check_provenance(path: Path, repo_id: str, commit: str, files: dict[str, str]) -> list[str]:

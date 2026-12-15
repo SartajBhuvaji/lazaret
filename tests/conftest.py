@@ -26,9 +26,17 @@ def fake_sandbox(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeSandbox]:
 # are not fixed yet, with the plan item that fixes each. They run as strict xfail: the
 # expectation is still checked, and a fix that makes one pass fails the suite until its
 # entry here is removed. Never add to this list to hide a regression.
-REVIEW_OPEN = {
-    "test_local_bucket_round_trip": "G7: file URL decoding",
-    "test_per_warning_completion_matches_ui": "G3: server-side review progress",
+REVIEW_OPEN: dict[str, str] = {}
+
+# Cases whose behaviour is fixed, but through another interface than the case checks.
+# Each stays as evidence, expected to fail, with the test that now holds the behaviour.
+REVIEW_SUPERSEDED = {
+    "test_per_warning_completion_matches_ui": (
+        "G3: the page now shows the gate's own per-warning rule from the server "
+        "(RunState.review_progress), and no longer reads counted_approvers, which still "
+        "means people who signed every warning; see "
+        "test_ui.py::test_review_progress_follows_the_gate"
+    ),
 }
 
 
@@ -38,3 +46,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             reason = REVIEW_OPEN.get(item.name)
             if reason is not None:
                 item.add_marker(pytest.mark.xfail(reason=f"open: {reason}", strict=True))
+            superseded = REVIEW_SUPERSEDED.get(item.name)
+            if superseded is not None:
+                item.add_marker(pytest.mark.xfail(reason=f"superseded: {superseded}", strict=True))

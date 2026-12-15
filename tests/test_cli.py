@@ -1,4 +1,5 @@
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -41,6 +42,27 @@ def run(config: Path, *args: str, env: dict[str, str] | None = None):  # type: i
     return CliRunner().invoke(app, [*base, *args], env=env)
 
 
+EXITS = {
+    "promoted": 0,
+    "promotable": 0,
+    "needs-review": 0,
+    "waiting": 0,
+    "failed": 1,
+    "stopped": 1,
+    "rejected": 1,
+}
+
+
+def assert_exit_matches(result) -> None:  # type: ignore[no-untyped-def]
+    """The exit status follows the run's decision (decisions.decision)."""
+    text = result.stdout
+    if text.lstrip().startswith("{"):
+        found = json.loads(text)["decision"]
+    else:
+        found = re.findall(r"^Decision (\S+)$", text, re.M)[-1]
+    assert result.exit_code == EXITS[found], (found, result.output)
+
+
 def test_version() -> None:
     result = CliRunner().invoke(app, ["--version"])
     assert result.exit_code == 0
@@ -80,7 +102,7 @@ def test_missing_config_is_an_error(tmp_path: Path) -> None:
 
 def test_request_creates_run_state(config: Path) -> None:
     result = run(config, "request", "https://huggingface.co/org/model", "--json")
-    assert result.exit_code == 0, result.output
+    assert_exit_matches(result)
     data = json.loads(result.stdout)
     assert data["mode"] == "normal"
     assert data["source"]["repo_id"] == "org/model"
@@ -115,7 +137,7 @@ def test_request_testing_mode_warns_and_records_skips(config: Path) -> None:
     result = run(
         config, "request", "org/model", "--testing", "--skip", "gpu-test,weight-diff", "--json"
     )
-    assert result.exit_code == 0, result.output
+    assert_exit_matches(result)
     assert TESTING_WARNING in result.stderr
     data = json.loads(result.stdout)
     assert data["mode"] == "testing"
@@ -145,7 +167,7 @@ def test_bad_model_ref_is_refused(config: Path) -> None:
 def test_status_round_trip(config: Path) -> None:
     created = json.loads(run(config, "request", "org/model", "--json").stdout)
     result = run(config, "status", created["run_id"], "--json")
-    assert result.exit_code == 0
+    assert_exit_matches(result)
     data = json.loads(result.stdout)
     assert data["run_id"] == created["run_id"]
     assert data["steps"] == created["steps"]
@@ -154,7 +176,7 @@ def test_status_round_trip(config: Path) -> None:
 def test_status_text(config: Path) -> None:
     created = json.loads(run(config, "request", "org/model", "--testing", "--json").stdout)
     result = run(config, "status", created["run_id"])
-    assert result.exit_code == 0
+    assert_exit_matches(result)
     assert "org/model @ main" in result.stdout
     assert "Promotion blocked:" in result.stdout
     assert TESTING_WARNING in result.stderr
@@ -180,7 +202,7 @@ def test_verify_needs_a_commit_folder(config: Path) -> None:
 
 def test_request_runs_resolve_and_pins_commit(config: Path) -> None:
     result = run(config, "request", "org/model", "--json")
-    assert result.exit_code == 0, result.output
+    assert_exit_matches(result)
     data = json.loads(result.stdout)
     assert data["source"]["commit"] == COMMIT
     resolve = next(s for s in data["steps"] if s["id"] == "resolve")
@@ -207,7 +229,7 @@ def test_request_on_a_remote_sandbox_has_no_note(
     text = config.read_text(encoding="utf-8")
     config.write_text(text + "sandbox:\n  provider: digitalocean\n", encoding="utf-8")
     result = run(config, "request", "org/model")
-    assert result.exit_code == 0, result.output
+    assert_exit_matches(result)
     assert "sandbox.provider" not in result.output
 
 
@@ -215,7 +237,7 @@ def test_request_shows_warnings(config: Path, fake_hub: FakeHub) -> None:
     fake_hub.info = replace(INFO, files=(*INFO.files, file("modeling_custom.py")))
     fake_hub.small["modeling_custom.py"] = b"import torch\n"
     result = run(config, "request", "org/model")
-    assert result.exit_code == 0, result.output
+    assert_exit_matches(result)
     assert "remote-code  warning" in result.stdout
     assert "modeling_custom.py" in result.stdout
     assert "2 warning(s) need sign-off: resolve/remote-code (0/1), weight-diff/base (0/1)" in (
@@ -225,7 +247,14 @@ def test_request_shows_warnings(config: Path, fake_hub: FakeHub) -> None:
 
 
 def test_required_approvals_come_from_config(config: Path, fake_hub: FakeHub) -> None:
-    config.write_text(CONFIG + "approvals:\n  required: 2\n", encoding="utf-8")
+    from lazaret_ml.approver_keys import generate
+
+    keys = {who: generate()[1] for who in ("a@example.com", "b@example.com")}
+    listed = "".join(f"    {who}: {key}\n" for who, key in keys.items())
+    config.write_text(
+        CONFIG + f"approvals:\n  required: 2\n  approvers: [{', '.join(keys)}]\n  keys:\n{listed}",
+        encoding="utf-8",
+    )
     fake_hub.info = replace(INFO, files=(*INFO.files, file("modeling_custom.py")))
     fake_hub.small["modeling_custom.py"] = b"import torch\n"
     data = json.loads(run(config, "request", "org/model", "--json").stdout)
@@ -235,8 +264,10 @@ def test_required_approvals_come_from_config(config: Path, fake_hub: FakeHub) ->
 def test_request_records_hub_failure(config: Path, fake_hub: FakeHub) -> None:
     fake_hub.info = HubError("unavailable", "cannot reach the Hub: ConnectError")
     result = run(config, "request", "org/model", "--json")
-    assert result.exit_code == 0
+    # A run that stopped is refused: exit 1, with the run still printed.
+    assert result.exit_code == 1
     data = json.loads(result.stdout)
+    assert data["decision"] == "stopped"
     assert data["source"]["commit"] is None
     assert "cannot reach the Hub" in data["stopped"]
     status = json.loads(run(config, "status", data["run_id"], "--json").stdout)
@@ -262,7 +293,7 @@ def test_left_out_files_are_listed(
     fake_hub.info = replace(INFO, files=(*INFO.files, file("model.onnx"), file("tf_model.h5")))
     fake_sandbox.contents.update({p: content(p) for p in ("model.onnx", "tf_model.h5")})
     text = run(config, "request", "org/model")
-    assert text.exit_code == 0, text.output
+    assert_exit_matches(text)
     assert "Left out (other formats, training logs and arguments; never promoted):" in text.stdout
     assert "  model.onnx (scanned by modelaudit)" in text.stdout
     data = json.loads(run(config, "request", "org/model", "--json").stdout)
@@ -375,3 +406,58 @@ def test_gpu_test_needs_a_provider(config: Path) -> None:
     result = run(config, "gpu-test", "20261213T000000Z-0123abcd")
     assert result.exit_code != 0
     assert "gpu_test.provider" in result.output
+
+
+@pytest.mark.parametrize(
+    ("found", "strict", "code"),
+    [
+        ("promoted", True, 0),
+        ("promotable", True, 0),
+        ("needs-review", False, 0),
+        ("needs-review", True, 3),
+        ("waiting", False, 0),
+        ("waiting", True, 4),
+        ("failed", False, 1),
+        ("stopped", True, 1),
+        ("rejected", False, 1),
+    ],
+)
+def test_exit_statuses(found: str, strict: bool, code: int) -> None:
+    import typer
+
+    from lazaret_ml.cli import _exit_for
+
+    if code == 0:
+        _exit_for(found, strict)
+        return
+    with pytest.raises(typer.Exit) as raised:
+        _exit_for(found, strict)
+    assert raised.value.exit_code == code
+
+
+def test_strict_status_needs_sign_off(config: Path, fake_hub: FakeHub) -> None:
+    from lazaret_ml.decisions import DECISIONS
+
+    created = json.loads(run(config, "request", "org/model", "--json").stdout)
+    assert created["decision"] in DECISIONS
+    loose = run(config, "status", created["run_id"], "--json")
+    strict = run(config, "status", created["run_id"], "--json", "--strict")
+    assert_exit_matches(loose)
+    decision = json.loads(strict.stdout)["decision"]
+    expected = {"needs-review": 3, "waiting": 4}.get(decision, EXITS[decision])
+    assert strict.exit_code == expected
+
+
+def test_cpu_sandbox_is_closed_before_the_gpu_test(
+    config: Path, fake_hub: FakeHub, fake_sandbox: FakeSandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[str] = []
+
+    def close() -> None:
+        events.append("close")
+
+    monkeypatch.setattr(fake_sandbox, "close", close, raising=False)
+    monkeypatch.setattr(cli, "run_gpu_test", lambda *a, **k: events.append("gpu-test"))
+    monkeypatch.setattr(cli, "run_promote", lambda *a, **k: events.append("promote"))
+    run(config, "request", "org/model", "--json")
+    assert events[:3] == ["close", "gpu-test", "promote"]

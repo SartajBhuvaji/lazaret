@@ -316,3 +316,37 @@ def test_cli_needs_a_signer(tmp_path: Path, promoted: Path) -> None:
         location(promoted), "--public-key", "k.pem", "--identity", "a@b.c", "--oidc-issuer", "x"
     )
     assert both.exit_code == 2
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("file:///srv/models/a%20b/%23x", "/srv/models/a b/#x"),
+        ("file:///srv/models/plain", "/srv/models/plain"),
+        ("file://localhost/srv/m", "/srv/m"),
+        ("file:///C:/Users/me/a%20b", "C:/Users/me/a b"),
+        ("file://C:/Users/me/a b", "C:/Users/me/a b"),
+    ],
+)
+def test_file_urls_are_decoded(url: str, expected: str) -> None:
+    from lazaret_ml.trust.bucket import file_path
+
+    assert file_path(url) == Path(expected)
+
+
+@pytest.mark.parametrize("url", ["file:///srv/m#1", "file:///srv/m?x=1", "s3://b/x"])
+def test_file_urls_that_would_be_cut_short_are_refused(url: str) -> None:
+    from lazaret_ml.trust.bucket import file_path
+
+    with pytest.raises(ValueError):
+        file_path(url)
+
+
+def test_a_bucket_url_reads_back_to_the_same_folder(tmp_path: Path) -> None:
+    from lazaret_ml.trust.bucket import FileBucket, file_path
+
+    root = tmp_path / "model staging #1"
+    bucket = FileBucket(root)
+    url = bucket.url("org/model/c/file name.json")
+    assert "%20" in url and "%23" in url
+    assert file_path(url) == root.resolve() / "org/model/c/file name.json"

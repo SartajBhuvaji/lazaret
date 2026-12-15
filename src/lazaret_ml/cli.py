@@ -60,6 +60,7 @@ from lazaret_ml.trust.verify import (
     VerifyError,
     make_reader,
     parse_location,
+    status_location,
     verify_promoted,
 )
 
@@ -79,6 +80,8 @@ STATUS_COLORS = {
 
 # Who is approving or rejecting, when --by is not given.
 APPROVER_VARIABLE = "LAZARET_APPROVER"
+APPROVER_KEY_VARIABLE = "LAZARET_APPROVER_KEY"  # approver_keys.KEY_ENV
+STATUS_KEY_VARIABLE = "LAZARET_STATUS_KEY"  # trust.status.KEY_ENV
 
 app = typer.Typer(
     help="Gate Hugging Face models before they reach the trusted bucket.",
@@ -164,9 +167,13 @@ def request(
             help=f"Comma-separated steps to skip (testing mode only): {', '.join(STEP_IDS)}."
         ),
     ] = None,
+    strict: StrictOption = False,
     json_out: JsonOption = False,
 ) -> None:
-    """Start a run for a model."""
+    """Start a run for a model.
+
+    Exits 1 if the run failed, stopped or was rejected, 0 otherwise; with --strict, 0
+    only if it is promotable or promoted."""
     settings = _settings(ctx, json_out)
     try:
         ref = parse_model_ref(model, revision)
@@ -199,6 +206,9 @@ def request(
                 run, settings.config, settings.secrets, hub, sandbox, quarantine
             ),
             lambda: run_rebuild(run, sandbox, quarantine, settings.config.sandbox.provider),
+            # The CPU sandbox is done: close it (a remote machine is destroyed) before the
+            # GPU test and promotion, which do not use it.
+            lambda: _close_sandbox(sandbox),
             lambda: run_gpu_test(run, settings.config, settings.secrets, quarantine, store.root),
             lambda: run_promote(
                 run,
@@ -222,7 +232,7 @@ def request(
             close()
         _close_sandbox(sandbox)
 
-    _report(run, settings, json_out)
+    found = _report(run, settings, json_out)
     if not json_out and settings.config.sandbox.provider == "local":
         typer.echo(LOCAL_SANDBOX_NOTE, err=True)
     if not json_out and settings.config.gpu_test.provider == "none":
@@ -231,6 +241,7 @@ def request(
             f"`lazaret gpu-test {run.run_id}`.",
             err=True,
         )
+    _exit_for(found, strict)
 
 
 @app.command("gpu-test")
@@ -386,15 +397,16 @@ def promote(
 def status(
     ctx: typer.Context,
     run_id: Annotated[str, typer.Argument(help="Run id from `lazaret request`.")],
+    strict: StrictOption = False,
     json_out: JsonOption = False,
 ) -> None:
-    """Show where a run is and what blocks promotion."""
+    """Show where a run is and what blocks promotion. Exit statuses as for `request`."""
     settings = _settings(ctx, json_out)
     try:
         run = _store(settings).load(run_id)
     except RunStateError as exc:
         _fail(str(exc), json_out)
-    _report(run, settings, json_out)
+    _exit_for(_report(run, settings, json_out), strict)
 
 
 @app.command()
@@ -418,6 +430,7 @@ def checks(
     except RunStateError as exc:
         _fail(str(exc), json_out)
     approvers = settings.config.approvals.approvers
+    keys = settings.config.approvals.keys
     rows: list[dict[str, Any]] = [
         {
             "step": s.id,
@@ -426,7 +439,9 @@ def checks(
             "detail": c.detail,
             "items": c.items,
             "routine": c.routine,
-            "approvers": run.approvers_of(s.id, c, approvers) if c.status is Status.WARNING else [],
+            "approvers": (
+                run.approvers_of(s.id, c, approvers, keys) if c.status is Status.WARNING else []
+            ),
         }
         for s in run.steps
         if step is None or s.id == step
@@ -493,6 +508,7 @@ def approve(
             reason,
             check or [],
             routine=routine,
+            private_key=os.environ.get(APPROVER_KEY_VARIABLE),
         )
     except (DecisionError, RunStateError) as exc:
         _fail(str(exc), json_out)
@@ -546,13 +562,28 @@ def verify(
     region: Annotated[
         str | None, typer.Option(help="Region of an s3:// folder. Default: storage.region.")
     ] = None,
+    policy: Annotated[
+        Path | None,
+        typer.Option(help="Your own policy (YAML) the signed manifest must also meet."),
+    ] = None,
+    report_only: Annotated[
+        bool,
+        typer.Option(
+            "--report-only",
+            help="Missing, unverifiable or stale status records warn instead of failing. "
+            "A trusted revocation still fails.",
+        ),
+    ] = False,
     json_out: JsonOption = False,
 ) -> None:
     """Download a promoted model and check its marker, hashes, signature and manifest.
 
     The signer comes from the options, or else from signing.public_key_file or
-    signing.identity and signing.oidc_issuer in the config. Exits 1 unless every check
-    passes; then the copy in --to is the verified model."""
+    signing.identity and signing.oidc_issuer in the config. With --policy, the signed
+    manifest must also meet your own rules (no warnings, signed approvals, ...), and with
+    status_keys in it, the status records beside the folder are checked: not revoked,
+    fresh enough, rescanned. Exits 1 unless every check passes; then the copy in --to is
+    the verified model."""
     paths = cast(_Paths, ctx.obj)
     config: Config | None = None
     secrets = Secrets()
@@ -560,21 +591,34 @@ def verify(
         settings = _settings(ctx, json_out)
         config, secrets = settings.config, settings.secrets
     signer = _signer(public_key, identity, oidc_issuer, config, json_out)
+    rules = None
+    if policy is not None:
+        from lazaret_ml.trust.consumer import PolicyError, load_policy
+
+        try:
+            rules = load_policy(policy)
+        except PolicyError as exc:
+            _fail(str(exc), json_out)
+    status_reader: Reader | None = None
     try:
         parse_location(location)
-        reader = _reader(
-            location,
+        where = (
             region or (config.storage.region if config else None),
             secrets,
             provider or (config.storage.provider if config else "aws"),
         )
+        reader = _reader(location, *where)
+        if rules is not None and rules.checks_status:
+            status_reader = _reader(status_location(location), *where)
     except VerifyError as exc:
         _fail(str(exc), json_out)
     if to is not None and to.exists() and any(to.iterdir()):
         _fail(f"{to} is not empty", json_out)
     with tempfile.TemporaryDirectory(prefix="lazaret-verify-") as scratch:
         target = to if to is not None else Path(scratch)
-        result = verify_promoted(location, reader, signer, target)
+        result = verify_promoted(
+            location, reader, signer, target, rules, status_reader, report_only
+        )
         if to is not None and not result.verified:
             shutil.rmtree(to, ignore_errors=True)  # never leave an unverified copy behind
     if json_out:
@@ -624,13 +668,21 @@ def rescan(
     region: Annotated[
         str | None, typer.Option(help="Region of an s3:// folder. Default: storage.region.")
     ] = None,
+    record: Annotated[
+        bool,
+        typer.Option(
+            "--record",
+            help="Publish the result as a signed status record beside the folder, with "
+            "the status key in LAZARET_STATUS_KEY.",
+        ),
+    ] = False,
     json_out: JsonOption = False,
 ) -> None:
     """Verify a promoted model, then run today's scanners over it again in the sandbox.
 
     Exits 1 if it does not verify, a check fails, or a check raises a finding no approval
-    covered when the model was promoted (findings are compared by identity). The bucket is
-    never changed."""
+    covered when the model was promoted (findings are compared by identity). The promoted
+    folder is never changed; with --record, a new status record is added beside it."""
     from lazaret_ml.trust.rescan import rescan_promoted
 
     settings = _settings(ctx, json_out)
@@ -646,10 +698,30 @@ def rescan(
         )
     except VerifyError as exc:
         _fail(str(exc), json_out)
+    private = os.environ.get(STATUS_KEY_VARIABLE, "") if record else ""
+    if record and not private:
+        _fail(f"--record needs your status key in {STATUS_KEY_VARIABLE}", json_out)
     sandbox = _sandbox(settings)
+    published = ""
     try:
         with tempfile.TemporaryDirectory(prefix="lazaret-rescan-") as work:
             result = rescan_promoted(location, reader, signer, Path(work), config, sandbox)
+            if record and not result.verification.verified:
+                _fail(
+                    "not recorded: the promoted folder did not verify, so there is no "
+                    "verified copy for a status record to describe",
+                    json_out,
+                )
+            if record:
+                published = _publish_status(
+                    location,
+                    settings,
+                    Path(work),
+                    private,
+                    json_out,
+                    rescans=_rescans(result),
+                    verified=result.verification.hashes,
+                )
     finally:
         _close_sandbox(sandbox)
     verification = result.verification
@@ -667,6 +739,7 @@ def rescan(
                 "checks": [c.model_dump(mode="json") for c in result.checks],
                 "scanners": result.scanners,
                 "new_warnings": sorted(new),
+                "status_record": published or None,
             }
         )
     else:
@@ -691,8 +764,170 @@ def rescan(
             )
         else:
             typer.secho("Failed: stop using this model", fg=typer.colors.RED)
+        if published:
+            typer.echo(f"Recorded {published}")
     if result.status is not Status.PASSED:
         raise typer.Exit(1)
+
+
+def _rescans(result: Any) -> list[Any]:  # noqa: ANN401 - trust.rescan.Rescan
+    """The rescan as status-record entries.
+
+    A scanner gets an entry only if it ran, with the verified files it read; one that had
+    no files here is left out, so it can never stand as a clean rescan. Lazaret's own
+    checks (file roles, headers, coverage, ...) are entries of kind ``check``, never
+    evidence that a scanner ran; one that passed with nothing to apply to (its recorded
+    reason says so) is left out too, so it cannot clear an earlier finding. Each entry's result comes from the check's reasons, every
+    fact included: a finding beside an error is a finding, marked incomplete."""
+    from lazaret_ml.runs import Reason
+    from lazaret_ml.steps.scanners import SCANNERS
+    from lazaret_ml.trust.status import Rescan
+
+    if not result.verification.verified:
+        return []
+    scanner_names = {s.name for s in SCANNERS}
+    new = {c.name for c in result.new_warnings()}
+    now = datetime.now(UTC)
+    entries = []
+    for check in result.checks:
+        is_scanner = check.name in scanner_names
+        if is_scanner and check.name not in result.scanners:
+            continue  # it had nothing to scan, so it says nothing
+        if check.status is Status.PASSED and check.reason is Reason.INAPPLICABLE:
+            continue  # it had nothing to apply to, so it says nothing
+        kinds = {kind for kind, _ in check.reasons()}
+        adverse = bool(kinds & {Reason.FINDING, Reason.POLICY})
+        unfinished = bool(kinds - {Reason.FINDING, Reason.POLICY})
+        if check.status is Status.PASSED or (
+            check.status is Status.WARNING and check.name not in new and not unfinished
+        ):
+            outcome = "clean"
+        elif adverse:
+            # Something today's gate would refuse the model for: consumers fail on it.
+            outcome = "finding"
+        else:
+            # A check that did not finish, could not run or was not run proves nothing
+            # either way, by the same reason codes the benchmark scores with.
+            outcome = "error"
+        entries.append(
+            Rescan(
+                scanner=check.name,
+                version=result.scanners.get(check.name, ""),
+                at=now,
+                result=outcome,
+                detail=check.detail[:500],
+                run_id=result.verification.run_id or "",
+                kind="scanner" if is_scanner else "check",
+                scanned=sorted(result.scanned_by.get(check.name, [])) if is_scanner else None,
+                incomplete=(adverse and unfinished) if outcome == "finding" else None,
+            )
+        )
+    return entries
+
+
+def _publish_status(
+    location: str,
+    settings: Settings,
+    work: Path,
+    private: str,
+    json_out: bool,
+    *,
+    revoke: str | None = None,
+    rescans: list[Any] | None = None,
+    verified: dict[str, str] | None = None,
+) -> str:
+    """Add a signed status record beside the promoted folder; returns its key.
+
+    A rescan passes ``verified``, the hashes of the objects it verified and scanned, so
+    the record describes exactly those bytes and nothing is downloaded again. A
+    revocation has no verified copy: it hashes the folder as it is now, since it must
+    work even on a model that no longer verifies."""
+    from lazaret_ml.trust import status
+    from lazaret_ml.trust.bucket import BucketError, make_bucket
+
+    repo_id, commit = parse_location(location)
+    folder = work / "status-source"
+    if verified is not None:
+        hashes = dict(verified)
+    else:
+        try:
+            reader = _reader(
+                location,
+                settings.config.storage.region,
+                settings.secrets,
+                settings.config.storage.provider,
+            )
+            hashes = {k: reader.fetch(k, folder / k) for k in reader.keys()}  # noqa: SIM118 - a Reader, not a dict
+        except (BucketError, OSError) as exc:
+            _fail(f"cannot read {location}: {exc}", json_out)
+    manifest_key = "model/lazaret.cdx.json"
+    if manifest_key not in hashes:
+        _fail(f"{location} has no manifest: nothing to attach a status record to", json_out)
+    files = {
+        k.removeprefix("model/"): v
+        for k, v in hashes.items()
+        if k.startswith("model/") and k not in {manifest_key, "model/lazaret.intoto.json"}
+    }
+    try:
+        bucket = make_bucket(settings.config.storage, settings.secrets)
+        status_reader = _reader(
+            status_location(location),
+            settings.config.storage.region,
+            settings.secrets,
+            settings.config.storage.provider,
+        )
+        made = status.publish(
+            bucket,
+            f"{repo_id}/{commit}{status.STATUS_SUFFIX}/",
+            status_reader,
+            private,
+            work / "status",
+            repo=repo_id,
+            commit=commit,
+            manifest_sha256=hashes[manifest_key],
+            files=files,
+            now=datetime.now(UTC),
+            revoke=revoke,
+            rescans=rescans,
+        )
+    except (BucketError, status.StatusError, VerifyError) as exc:
+        _fail(f"the status record was not written: {exc}", json_out)
+    return f"{repo_id}/{commit}{status.STATUS_SUFFIX}/{status.record_name(made.sequence)}"
+
+
+@app.command()
+def revoke(
+    ctx: typer.Context,
+    location: Annotated[
+        str,
+        typer.Argument(help="Promoted folder: s3:// or file:// ending in <org>/<model>/<commit>/."),
+    ],
+    reason: Annotated[str, typer.Option(help="Why the model must no longer be used.")],
+    json_out: JsonOption = False,
+) -> None:
+    """Revoke a promoted model with a signed status record beside its folder.
+
+    The promoted folder is write-once and stays as it is; verify fails for anyone whose
+    policy trusts your status key. A revocation cannot be taken back. Needs your status
+    key in LAZARET_STATUS_KEY and write access to the trusted bucket."""
+    settings = _settings(ctx, json_out)
+    private = os.environ.get(STATUS_KEY_VARIABLE, "")
+    if not private:
+        _fail(f"revoke needs your status key in {STATUS_KEY_VARIABLE}", json_out)
+    if not reason.strip():
+        _fail("give a reason", json_out)
+    try:
+        parse_location(location)
+    except VerifyError as exc:
+        _fail(str(exc), json_out)
+    with tempfile.TemporaryDirectory(prefix="lazaret-revoke-") as work:
+        key = _publish_status(
+            location, settings, Path(work), private, json_out, revoke=reason.strip()
+        )
+    if json_out:
+        _print_json({"location": location, "revoked": True, "status_record": key})
+    else:
+        typer.secho(f"Revoked: {key}", fg=typer.colors.RED)
 
 
 def _signer(
@@ -724,6 +959,31 @@ def _reader(location: str, region: str | None, secrets: Secrets, provider: Store
     return make_reader(location, region, secrets, provider)
 
 
+@app.command("approver-key")
+def approver_key(
+    out: Annotated[
+        Path, typer.Option(help="Where to write your private key. It must not exist yet.")
+    ],
+) -> None:
+    """Make your own approver key pair, for team mode (approvals.keys).
+
+    The private key is written to --out, readable by you only; keep it off the gate
+    machine and give it only when you approve, in LAZARET_APPROVER_KEY. The public key is
+    printed, for the gate's approvals.keys."""
+    from lazaret_ml.approver_keys import generate
+
+    if out.exists():
+        _fail(f"{out} exists; not overwriting a key", False)
+    private, public = generate()
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(private + "\n")
+    typer.echo(f"Private key written to {out}. Approve with:")
+    typer.echo(f'  LAZARET_APPROVER_KEY="$(cat {out})" lazaret approve ...')
+    typer.echo("Public key, for approvals.keys in lazaret.yaml:")
+    typer.echo(f"  {public}")
+
+
 @app.command()
 def ui(
     ctx: typer.Context,
@@ -736,8 +996,10 @@ def ui(
 ) -> None:
     """Serve a local web page to follow runs, start them and approve or reject them.
 
-    It listens on this machine only. Decisions are made as the --by person, who must
-    be listed in approvals.approvers; without --by the page is read only."""
+    It listens on this machine only. Requests and decisions are made as the --by person,
+    who must be listed in approvals.approvers; without --by the page is read only: it
+    cannot start runs, approve or reject. Nobody signs in: in single-operator mode the
+    name is not checked; in team mode approvals are signed with LAZARET_APPROVER_KEY."""
     from lazaret_ml.ui.server import UiApp, make_server
 
     settings = _settings(ctx, False)
@@ -926,14 +1188,40 @@ def _parse_skip(skip: str | None) -> list[StepId]:
     return cast(list[StepId], names)
 
 
-def _report(run: RunState, settings: Settings, json_out: bool) -> None:
+# Exit statuses of `request` and `status`, by decisions.decision. Errors in the command
+# itself (bad arguments, setup, unreadable state) exit 2.
+EXIT_REFUSED = 1  # failed, stopped or rejected
+EXIT_NEEDS_REVIEW = 3  # with --strict only
+EXIT_WAITING = 4  # with --strict only
+StrictOption = Annotated[
+    bool,
+    typer.Option(
+        "--strict",
+        help="Exit 0 only if the run is promotable or promoted: 3 if it needs sign-off, "
+        "4 if a step is still to run. Failed, stopped or rejected runs exit 1 either way.",
+    ),
+]
+
+
+def _exit_for(found: str, strict: bool) -> None:
+    if found in ("failed", "stopped", "rejected"):
+        raise typer.Exit(EXIT_REFUSED)
+    if strict and found == "needs-review":
+        raise typer.Exit(EXIT_NEEDS_REVIEW)
+    if strict and found == "waiting":
+        raise typer.Exit(EXIT_WAITING)
+
+
+def _report(run: RunState, settings: Settings, json_out: bool) -> str:
+    """Print the run; return its decision (decisions.decision)."""
     approvals = settings.config.approvals
-    blockers = run.promotion_blockers(approvals.required, approvals.approvers)
+    blockers = run.promotion_blockers(approvals.required, approvals.approvers, approvals.keys)
     if run.mode is Mode.TESTING:
         typer.secho(TESTING_WARNING, fg=typer.colors.YELLOW, err=True)
     if json_out:
-        _print_json(decisions.run_report(run, approvals))
-        return
+        report = decisions.run_report(run, approvals)
+        _print_json(report)
+        return str(report["decision"])
 
     commit = run.source.commit or "commit not pinned yet"
     typer.echo(f"Run      {run.run_id}")
@@ -973,6 +1261,8 @@ def _report(run: RunState, settings: Settings, json_out: bool) -> None:
         note = "" if counted else " (not counted: those warnings have changed since)"
         when = f"{approval.at:%Y-%m-%d %H:%M} UTC"
         what = f" for {', '.join(approval.checks)}" if approval.checks else ""
+        if not note and not run.approval_counts(approval, settings.config.approvals.keys):
+            note = " (not counted: no valid signature by this approver's key)"
         typer.echo(f"Approved by {approval.by} at {when}{what}{note}: {approval.reason}")
     if run.rejected:
         typer.secho(
@@ -990,6 +1280,9 @@ def _report(run: RunState, settings: Settings, json_out: bool) -> None:
         typer.echo(f"Promoted to {run.promoted.location}")
     else:
         typer.echo("Promotion: nothing blocks it")
+    found = decisions.decision(run, approvals)
+    typer.echo(f"Decision {found}")
+    return found
 
 
 def _print_json(data: object) -> None:

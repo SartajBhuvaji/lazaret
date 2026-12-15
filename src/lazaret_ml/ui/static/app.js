@@ -99,9 +99,10 @@ async function showList() {
   $("track").hidden = true;
   clear($("hero")).append(
     el("div", { class: "grow" },
-      el("div", { class: "who", text: data.approver ? `Signed in as ${data.approver}` : "Read only: start lazaret ui with --by to approve or reject" }),
+      el("div", { class: "who", text: whoText(data) }),
       el("h1", { text: "Runs" }),
-      el("div", { class: "model", text: "Paste a Hugging Face model above to start one." })));
+      el("div", { class: "model", text: data.approver ? "Paste a Hugging Face model above to start one." : "Read only: runs cannot be started or decided here." })));
+  $("request-form").hidden = !data.approver;
 
   const main = clear($("main"));
   if (data.requests.length) {
@@ -200,7 +201,7 @@ function renderHero(data, steps) {
   } else if (counts.failed && !data.rejected) {
     left.append(el("div", { class: "banner bad", role: "status", text: "Not promotable: a check failed. The run continues so you can see every result." }));
   }
-  const signedOff = data.warnings.length > 0 && data.approvals_counted.length >= data.approvals_required;
+  const signedOff = data.review.complete;  // the gate's own rule, from the server
   const stat = (n, cls, label) => el("div", {}, el("div", { class: "n " + cls, text: n }), label);
   clear($("hero")).append(left, el("div", { class: "stats" },
     el("div", {}, el("div", { class: "n", role: "timer", text: clock(elapsed) }), waiting ? `elapsed, ${clock(waiting)} waiting on review` : "elapsed"),
@@ -224,7 +225,7 @@ function noteFor(step, signedOff) {
 function renderTrack(data, steps) {
   const track = clear($("track"));
   track.hidden = false;
-  const signedOff = data.warnings.length > 0 && data.approvals_counted.length >= data.approvals_required;
+  const signedOff = data.review.complete;  // the gate's own rule, from the server
   STEPS.forEach((id, i) => {
     const step = steps[id];
     const status = step.status;
@@ -421,6 +422,16 @@ function manifestCard(data) {
   return el("section", { class: "card flat" },
     el("div", { class: "card-head" }, el("h2", { text: "Manifest so far" }), el("span", { class: "aside", text: "CycloneDX ML-BOM, signed when promoted" })),
     el("div", { class: "card-body" }, el("table", { class: "kv" }, el("tbody", {}, rows.map(([k, v]) => el("tr", {}, el("th", { scope: "row", text: k }), el("td", { text: v })))))));
+}
+
+// Who decides. Nobody is signed in: the name comes from --by or LAZARET_APPROVER. In
+// single-operator mode it is not checked; in team mode each approval is signed with
+// that person's own key, and the server refuses one without it.
+function whoText(data) {
+  if (!data.approver) return "Read only: start lazaret ui with --by to request, approve or reject";
+  return data.approval_mode === "team"
+    ? `Deciding as ${data.approver} (team mode: approvals are signed with this person's key)`
+    : `Deciding as ${data.approver} (single operator: the name is not checked)`;
 }
 
 // Starting a run.

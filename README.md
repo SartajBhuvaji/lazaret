@@ -114,6 +114,28 @@ Two providers are supported:
 Both ask for a JSON verdict that must match a fixed schema. `REVIEW_MODEL_API_KEY` holds
 the key for whichever provider is set.
 
+The code of a private or gated model is not sent to the review model unless
+`review_private_source: true`. Without it nothing leaves this machine for the review,
+and the check is a warning that a person has to read the code. Set it only when the
+provider's terms allow that model's source to be sent.
+
+## Data flow
+
+What leaves this machine, and what this machine reads from the model repo itself:
+
+| Where | What | When |
+| --- | --- | --- |
+| Hugging Face API, from this machine | the model's file listing, card data and config summary; with `HF_TOKEN` for gated and private models | resolve |
+| Hugging Face, from this machine | small text files, read as text or JSON and never run: `.py` files (searched for kernel loading), config JSON (`*config.json`, `modules.json`, `adapter_config.json`), and the base model's chat templates | resolve, template |
+| Hugging Face, from the sandbox | the files to check, through the egress proxy; gated files through signed links, so the token never enters the sandbox | download |
+| Review model provider | the `.py` files at the pinned commit; for private or gated models only with `review_private_source` | resolve |
+| GPU machine (rented or local) | the promoted file set, and nothing else; no credentials | GPU test |
+| Remote sandbox machine | quarantine, for the CPU steps; no credentials. Destroyed after the rebuild | download to rebuild |
+| Trusted bucket | the promoted files, manifest, provenance and signature | promote |
+
+Everything else is parsed only inside the sandbox. The host never loads a model file;
+the JSON and text it reads in resolve are size-capped and parsed as data.
+
 ## Static scans
 
 Each scanner runs as its own container's program, with no network and quarantine mounted
@@ -646,6 +668,125 @@ is `storage.provider` and `storage.region` from `lazaret.yaml`, or `--provider` 
 It exits 1 unless every check passes. With `--to`, the verified copy is kept there, and
 removed if anything fails.
 
+### Your own policy
+
+The gate decides what it promotes; a consumer can ask for more. Keep a policy file of
+your own and pass it with `--policy`; verify then checks the signed manifest against it,
+after the signature, as a `policy` check:
+
+```yaml
+warnings: routine          # any (default), routine (only checks that could not apply), or none
+forbid_warnings: [resolve/remote-code]
+min_approvers: 2           # distinct approvers recorded for each warning
+signed_approvals: true     # count only approvals whose signature checks against approver_keys
+approver_keys:             # your own copy of the approvers' public keys
+  ana@example.com: "ed25519:..."
+passed_steps: [gpu-test]   # these steps passed, not merely warned
+allowed_kinds: [safetensors, data, docs]
+status_keys: ["ed25519:..."]   # whose status records (revocation, rescans) count
+max_status_age_days: 30        # the newest trusted record must be this recent
+require_rescan: [modelscan]    # a trusted rescan of these exact files by these scanners
+max_rescan_age_days: 30
+```
+
+The policy lives with the consumer, not in the bucket, so nothing promoted can loosen
+it. A manifest from before a rule's data was recorded fails that rule.
+
+`signed_approvals` checks each approval itself. The manifest carries every signed
+approval's statement and signature; verify checks the signature with the key your policy
+holds for that approver, and that the statement names this repo, commit and run, the
+approver it is recorded under, the warning it is counted for, and every finding identity
+the manifest lists for that warning (a signature over some of them, or others, does not
+count). The gate's own `signed: true` is not taken on trust, so `signed_approvals` needs
+`approver_keys`.
+
+With `signed_approvals`, every warning needs at least one verified signature even when
+`min_approvers` is left at 0; `min_approvers` can raise that. A signature that does not
+check, a missing statement or signature, and an approver you hold no key for never
+count, and each person counts once per warning. A model with no warnings needs no
+approval. A policy whose `min_approvers` is more than the people in `approver_keys` is
+refused when it is read, since it could never be met.
+
+### Revocation and status records
+
+A promoted folder is write-once, so it cannot say later that a model was revoked or
+scanned again. Status records do. They sit beside the folder, in
+`<org>/<model>/<commit>.status/`, each a small JSON file with a detached Ed25519 signature,
+numbered `000001.json`, `000002.json`, ... Each names the manifest digest of the promotion
+it is about, so it cannot be moved to another model. Records are written once too: a new
+one takes the next free number, the signature goes up before the record, and a number
+already taken is never overwritten, so two publishers cannot clobber each other.
+
+```bash
+lazaret approver-key --out status.key        # an Ed25519 key pair; give consumers the public key
+export LAZARET_STATUS_KEY="$(cat status.key)"
+lazaret revoke s3://your-bucket/models/org/model/<commit>/ --reason "leaks a key"
+lazaret rescan s3://your-bucket/models/org/model/<commit>/ --record
+```
+
+`revoke` and `rescan --record` need write access to the trusted bucket. A revocation is
+carried into every later record and cannot be taken back.
+
+`rescan --record` writes the record from the copy it verified and scanned: the manifest
+digest and file hashes in it are those of the bytes it checked, and the model is not
+downloaded a second time. A folder that does not verify gets no rescan record. Each check
+is recorded by its reason code: a finding, or a rule today's gate would refuse the model
+by, is `finding`; a check that did not finish, could not run or was not run is `error`.
+`revoke` has no verified copy to go by, since it must also work on a model that no longer
+verifies, so it hashes the folder as it is. A status folder that does not exist yet holds
+no records; one that cannot be listed or read is an error, and nothing is written.
+
+With `status_keys` in your policy, verify adds a `status` check:
+
+| Evidence | Strict (default) | `--report-only` |
+| --- | --- | --- |
+| A trusted record revokes the model (any record, not just the newest) | fails | fails |
+| A trusted rescan of these files found something, required or not, and no later complete clean rescan by that scanner (or that check) cleared it | fails | fails |
+| No record, or the status folder cannot be read | fails | warns |
+| A record not signed by a trusted key, changed, or about another promotion | fails | warns |
+| A record or rescan dated more than five minutes ahead of the verifying clock, or a rescan more than five minutes after its record | fails | warns |
+| The newest trusted record, or a required rescan, is older than the policy allows | fails | warns |
+| No trusted rescan of these exact files by a required scanner | fails | warns |
+| A required scanner's latest rescan did not finish, read files outside this promotion, missed a file it must read, or predates records of what it read | fails | warns |
+| A required scanner has no file here that Lazaret has it read | fails | warns |
+
+A rescan counts only if it lists the same promoted files, with the same hashes, as the
+folder being verified. A record notes, for each scanner, the verified files it read; a
+scanner with nothing to read is left out, and Lazaret's own checks (file roles, headers,
+coverage) are marked as such, so none of them can stand in for a required scanner. A
+check that had nothing to apply to is left out too. A clean scanner entry counts only if
+it lists verified files, each once, and every file the gate has that scanner read: the
+scan step's coverage rule, by file role (ModelAudit reads safetensors, GGUF, ONNX and
+pickle weights; ModelScan and Fickling pickles; gguf-radar GGUF files). A scanner with no
+such file here cannot meet `require_rescan`.
+Records signed before Lazaret noted what each scanner read still verify, but their clean
+rescans no longer meet `require_rescan`: run `lazaret rescan --record` again.
+
+Each finding stays until a later clean rescan by the same scanner, of the same files,
+that counts as above and also read every file the finding's scan read (a finding that
+does not say what it read needs a complete scan). One of Lazaret's own checks clears its
+own earlier finding with a later clean run of that check that finished; it never clears a
+scanner's finding, and a scanner never clears a check's. An error, a partial scan, a
+scanner or check with nothing to apply to, an older-style clean entry, a rescan of other
+files, or one with the same time as the finding clears nothing, and a later finding
+never replaces an earlier one. A revocation is never cleared.
+
+Times must carry a time zone and are compared in UTC. A record and each rescan in it
+may be up to five minutes ahead of the verifying clock, each on its own (exactly five
+minutes is allowed), and a rescan up to five minutes after its record; past that the
+record is wrongly dated and cannot show freshness or clear a finding, though its
+revocations and findings still count.
+`rescan --record` refuses to write a rescan dated after its record. Whoever controls the bucket can hide newer records, a revocation
+included, but only until the newest record left visible is older than
+`max_status_age_days`; without a maximum age a hidden revocation goes unnoticed, so set
+one and publish a record (a rescan, say) more often than that.
+
+Rotating the status key: a new key carries forward only what it signed itself, not the
+old key's revocations. Add the new public key to consumers' `status_keys` beside the old
+one, run `lazaret revoke` again with the new key for every model the old key revoked, and
+only then drop the old key. A consumer that drops it early still fails in strict mode (on
+a record it cannot check), but in `--report-only` mode that is only a warning.
+
 ### What verify proves, and what it does not
 
 `verify` proves that the files are exactly what a Lazaret promote step signed with your
@@ -661,8 +802,12 @@ every step passed or warned. It does not prove more than that:
 - A promoted model had no failed check and every warning signed off. That is not the
   same as safe: each check has limits, described in its own section above, and the
   evaluation below shows what they were tested against.
-- Approvals in the manifest are names, not signatures. See
-  [Approving and rejecting](#approving-and-rejecting).
+- Approvals in the manifest are names unless the gate ran in team mode. In team mode
+  each approval's signed statement is in the manifest, and a policy with
+  `signed_approvals` and your own `approver_keys` checks it independently of the gate.
+  See [Approving and rejecting](#approving-and-rejecting).
+- Without a status policy it says nothing about what happened after promotion: a
+  revocation or a newer rescan is only seen through status records.
 
 So keep the signing key or identity with the promote step only, and treat `verify` as
 proof that the model is the one your gate passed, not as an independent audit.
@@ -785,16 +930,38 @@ lazaret approve <run-id> --check scan/fickling --reason "..." --by you@example.c
 lazaret approve <run-id> --routine --reason "..." --by you@example.com  # checks that could not apply
 lazaret reject <run-id> --reason "..." --by you@example.com    # never promote this run
 lazaret promote <run-id>                          # once nothing blocks it
+lazaret status <run-id> --strict                  # exit 0 only if promotable or promoted
+lazaret approver-key --out ~/.lazaret-approver    # team mode: your own approver key
 ```
 
 Every command takes `--json`.
+
+Step 2 checks the size first: it refuses a run whose files to fetch add up to more than
+`download.max_total_gb` (200 by default), or that has less free disk than
+`download.disk_factor` (2.2) times that total, before anything is fetched. The
+`download` check says how much it fetched. Quarantine is a folder in each run's folder;
+`storage.quarantine_bucket` is not used.
 
 ### Approving and rejecting
 
 `approve` signs off warnings as they are at that moment, and `reject` stops a run from
 ever being promoted; a rejection cannot be undone. Both need a reason, and the person
 deciding (`--by`, or `LAZARET_APPROVER`) must be listed in `approvals.approvers`. Each
-warning needs `approvals.required` sign-offs from different people.
+warning needs `approvals.required` sign-offs from different people, not necessarily the
+same people for every warning.
+
+There are two modes:
+
+- Single operator (no `approvals.keys`, the default): `--by` is a name you give, not a
+  login, and nothing checks it. So `approvals.required` must be 1; a config asking for
+  more without keys is refused.
+- Team: `approvals.keys` lists each approver's Ed25519 public key. Each person makes a
+  key pair with `lazaret approver-key --out FILE`, keeps the private key to themselves,
+  and gives it in `LAZARET_APPROVER_KEY` when they approve. Each approval is signed over
+  the run, its commit, the warnings it covers, the reason and the time, and counts only
+  if the signature checks against that person's listed key. The gate holds public keys
+  only, so the run state key alone cannot make another person's approval count.
+  Rejections are not signed: a rejection can only stop a run.
 
 - Warnings are of two kinds. A routine one is a check that could not apply to this model
   ("not applicable": no base to diff, a GGUF model the GPU test cannot load, ONNX models
@@ -815,20 +982,30 @@ warning needs `approvals.required` sign-offs from different people.
   an older copy of the run cannot remove a decision, two people deciding at the same time
   are both kept, and an entry that is changed or dropped makes the next read fail. A
   running `request` stops at the next step once the run is rejected.
-- Approvals are not authenticated. `--by` is a name you give, not a login, and nothing
-  signs an approval: anyone who can write the run folder and holds the state key can
-  approve under any listed name. `approvals.required` above 1 only helps if those
-  people do not share that access.
+- In single-operator mode anyone who can write the run folder and holds the state key
+  can approve under any listed name. Team mode closes that for approvals, as long as the
+  private keys stay off the gate machine.
 - Approvals and their reasons go into the manifest when the model is promoted, as
-  recorded, not as proof of who gave them.
+  recorded. In team mode the signatures are in the run state with them.
+
+`request` and `status` exit 1 when the run failed, stopped or was rejected, and 0
+otherwise, with the run printed either way; errors in the command itself exit 2. With
+`--strict` they exit 0 only when the run is promotable or promoted: 3 when it needs
+sign-off, 4 when a step is still to run (the GPU test with no provider). The JSON output
+says the same in `decision`: `promoted`, `promotable`, `needs-review`, `waiting`,
+`failed`, `stopped` or `rejected`, and `review` gives the sign-off progress by the
+gate's own rule.
 
 ### Web UI
 
 `lazaret ui --by you@example.com` serves a page at http://127.0.0.1:8321/ to follow runs,
 start new ones from a Hugging Face URL, read each step's checks, see a changed chat
 template side by side with the base model's, and approve the warnings you tick or reject
-the run. It uses the same code as `approve` and `reject`, so the same rules apply. Without
-`--by` the page is read only.
+the run. It uses the same code as `approve` and `reject`, so the same rules apply, and
+it shows sign-off progress as the server works it out. Without `--by` the page is read
+only: it cannot start runs, approve or reject. Nobody signs in to the page; it says who
+it decides as, and in team mode it signs approvals with `LAZARET_APPROVER_KEY` from the
+environment it was started in.
 
 - It listens on a loopback address only and checks the Host header. Anyone who can open
   the page acts as the `--by` person, so do not forward the port.

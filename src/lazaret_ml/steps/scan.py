@@ -113,7 +113,7 @@ class _Activity:
                 Status.FAILED, "; ".join(self.lines[:SHOWN]) + more, reason=Reason.FINDING
             )
         if not self.seen:
-            return _Outcome(Status.PASSED, "nothing ran in the sandbox")
+            return _Outcome(Status.PASSED, "nothing ran in the sandbox", reason=Reason.INAPPLICABLE)
         return _Outcome(Status.PASSED, "nothing unexpected: " + "; ".join(self.seen))
 
 
@@ -204,7 +204,12 @@ def run_scan(
         for scanner in SCANNERS:
             report = _run_scanner(scanner, files, sandbox, quarantine, timeout, activity)
             if report is None:
-                record(scanner.name, _Outcome(Status.PASSED, "no files for this scanner"))
+                record(
+                    scanner.name,
+                    _Outcome(
+                        Status.PASSED, "no files for this scanner", reason=Reason.INAPPLICABLE
+                    ),
+                )
                 continue
             run.scanners[scanner.name] = report.version
             # Only a kept file's partial scan is an error: a left-out file is never
@@ -256,7 +261,11 @@ def _headers(
     ]
     found = [p for p in parts if p is not None]
     if not found:
-        return _Outcome(Status.PASSED, "no safetensors, ONNX or data files")
+        # Passed with nothing to check: the reason says so, for whoever must tell that
+        # apart from a check that did its work (rescan records leave it out).
+        return _Outcome(
+            Status.PASSED, "no safetensors, ONNX or data files", reason=Reason.INAPPLICABLE
+        )
     for status in (Status.FAILED, Status.WARNING):
         bad = [p for p in found if p.status is status]
         if bad:
@@ -464,7 +473,7 @@ def _detonate(
         f.path for f in files if f.kind == "pytorch-pickle" or f.path.endswith(PICKLE_SUFFIXES)
     ]
     if not paths:
-        return _Outcome(Status.PASSED, "no pickle files")
+        return _Outcome(Status.PASSED, "no pickle files", reason=Reason.INAPPLICABLE)
     bad: list[str] = []
     silent: list[str] = []  # no answer: not a finding, still a failure
     unfinished: list[str] = []
