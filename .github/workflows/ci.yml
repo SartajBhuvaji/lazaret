@@ -1,30 +1,87 @@
 name: CI
 
+# Runs on pull requests, on pushes to main, and from the release workflow on the exact
+# commit it is about to tag. scripts/ci_changes.py decides whether the code jobs run:
+#
+# - a pull request that only adds or edits docs/*.md, SECURITY.md or CONTRIBUTING.md
+#   skips them; anything else, a rename or a deletion runs everything;
+# - a push to main skips them when it is the merge of a pull request, because the
+#   release workflow runs this whole workflow on main before tagging; a direct push,
+#   or one whose pull request cannot be confirmed, runs everything;
+# - a call from the release workflow always runs everything.
+#
+# "CI result" passes only when every code job passed, or every one was skipped on
+# purpose. It is the one check to require if branch protection is turned on: skipped
+# jobs never leave a required check waiting.
+#
+# No GitHub cache: the runner fetches packages through its own local package proxy,
+# and runs with and without the pip cache took the same time to set up. Without it, a
+# pull request's cache can never reach the release run either.
+
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to test. The release workflow passes the one it will tag.
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ inputs.ref && format('release-{0}', inputs.ref) || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: What to run
+    runs-on: jog
+    permissions:
+      contents: read
+      pull-requests: read   # which pull request a pushed commit came from
+    outputs:
+      code: ${{ steps.decide.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Decide
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ inputs.ref && 'call' || github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          case "$EVENT" in
+            pull_request) python3 scripts/ci_changes.py pull_request "$BASE" "$HEAD" ;;
+            push) python3 scripts/ci_changes.py push "$SHA" "$REPO" ;;
+            *) python3 scripts/ci_changes.py call ;;
+          esac
+
   lint:
     name: Lint and format
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: jog
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-          cache: pip
 
       - name: Install tox
         run: pip install tox
@@ -36,17 +93,19 @@ jobs:
 
   type:
     name: Types
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: jog
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-          cache: pip
 
       - name: Install tox
         run: pip install tox
@@ -56,6 +115,8 @@ jobs:
 
   test:
     name: Tests on ${{ matrix.python-version }}
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: jog
     strategy:
       fail-fast: false
@@ -66,13 +127,13 @@ jobs:
       # Full history so hatch-vcs can read the tags for the version.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
-          cache: pip
 
       - name: Install tox
         run: pip install tox
@@ -83,17 +144,19 @@ jobs:
 
   sandbox:
     name: Sandbox (Docker + gVisor)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: jog
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-          cache: pip
 
       # Same steps as scripts/setup-wsl-sandbox.sh. Docker is already on the runner.
       - name: Install gVisor and the monitored runtime
@@ -130,17 +193,19 @@ jobs:
 
   build:
     name: Build distributions
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: jog
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-          cache: pip
 
       # Same steps as the release build, so a PR that would break the upload
       # fails here first.
@@ -150,3 +215,52 @@ jobs:
           python -m build --no-isolation
           twine check --strict dist/*
           pip install --no-build-isolation --no-deps .
+
+      # The release hands its files from job to job the same way, with the same
+      # actions; this keeps that path tested on every run. Kept for a day.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  dist:
+    name: Hand over distributions
+    needs: build
+    runs-on: jog
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-dist
+          path: dist/
+
+      # The PyPI upload and the GitHub release expect the wheel and the sdist
+      # directly under dist/.
+      - name: Check the layout
+        run: |
+          find dist -print | sort
+          test "$(find dist -mindepth 1 | wc -l)" -eq 2
+          test "$(find dist -maxdepth 1 -type f -name 'lazaret_ml-*-py3-none-any.whl' | wc -l)" -eq 1
+          test "$(find dist -maxdepth 1 -type f -name 'lazaret_ml-*.tar.gz' | wc -l)" -eq 1
+
+  result:
+    name: CI result
+    needs: [changes, lint, type, test, sandbox, build, dist]
+    if: always()
+    runs-on: jog
+    steps:
+      - name: Check
+        env:
+          CODE: ${{ needs.changes.outputs.code }}
+          CHANGES: ${{ needs.changes.result }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "changes: $CHANGES, code jobs: $CODE, results: $RESULTS"
+          test "$CHANGES" = success || { echo "could not decide what to run"; exit 1; }
+          for result in $RESULTS; do
+            case "$CODE:$result" in
+              true:success|false:success|false:skipped) ;;
+              *) echo "a job ended $result"; exit 1 ;;
+            esac
+          done

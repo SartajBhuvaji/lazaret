@@ -137,7 +137,13 @@ indent-style = "space"
 
 [tool.mypy]
 python_version = "3.11"
-files = ["src", "tests"]
+files = [
+    "src",
+    "tests",
+    "scripts/ci_changes.py",
+    "scripts/release_plan.py",
+    "scripts/push_image.py",
+]
 strict = true
 warn_unreachable = true
 pretty = true

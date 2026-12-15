@@ -65,14 +65,36 @@ Add any of these as well, as many as apply. They do not affect the release.
 
 Every merged PR is a release. When a PR merges into `main`, the release workflow:
 
-1. Runs the full test suite. If it fails, nothing is tagged or uploaded.
-2. Picks the next version from the latest `vX.Y.Z` tag and the PR's label, moves the
-   `Unreleased` changelog entries under it, commits, and tags `vX.Y.Z`.
-3. Builds the wheel and sdist from that tag. The version comes from the tag, so the tag and the
+1. Takes `main` as it is and every PR merged since the last `vX.Y.Z` tag. Two PRs that
+   merge close together go out in one release, with the larger of their labels.
+2. Runs the whole CI workflow on that commit. If any job fails, is skipped or is
+   cancelled, nothing is tagged or uploaded. (CI does not run again for the merge push
+   itself. Direct pushes to `main` still get full CI.)
+3. Picks the next version from the latest `vX.Y.Z` tag and the label, moves the
+   `Unreleased` changelog entries under it, commits, and tags `vX.Y.Z`. If `main` moved
+   in the meantime the job fails before tagging. Check for a newer merge run. If
+   none exists, re-run all jobs to plan and test the current head.
+4. Builds the wheel and sdist from that tag. The version comes from the tag, so the tag and the
    PyPI version always match.
-4. Uploads to PyPI as `lazaret-ml` with trusted publishing (OIDC) and attestations. No PyPI API
+5. Uploads to PyPI as `lazaret-ml` with trusted publishing (OIDC) and attestations. No PyPI API
    token exists anywhere; never add one to the repo or to CI secrets.
-5. Publishes a GitHub release with the same files attached.
+6. Publishes a GitHub release with the same files attached.
+
+If GitHub has not associated a commit with a merged PR after three lookups, the
+plan stops to avoid missing a version label. Retry the plan first. For a confirmed
+direct push, put its full commit SHA in the repository Actions variable
+`RELEASE_DIRECT_COMMITS` (space-separated for multiple commits) and retry the plan.
+Remove those SHAs after release. Never list a merged PR in this variable.
+
+If a release run fails after the tag was pushed, use "Re-run failed jobs", not "Re-run
+all jobs": a full re-run finds `main` already released and does nothing. A pushed
+worker image is never replaced; if the image job is re-run after a rebuild produced a
+different image, it stops, and the version has to be skipped with a new PR.
+
+A PR that only adds or edits `docs/*.md`, `SECURITY.md` or `CONTRIBUTING.md` skips the
+test jobs. A required `CHANGELOG.md` edit still runs full CI because the changelog
+ships in the source distribution. Renames and deletions also run full CI. `CI
+result` is the check that sums up the run.
 
 Put user-visible changes under `## [Unreleased]` in `CHANGELOG.md` as part of
 your PR.

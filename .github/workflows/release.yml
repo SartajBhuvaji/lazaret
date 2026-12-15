@@ -1,13 +1,21 @@
 name: Release
 
-# Runs once, when a PR merges into main. The PR's label decides the bump:
-# major > minor > patch. The PR label check blocks a PR that does not carry
-# exactly one of them, so by the time this runs the label is there.
+# Runs when a PR merges into main, and releases main as it is then:
 #
-#   test -> tag -> image -> build -> pypi -> github-release
+#   plan -> ci -> tag -> image -> build -> pypi -> github-release
 #
-# Each job needs the one before it, so a failing test means nothing is tagged
-# or uploaded, and a GitHub release only exists once PyPI has the same files.
+# plan (scripts/release_plan.py) takes main's head and every PR merged since the
+# last vX.Y.Z tag; the largest version label among them decides the bump
+# (major > minor > patch). Runs are serialized and GitHub keeps only the newest
+# waiting run, so no merged PR is left out and none is released twice: a run that
+# finds main already released does nothing. ci runs the whole CI workflow once, on
+# that exact commit (CI skips its own run for the merge push for that reason). tag
+# adds only the changelog commit on top, and only if main has not moved meanwhile;
+# if it has, fail visibly so a direct push cannot silently strand a release.
+#
+# Each job needs the one before it, so a failed, skipped or cancelled check means
+# nothing is tagged or uploaded, and a GitHub release only exists once PyPI has
+# the same files.
 #
 # PyPI upload and the GitHub release are jobs in this workflow rather than a
 # separate `on: release` workflow: a release created with GITHUB_TOKEN does not
@@ -23,18 +31,21 @@ permissions:
   contents: read
 
 concurrency:
-  group: release
+  group: ${{ github.event.pull_request.merged && 'release' || format('closed-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
-  test:
-    name: Tests on ${{ matrix.python-version }}
+  plan:
+    name: What to release
     if: github.event.pull_request.merged == true
     runs-on: jog
-    strategy:
-      fail-fast: true
-      matrix:
-        python-version: ['3.11', '3.12', '3.13']
+    permissions:
+      contents: read
+      pull-requests: read   # the labels of PRs merged since the last release
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      sha: ${{ steps.plan.outputs.sha }}
+      level: ${{ steps.plan.outputs.level }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,29 +54,42 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: ${{ matrix.python-version }}
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          RELEASE_DIRECT_COMMITS: ${{ vars.RELEASE_DIRECT_COMMITS }}
+          REPO: ${{ github.repository }}
+        run: python3 scripts/release_plan.py "$REPO"
 
-      - name: Install tox
-        run: pip install tox
-
-      - name: Tests
-        run: tox -e py
+  # The whole CI workflow, once, on the commit that will be tagged.
+  ci:
+    name: CI
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
 
   tag:
     name: Bump, tag and push
-    needs: test
+    needs: [plan, ci]
     runs-on: jog
     permissions:
       contents: write
     outputs:
-      version: ${{ steps.version.outputs.current }}
+      version: ${{ steps.push.outputs.version }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ needs.plan.outputs.sha }}
           fetch-depth: 0
           persist-credentials: true
 
@@ -73,29 +97,12 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Pick the bump from the PR label
-        id: bump
-        env:
-          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-        run: |
-          python - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, os
-
-          labels = set(json.loads(os.environ["LABELS"]))
-          for level in ("major", "minor", "patch"):
-              if level in labels:
-                  print(f"level={level}")
-                  break
-          else:
-              raise SystemExit(f"no version label on the PR; found {sorted(labels)}")
-          PY
-
       # The version lives in the git tags, not in pyproject.toml (hatch-vcs reads
       # it at build time). Start from the highest vX.Y.Z tag, or 0.0.0 if none.
       - name: Work out the next version
         id: version
         env:
-          LEVEL: ${{ steps.bump.outputs.level }}
+          LEVEL: ${{ needs.plan.outputs.level }}
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import os, re, subprocess
@@ -110,13 +117,26 @@ jobs:
           ]
           major, minor, patch = max(versions, default=(0, 0, 0))
 
+          # A failed-job retry may follow a successful push whose response
+          # and subsequent remote check both failed. Reuse this run's tag.
+          if versions:
+              latest = f"v{major}.{minor}.{patch}"
+              subject = subprocess.check_output(
+                  ["git", "tag", "--list", latest, "--format=%(contents:subject)"], text=True
+              ).strip()
+              if subject == f"{latest} run {os.environ['GITHUB_RUN_ID']}":
+                  print(f"current={latest[1:]}")
+                  raise SystemExit(0)
+
           level = os.environ["LEVEL"]
           if level == "major":
               major, minor, patch = major + 1, 0, 0
           elif level == "minor":
               minor, patch = minor + 1, 0
-          else:
+          elif level == "patch":
               patch += 1
+          else:
+              raise SystemExit(f"no version level from the plan: {level!r}")
 
           print(f"current={major}.{minor}.{patch}")
           PY
@@ -141,17 +161,48 @@ jobs:
               path.write_text(text)
           PY
 
-      - name: Commit and tag
+      # Publish both refs atomically. On a lost acknowledgement, verify both
+      # remote objects against the local release before allowing uploads.
+      - name: Commit, tag and push
+        id: push
         env:
           VERSION: ${{ steps.version.outputs.current }}
+          TESTED: ${{ needs.plan.outputs.sha }}
         run: |
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add CHANGELOG.md
-          git commit --allow-empty -m "Release v${VERSION}"
-          git tag -a "v${VERSION}" -m "v${VERSION}"
-          git push origin main
-          git push origin "v${VERSION}"
+          set -euo pipefail
+          tag="refs/tags/v$VERSION"
+          read_remote() {
+            refs=$(git ls-remote --exit-code origin refs/heads/main "$tag")
+            now=$(awk '$2 == "refs/heads/main" {print $1}' <<< "$refs")
+            remote_tag=$(awk -v tag="$tag" '$2 == tag {print $1}' <<< "$refs")
+            [[ "$now" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Cannot verify main"; exit 1; }
+          }
+          read_remote
+          if [[ -z "$remote_tag" ]]; then
+            if [[ "$now" != "$TESTED" ]]; then
+              echo "::error::main advanced. Check for a newer release run or re-run all jobs to test the new head."
+              exit 1
+            fi
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add CHANGELOG.md
+            git commit --allow-empty -m "Release v${VERSION}"
+            git tag -a "v${VERSION}" -m "v$VERSION run $GITHUB_RUN_ID"
+            if git push --atomic origin "HEAD:refs/heads/main" "$tag"; then
+              echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            read_remote
+          fi
+          # Either the push lost its acknowledgement or this job was retried.
+          local_tag=$(git rev-parse --verify "$tag")
+          commit=$(git rev-parse --verify "$tag^{commit}")
+          subject=$(git tag --list "v$VERSION" --format='%(contents:subject)')
+          [[ "$subject" == "v$VERSION run $GITHUB_RUN_ID" ]]
+          [[ "$remote_tag" == "$local_tag" && "$now" == "$commit" ]]
+          [[ "$(git rev-parse "$commit^")" == "$TESTED" ]]
+          git diff --quiet "$TESTED" "$commit" -- . ':(exclude)CHANGELOG.md'
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
   # The worker image, built from the tagged code exactly as `lazaret sandbox build`
   # builds it, pushed to GitHub's container registry and signed with Sigstore as this
@@ -160,6 +211,7 @@ jobs:
   image:
     name: Publish the worker image
     needs: tag
+    if: needs.tag.outputs.version != ''
     runs-on: jog
     permissions:
       contents: read
@@ -196,6 +248,9 @@ jobs:
           print(DockerSandbox(SandboxConfig()).build_image())
           PY
 
+      # scripts/push_image.py retries timeouts, rate limits and server errors (three
+      # attempts), stops on anything else, never overwrites a tag that holds another
+      # image, and only reports a digest the registry confirms.
       - name: Push
         id: push
         env:
@@ -207,12 +262,9 @@ jobs:
           repo="ghcr.io/$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')/lazaret-worker"
           echo "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
           docker tag "lazaret-worker:${VERSION}" "${repo}:${VERSION}"
-          docker push "${repo}:${VERSION}"
-          # The image also has a digest under its local name; take the ghcr.io one.
-          pinned=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' \
-            "${repo}:${VERSION}" | grep -m1 "^${repo}@sha256:" || true)
+          python scripts/push_image.py "${repo}:${VERSION}"
+          pinned=$(grep '^image=' "$GITHUB_OUTPUT" | tail -n1 | cut -d= -f2-)
           case "$pinned" in "${repo}@sha256:"*) ;; *) echo "unexpected digest: $pinned"; exit 1;; esac
-          echo "image=${pinned}" >> "$GITHUB_OUTPUT"
 
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
 
@@ -226,7 +278,7 @@ jobs:
 
   build:
     name: Build distributions
-    needs: [tag, image]
+    needs: [plan, tag, image]
     runs-on: jog
 
     steps:
@@ -239,6 +291,15 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+
+      # The tag must be the commit CI tested plus the changelog commit, nothing else.
+      - name: Check the tag is the tested commit
+        env:
+          TESTED: ${{ needs.plan.outputs.sha }}
+          VERSION: ${{ needs.tag.outputs.version }}
+        run: |
+          test "$(git rev-parse "v${VERSION}^")" = "$TESTED"
+          git diff --quiet "$TESTED" "v${VERSION}" -- . ':(exclude)CHANGELOG.md'
 
       # Untracked, so the version stays exactly the tag.
       - name: Record the published image
@@ -260,10 +321,10 @@ jobs:
           ls dist
           test -f "dist/lazaret_ml-${VERSION}-py3-none-any.whl"
           test -f "dist/lazaret_ml-${VERSION}.tar.gz"
-          test "$(ls dist | wc -l)" -eq 2
+          test "$(find dist -mindepth 1 -maxdepth 1 | wc -l)" -eq 2
           unzip -p "dist/lazaret_ml-${VERSION}-py3-none-any.whl" lazaret_ml/data/worker-image.txt
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
           path: dist/
@@ -283,7 +344,7 @@ jobs:
       id-token: write    # OIDC token for trusted publishing; no API token exists
 
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
@@ -302,7 +363,7 @@ jobs:
       contents: write
 
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
