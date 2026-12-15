@@ -60,6 +60,7 @@ from lazaret_ml.trust.verify import (
     VerifyError,
     make_reader,
     parse_location,
+    status_location,
     verify_promoted,
 )
 
@@ -80,6 +81,7 @@ STATUS_COLORS = {
 # Who is approving or rejecting, when --by is not given.
 APPROVER_VARIABLE = "LAZARET_APPROVER"
 APPROVER_KEY_VARIABLE = "LAZARET_APPROVER_KEY"  # approver_keys.KEY_ENV
+STATUS_KEY_VARIABLE = "LAZARET_STATUS_KEY"  # trust.status.KEY_ENV
 
 app = typer.Typer(
     help="Gate Hugging Face models before they reach the trusted bucket.",
@@ -564,14 +566,24 @@ def verify(
         Path | None,
         typer.Option(help="Your own policy (YAML) the signed manifest must also meet."),
     ] = None,
+    report_only: Annotated[
+        bool,
+        typer.Option(
+            "--report-only",
+            help="Missing, unverifiable or stale status records warn instead of failing. "
+            "A trusted revocation still fails.",
+        ),
+    ] = False,
     json_out: JsonOption = False,
 ) -> None:
     """Download a promoted model and check its marker, hashes, signature and manifest.
 
     The signer comes from the options, or else from signing.public_key_file or
     signing.identity and signing.oidc_issuer in the config. With --policy, the signed
-    manifest must also meet your own rules (no warnings, signed approvals, ...). Exits 1
-    unless every check passes; then the copy in --to is the verified model."""
+    manifest must also meet your own rules (no warnings, signed approvals, ...), and with
+    status_keys in it, the status records beside the folder are checked: not revoked,
+    fresh enough, rescanned. Exits 1 unless every check passes; then the copy in --to is
+    the verified model."""
     paths = cast(_Paths, ctx.obj)
     config: Config | None = None
     secrets = Secrets()
@@ -587,21 +599,26 @@ def verify(
             rules = load_policy(policy)
         except PolicyError as exc:
             _fail(str(exc), json_out)
+    status_reader: Reader | None = None
     try:
         parse_location(location)
-        reader = _reader(
-            location,
+        where = (
             region or (config.storage.region if config else None),
             secrets,
             provider or (config.storage.provider if config else "aws"),
         )
+        reader = _reader(location, *where)
+        if rules is not None and rules.checks_status:
+            status_reader = _reader(status_location(location), *where)
     except VerifyError as exc:
         _fail(str(exc), json_out)
     if to is not None and to.exists() and any(to.iterdir()):
         _fail(f"{to} is not empty", json_out)
     with tempfile.TemporaryDirectory(prefix="lazaret-verify-") as scratch:
         target = to if to is not None else Path(scratch)
-        result = verify_promoted(location, reader, signer, target, rules)
+        result = verify_promoted(
+            location, reader, signer, target, rules, status_reader, report_only
+        )
         if to is not None and not result.verified:
             shutil.rmtree(to, ignore_errors=True)  # never leave an unverified copy behind
     if json_out:
@@ -651,13 +668,21 @@ def rescan(
     region: Annotated[
         str | None, typer.Option(help="Region of an s3:// folder. Default: storage.region.")
     ] = None,
+    record: Annotated[
+        bool,
+        typer.Option(
+            "--record",
+            help="Publish the result as a signed status record beside the folder, with "
+            "the status key in LAZARET_STATUS_KEY.",
+        ),
+    ] = False,
     json_out: JsonOption = False,
 ) -> None:
     """Verify a promoted model, then run today's scanners over it again in the sandbox.
 
     Exits 1 if it does not verify, a check fails, or a check raises a finding no approval
-    covered when the model was promoted (findings are compared by identity). The bucket is
-    never changed."""
+    covered when the model was promoted (findings are compared by identity). The promoted
+    folder is never changed; with --record, a new status record is added beside it."""
     from lazaret_ml.trust.rescan import rescan_promoted
 
     settings = _settings(ctx, json_out)
@@ -673,10 +698,18 @@ def rescan(
         )
     except VerifyError as exc:
         _fail(str(exc), json_out)
+    private = os.environ.get(STATUS_KEY_VARIABLE, "") if record else ""
+    if record and not private:
+        _fail(f"--record needs your status key in {STATUS_KEY_VARIABLE}", json_out)
     sandbox = _sandbox(settings)
+    published = ""
     try:
         with tempfile.TemporaryDirectory(prefix="lazaret-rescan-") as work:
             result = rescan_promoted(location, reader, signer, Path(work), config, sandbox)
+            if record:
+                published = _publish_status(
+                    location, settings, Path(work), private, json_out, rescans=_rescans(result)
+                )
     finally:
         _close_sandbox(sandbox)
     verification = result.verification
@@ -694,6 +727,7 @@ def rescan(
                 "checks": [c.model_dump(mode="json") for c in result.checks],
                 "scanners": result.scanners,
                 "new_warnings": sorted(new),
+                "status_record": published or None,
             }
         )
     else:
@@ -718,8 +752,143 @@ def rescan(
             )
         else:
             typer.secho("Failed: stop using this model", fg=typer.colors.RED)
+        if published:
+            typer.echo(f"Recorded {published}")
     if result.status is not Status.PASSED:
         raise typer.Exit(1)
+
+
+def _rescans(result: Any) -> list[Any]:  # noqa: ANN401 - trust.rescan.Rescan
+    """The rescan as status-record entries, one per scan check."""
+    from lazaret_ml.runs import Reason
+    from lazaret_ml.trust.status import Rescan
+
+    if not result.verification.verified:
+        return []
+    new = {c.name for c in result.new_warnings()}
+    now = datetime.now(UTC)
+    entries = []
+    for check in result.checks:
+        if check.status is Status.PASSED or (
+            check.status is Status.WARNING and check.name not in new
+        ):
+            outcome = "clean"
+        elif check.status is Status.FAILED and check.why() in {
+            Reason.SETUP,
+            Reason.SCANNER_ERROR,
+            Reason.NOT_RUN,
+            Reason.COVERAGE,
+        }:
+            outcome = "error"
+        else:
+            outcome = "finding"
+        entries.append(
+            Rescan(
+                scanner=check.name,
+                version=result.scanners.get(check.name, ""),
+                at=now,
+                result=outcome,
+                detail=check.detail[:500],
+                run_id=result.verification.run_id or "",
+            )
+        )
+    return entries
+
+
+def _publish_status(
+    location: str,
+    settings: Settings,
+    work: Path,
+    private: str,
+    json_out: bool,
+    *,
+    revoke: str | None = None,
+    rescans: list[Any] | None = None,
+) -> str:
+    """Add a signed status record beside the promoted folder; returns its key."""
+    from lazaret_ml.trust import status
+    from lazaret_ml.trust.bucket import BucketError, make_bucket
+
+    repo_id, commit = parse_location(location)
+    folder = work / "status-source"
+    try:
+        reader = _reader(
+            location,
+            settings.config.storage.region,
+            settings.secrets,
+            settings.config.storage.provider,
+        )
+        hashes = {k: reader.fetch(k, folder / k) for k in reader.keys()}  # noqa: SIM118 - a Reader, not a dict
+    except (BucketError, OSError) as exc:
+        _fail(f"cannot read {location}: {exc}", json_out)
+    manifest_key = "model/lazaret.cdx.json"
+    if manifest_key not in hashes:
+        _fail(f"{location} has no manifest: nothing to attach a status record to", json_out)
+    files = {
+        k.removeprefix("model/"): v
+        for k, v in hashes.items()
+        if k.startswith("model/") and k not in {manifest_key, "model/lazaret.intoto.json"}
+    }
+    try:
+        bucket = make_bucket(settings.config.storage, settings.secrets)
+        status_reader = _reader(
+            status_location(location),
+            settings.config.storage.region,
+            settings.secrets,
+            settings.config.storage.provider,
+        )
+        made = status.publish(
+            bucket,
+            f"{repo_id}/{commit}{status.STATUS_SUFFIX}/",
+            status_reader,
+            private,
+            work / "status",
+            repo=repo_id,
+            commit=commit,
+            manifest_sha256=hashes[manifest_key],
+            files=files,
+            now=datetime.now(UTC),
+            revoke=revoke,
+            rescans=rescans,
+        )
+    except (BucketError, status.StatusError, VerifyError) as exc:
+        _fail(f"the status record was not written: {exc}", json_out)
+    return f"{repo_id}/{commit}{status.STATUS_SUFFIX}/{status.record_name(made.sequence)}"
+
+
+@app.command()
+def revoke(
+    ctx: typer.Context,
+    location: Annotated[
+        str,
+        typer.Argument(help="Promoted folder: s3:// or file:// ending in <org>/<model>/<commit>/."),
+    ],
+    reason: Annotated[str, typer.Option(help="Why the model must no longer be used.")],
+    json_out: JsonOption = False,
+) -> None:
+    """Revoke a promoted model with a signed status record beside its folder.
+
+    The promoted folder is write-once and stays as it is; verify fails for anyone whose
+    policy trusts your status key. A revocation cannot be taken back. Needs your status
+    key in LAZARET_STATUS_KEY and write access to the trusted bucket."""
+    settings = _settings(ctx, json_out)
+    private = os.environ.get(STATUS_KEY_VARIABLE, "")
+    if not private:
+        _fail(f"revoke needs your status key in {STATUS_KEY_VARIABLE}", json_out)
+    if not reason.strip():
+        _fail("give a reason", json_out)
+    try:
+        parse_location(location)
+    except VerifyError as exc:
+        _fail(str(exc), json_out)
+    with tempfile.TemporaryDirectory(prefix="lazaret-revoke-") as work:
+        key = _publish_status(
+            location, settings, Path(work), private, json_out, revoke=reason.strip()
+        )
+    if json_out:
+        _print_json({"location": location, "revoked": True, "status_record": key})
+    else:
+        typer.secho(f"Revoked: {key}", fg=typer.colors.RED)
 
 
 def _signer(

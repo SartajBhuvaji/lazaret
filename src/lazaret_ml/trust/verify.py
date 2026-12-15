@@ -18,6 +18,20 @@ read-only access, downloads it, and checks:
 
 A check that cannot run (no key configured, an unreadable bucket) is failed. Every check
 that can run does, so all problems show at once.
+
+With a consumer policy two more checks can run, both read only from a folder whose
+signature verified:
+
+- ``policy``: the signed manifest meets the consumer's own rules (trust.consumer).
+- ``status``: with ``status_keys`` in the policy, the status records beside the folder
+  (trust.status). A revocation, or a rescan that found something, signed by a trusted key
+  always fails. Evidence that is missing, unreadable, unverifiable or too old fails in
+  strict mode (the default) and is a warning in report-only mode.
+
+What verify proves: these bytes are what the gate promoted for this repo and commit,
+signed by the expected signer, and the signed records say how they were checked. It does
+not prove the model is safe, that the gate's checks were enough, or that nothing newer was
+published about it than the records it can see.
 """
 
 from __future__ import annotations
@@ -25,15 +39,17 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from lazaret_ml.config import Secrets
 from lazaret_ml.providers import StoreProvider, read_client
 from lazaret_ml.runs import STEP_IDS, Check, Status
-from lazaret_ml.trust import consumer, provenance
+from lazaret_ml.trust import consumer, provenance, status
 from lazaret_ml.trust.bucket import BucketError, bucket_and_prefix, file_path
 from lazaret_ml.trust.consumer import ConsumerPolicy
 
@@ -49,6 +65,7 @@ MAX_OBJECTS = 10_000
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _LOCATION = re.compile(r"(?P<repo>[\w.-]+/[\w.-]+)/(?P<commit>[0-9a-f]{40})/?$")
+_RECORD = re.compile(r"[0-9]{6}\.json")
 
 
 class VerifyError(Exception):
@@ -76,13 +93,21 @@ class Verification:
     commit: str
     checks: list[Check] = field(default_factory=list)
     run_id: str | None = None
+    report_only: bool = False
 
     @property
     def verified(self) -> bool:
-        """Every check ran and passed: :data:`CHECKS`, and ``policy`` when one was given."""
+        """Every check ran and passed: :data:`CHECKS`, then ``policy`` and ``status`` when
+        a policy asked for them. In report-only mode ``status`` may also warn."""
         names = [c.name for c in self.checks]
-        expected = [*CHECKS, "policy"] if "policy" in names else list(CHECKS)
-        return names == expected and all(c.status is Status.PASSED for c in self.checks)
+        expected = list(CHECKS) + [n for n in ("policy", "status") if n in names]
+
+        def ok(check: Check) -> bool:
+            if check.status is Status.PASSED:
+                return True
+            return self.report_only and check.name == "status" and check.status is Status.WARNING
+
+        return names == expected and all(ok(c) for c in self.checks)
 
 
 class Reader(Protocol):
@@ -170,6 +195,12 @@ def parse_location(location: str) -> tuple[str, str]:
     return found["repo"], found["commit"]
 
 
+def status_location(location: str) -> str:
+    """Where the status records of the promoted folder at ``location`` are."""
+    _, commit = parse_location(location)
+    return location.rstrip("/")[: -len(commit)] + commit + status.STATUS_SUFFIX + "/"
+
+
 def make_reader(
     location: str, region: str | None, secrets: Secrets, provider: StoreProvider = "aws"
 ) -> Reader:
@@ -198,11 +229,17 @@ def verify_promoted(
     signer: Signer | None,
     target: Path,
     policy: ConsumerPolicy | None = None,
+    status_reader: Reader | None = None,
+    report_only: bool = False,
+    now: datetime | None = None,
 ) -> Verification:
     """Download the folder at ``location`` into ``target`` (empty) and check it. With a
-    consumer ``policy``, a ``policy`` check is added, read from the signed manifest."""
+    consumer ``policy``, a ``policy`` check is added, read from the signed manifest, and
+    with its ``status_keys`` a ``status`` check, read through ``status_reader``."""
     repo_id, commit = parse_location(location)
-    result = Verification(location=location, repo_id=repo_id, commit=commit)
+    result = Verification(
+        location=location, repo_id=repo_id, commit=commit, report_only=report_only
+    )
 
     def record(name: str, problems: list[str], passed: str) -> None:
         detail = "; ".join(problems[:5]) + (
@@ -276,9 +313,143 @@ def verify_promoted(
         if not signed:
             record("policy", ["not run: the signature did not verify"], "")
         else:
-            problems = consumer.check(policy, model_dir / MANIFEST)
+            problems = consumer.check(policy, model_dir / MANIFEST, repo_id, commit)
             record("policy", problems, "the manifest meets the consumer policy")
+        if policy.checks_status:
+            manifest_key = f"{MODEL_DIR}/{MANIFEST}"
+            if not signed or manifest_key not in hashes:
+                record("status", ["not run: the signature did not verify"], "")
+            else:
+                promoted_files = {
+                    k: v
+                    for k, v in model_files.items()
+                    if k not in {MANIFEST, provenance.FILE_NAME}
+                }
+                with tempfile.TemporaryDirectory(prefix="lazaret-status-") as scratch:
+                    hard, soft, summary = check_status(
+                        status_reader,
+                        Path(scratch),
+                        repo_id,
+                        commit,
+                        hashes[manifest_key],
+                        promoted_files,
+                        policy,
+                        now or datetime.now(UTC),
+                    )
+                if hard or (soft and not report_only):
+                    record("status", hard + soft, "")
+                elif soft:
+                    result.checks.append(
+                        Check(
+                            name="status",
+                            status=Status.WARNING,
+                            detail="report only: " + "; ".join(soft[:5]),
+                        )
+                    )
+                else:
+                    record("status", [], summary)
     return result
+
+
+def check_status(
+    reader: Reader | None,
+    target: Path,
+    repo_id: str,
+    commit: str,
+    manifest_sha256: str,
+    promoted_files: dict[str, str],
+    policy: ConsumerPolicy,
+    now: datetime,
+) -> tuple[list[str], list[str], str]:
+    """(problems that always fail, problems report-only mode only warns about, summary).
+
+    A revocation in any record signed by a trusted key fails, so a later record cannot
+    take it back; so does a trusted rescan that found something. Evidence that is missing,
+    unreadable, unverifiable or too old is the second kind."""
+    if reader is None:
+        return [], ["no status location to read"], ""
+    try:
+        keys = reader.keys()
+    except (BucketError, OSError) as exc:
+        if isinstance(reader, FileReader) and not reader.root.exists():
+            return [], ["no status record"], ""
+        return [], [f"status records unavailable: {exc}"], ""
+    names = sorted((k for k in keys if _RECORD.fullmatch(k)), reverse=True)
+    if len(names) > status.MAX_RECORDS:
+        return [], [f"more than {status.MAX_RECORDS} status records"], ""
+    if not names:
+        return [], ["no status record"], ""
+    soft: list[str] = []
+    trusted: list[tuple[str, status.StatusRecord]] = []
+    for name in names:
+        try:
+            reader.fetch(name, target / name)
+            reader.fetch(f"{name}.sig", target / f"{name}.sig")
+        except (BucketError, OSError) as exc:
+            soft.append(f"{name}: unreadable: {exc}")
+            continue
+        data = (target / name).read_bytes()
+        if (
+            status.signed_by(data, (target / f"{name}.sig").read_bytes(), policy.status_keys)
+            is None
+        ):
+            soft.append(f"{name}: not signed by a trusted status key")
+            continue
+        try:
+            found = status.parse(data)
+        except status.StatusError as exc:
+            soft.append(f"{name}: {exc}")
+            continue
+        if status.record_name(found.sequence) != name:
+            soft.append(f"{name}: names sequence {found.sequence}")
+            continue
+        if (found.repo, found.commit, found.manifest_sha256) != (repo_id, commit, manifest_sha256):
+            soft.append(f"{name}: about another promotion")
+            continue
+        trusted.append((name, found))
+    if not trusted:
+        return [], soft, ""
+    hard = [
+        f"revoked by {name} at {found.issued_at.isoformat()}: {found.reason or 'no reason given'}"
+        for name, found in trusted
+        if found.revoked
+    ]
+    name, newest = trusted[0]
+    old = status.age(newest, now)
+    if policy.max_status_age_days is not None and old > timedelta(days=policy.max_status_age_days):
+        soft.append(
+            f"the newest trusted status record ({name}) is {old.days} day(s) old; the policy "
+            f"allows {policy.max_status_age_days}"
+        )
+    latest: dict[str, status.Rescan] = {}
+    for _, found in reversed(trusted):  # oldest first: on equal times the later one wins
+        if found.files != promoted_files:
+            continue  # rescans of other bytes say nothing about these
+        for rescan in found.rescans:
+            if rescan.scanner not in latest or rescan.at >= latest[rescan.scanner].at:
+                latest[rescan.scanner] = rescan
+    for scanner in policy.require_rescan:
+        if scanner not in latest:
+            soft.append(f"no trusted rescan by {scanner} of these files")
+            continue
+        rescan = latest[scanner]
+        if rescan.result == "finding":
+            hard.append(f"the rescan by {scanner} found: {rescan.detail or 'a finding'}")
+        elif rescan.result == "error":
+            soft.append(f"the rescan by {scanner} did not complete: {rescan.detail}")
+        since = now - rescan.at.astimezone(UTC)
+        if policy.max_rescan_age_days is not None and since > timedelta(
+            days=policy.max_rescan_age_days
+        ):
+            soft.append(
+                f"the rescan by {scanner} is {since.days} day(s) old; the policy allows "
+                f"{policy.max_rescan_age_days}"
+            )
+    summary = (
+        f"{len(trusted)} trusted record(s), newest {name} from {newest.issued_at.date()}, "
+        "not revoked"
+    )
+    return hard, soft, summary
 
 
 def _check_provenance(path: Path, repo_id: str, commit: str, files: dict[str, str]) -> list[str]:

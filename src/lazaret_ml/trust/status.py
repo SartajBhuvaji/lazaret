@@ -1,0 +1,215 @@
+"""Trust status: what became known about a promoted model after it was promoted.
+
+A promoted commit folder is write-once, so it cannot say later that the model was
+revoked, or that it was scanned again with newer scanners. A status record does. It is a
+small JSON document about one promotion, signed with an Ed25519 status key, kept beside
+the commit folder::
+
+    <org>/<model>/<commit>/            the promoted model (write-once)
+    <org>/<model>/<commit>.status/     its status records
+        000001.json  000001.json.sig
+        000002.json  000002.json.sig   ...
+
+Records are never replaced either: a newer record takes the next sequence number, and a
+record is written only where no object is, so two publishers cannot overwrite each
+other. Each record names the manifest digest of the promotion it is about, so it cannot
+be moved to another model or another promotion of the same commit.
+
+What a record proves, and what it does not:
+
+- It was signed by a holder of a status key the consumer chose to trust (never a key read
+  from the bucket). The consumer decides whose word counts.
+- It is about exactly this promotion (repo, commit, manifest digest).
+- Rescans in it were run on files with these hashes, by these scanner versions, at
+  these times. That a scanner found nothing is not proof the files are safe.
+- Freshness: a record older than the consumer's ``max_status_age_days`` is expired. Whoever
+  controls the bucket can hide newer records, a revocation included, but only until the
+  newest record they leave visible expires. Without a maximum age, a hidden revocation is
+  undetectable; that is why strict mode needs one.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from lazaret_ml import approver_keys
+from lazaret_ml.trust.bucket import BucketError
+
+if TYPE_CHECKING:
+    from lazaret_ml.trust.bucket import Bucket
+    from lazaret_ml.trust.verify import Reader
+
+SCHEMA = 1
+STATUS_SUFFIX = ".status"
+KEY_ENV = "LAZARET_STATUS_KEY"
+MAX_RECORDS = 10_000
+_NUMBERED = re.compile(r"([0-9]{6})\.json(\.sig)?")
+
+
+class StatusError(ValueError):
+    pass
+
+
+class Rescan(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    scanner: str
+    version: str = ""
+    at: datetime
+    result: Literal["clean", "finding", "error"]
+    detail: str = ""
+    run_id: str = ""  # the run that rescanned
+
+
+class StatusRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+    schema_version: int = Field(default=SCHEMA, alias="schema")
+    repo: str
+    commit: str
+    manifest_sha256: str
+    sequence: int = Field(ge=1)
+    issued_at: datetime
+    revoked: bool = False
+    reason: str = ""
+    # The promoted files the rescans read, path -> sha256: the artifact they are bound to.
+    files: dict[str, str] = Field(default_factory=dict)
+    rescans: list[Rescan] = Field(default_factory=list)
+
+    def canonical(self) -> bytes:
+        body = self.model_dump(mode="json", by_alias=True)
+        return json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+
+
+def record_name(sequence: int) -> str:
+    return f"{sequence:06d}.json"
+
+
+def sign(record: StatusRecord, private: str) -> str:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    raw = approver_keys._raw(private.strip(), approver_keys.PRIVATE_PREFIX)
+    return base64.b64encode(
+        Ed25519PrivateKey.from_private_bytes(raw).sign(record.canonical())
+    ).decode()
+
+
+def signed_by(data: bytes, signature: bytes, keys: list[str]) -> str | None:
+    """The trusted key that signed ``data``, or None."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    try:
+        sig = base64.b64decode(signature.strip(), validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    for key in keys:
+        try:
+            public = Ed25519PublicKey.from_public_bytes(
+                approver_keys._raw(key, approver_keys.PUBLIC_PREFIX)
+            )
+            public.verify(sig, data)
+        except (approver_keys.ApproverKeyError, InvalidSignature, ValueError):
+            continue
+        return key
+    return None
+
+
+def parse(data: bytes) -> StatusRecord:
+    try:
+        record = StatusRecord.model_validate_json(data)
+    except ValidationError as exc:
+        raise StatusError(f"not a status record: {exc.error_count()} problem(s)") from None
+    if record.canonical() != data.strip():
+        raise StatusError("not in canonical form")
+    return record
+
+
+def age(record: StatusRecord, now: datetime) -> timedelta:
+    return now - record.issued_at.astimezone(UTC)
+
+
+def publish(
+    bucket: Bucket,
+    prefix: str,
+    reader: Reader,
+    private: str,
+    work: Path,
+    *,
+    repo: str,
+    commit: str,
+    manifest_sha256: str,
+    files: dict[str, str],
+    now: datetime,
+    revoke: str | None = None,
+    rescans: list[Rescan] | None = None,
+) -> StatusRecord:
+    """Write the next status record under ``prefix`` (``<repo>/<commit>.status/``).
+
+    It carries forward the newest record this key signed for the same promotion: a
+    revocation stays (there is no un-revoke), and earlier rescans of the same files stay.
+    The signature goes up first and the record last, each only where no object is, so a
+    record is never visible without its signature and never replaces another. A number
+    taken by anything, even a signature left by a crashed attempt, is skipped. Raises
+    StatusError or BucketError; a clash with another publisher is an error to retry, not
+    something to overwrite."""
+    try:
+        own = approver_keys.public_of(private)
+    except approver_keys.ApproverKeyError as exc:
+        raise StatusError(f"the status key: {exc}") from None
+    try:
+        names = reader.keys()
+    except BucketError:
+        names = []  # no records yet: a store says so by an empty or missing folder
+    taken = sorted({int(m[1]) for n in names if (m := _NUMBERED.fullmatch(n))}, reverse=True)
+    previous: StatusRecord | None = None
+    for number in taken:
+        name = record_name(number)
+        if name not in names or f"{name}.sig" not in names:
+            continue
+        try:
+            reader.fetch(name, work / name)
+            reader.fetch(f"{name}.sig", work / f"{name}.sig")
+        except (BucketError, OSError):
+            continue
+        data = (work / name).read_bytes()
+        if signed_by(data, (work / f"{name}.sig").read_bytes(), [own]) is None:
+            continue
+        try:
+            found = parse(data)
+        except StatusError:
+            continue
+        if (found.repo, found.commit, found.manifest_sha256) == (repo, commit, manifest_sha256):
+            previous = found
+            break
+    kept = [r for r in previous.rescans] if previous and previous.files == files else []
+    record = StatusRecord(
+        repo=repo,
+        commit=commit,
+        manifest_sha256=manifest_sha256,
+        sequence=(taken[0] + 1) if taken else 1,
+        issued_at=now,
+        revoked=bool(revoke) or bool(previous and previous.revoked),
+        reason=revoke or (previous.reason if previous else ""),
+        files=files,
+        rescans=[*kept, *(rescans or [])],
+    )
+    name = record_name(record.sequence)
+    body = record.canonical()
+    signature = sign(record, private).encode()
+    out = work / "publish"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / name).write_bytes(body)
+    (out / f"{name}.sig").write_bytes(signature)
+    bucket.put(prefix + f"{name}.sig", out / f"{name}.sig", hashlib.sha256(signature).hexdigest())
+    bucket.put(prefix + name, out / name, hashlib.sha256(body).hexdigest())
+    return record
