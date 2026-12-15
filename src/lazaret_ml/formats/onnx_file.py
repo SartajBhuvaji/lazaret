@@ -18,6 +18,12 @@ and refuses anything it does not understand:
   ``com.microsoft`` (onnxruntime's built-in contrib ops) is a warning; anything else is
   a custom op, which needs a native library to run, and fails. So does a node whose
   domain the model does not import;
+- operators in a standard domain: each must exist in the ONNX standard at the opset the
+  model imports, from a fixed table (``data/onnx_ops.json``, built from the pinned onnx
+  by ``scripts/onnx-ops.py``). An operator onnxruntime runs in the standard domain
+  though the standard does not define it there (``SimplifiedLayerNormalization``, or
+  ``LayerNormalization`` before opset 17) is a warning, like contrib ops. Any other
+  operator fails, and so does an opset newer than the table;
 - every tensor: a known data type, non-negative dims, and data that is exactly the size
   its shape says, in exactly one place;
 - external data: ``location`` must be a plain relative path that stays inside the model
@@ -35,12 +41,15 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import math
 import mmap
 import posixpath
 import struct
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from functools import cache
+from importlib.resources import files as package_files
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +68,36 @@ EXTERNAL_KEYS = frozenset({"location", "offset", "length", "checksum"})
 SHOWN = 5
 
 R = True  # repeated
+
+
+@dataclass(frozen=True)
+class OpTable:
+    """Operators by domain, from ``data/onnx_ops.json``."""
+
+    max_opset: Mapping[str, int]
+    standard: Mapping[str, Mapping[str, int]]  # domain -> op -> first opset version
+    runtime: Mapping[str, tuple[int, int | None]]  # onnxruntime op -> opset range
+
+    def kind(self, domain: str, op: str, version: int) -> str:
+        """``standard``, ``runtime`` (onnxruntime only) or ``unknown``."""
+        since = self.standard.get(domain, {}).get(op)
+        if since is not None and since <= version:
+            return "standard"
+        span = self.runtime.get(op) if domain == "" else None
+        if span is not None and span[0] <= version and (span[1] is None or version <= span[1]):
+            return "runtime"
+        return "unknown"
+
+
+@cache
+def op_table() -> OpTable:
+    data = json.loads(package_files("lazaret_ml.data").joinpath("onnx_ops.json").read_text())
+    return OpTable(
+        max_opset=data["max_opset"],
+        standard=data["standard"],
+        runtime={op: (span[0], span[1]) for op, span in data["runtime"].items()},
+    )
+
 
 # The ONNX schema (onnx-ml.proto, IR version 14, onnx 1.23): field number -> (name, type, repeated).
 # A type is a scalar ("int64", "int32", "uint64", "enum", "float", "double", "string",
@@ -496,6 +535,7 @@ class Report:
     warnings: list[str] = field(default_factory=list)
     tensors: list[Tensor] = field(default_factory=list)
     contrib_ops: set[str] = field(default_factory=set)
+    runtime_ops: set[str] = field(default_factory=set)
     unused: list[str] = field(default_factory=list)
     hidden: dict[str, int] = field(default_factory=dict)  # external file -> unused bytes
     nodes: int = 0
@@ -561,10 +601,18 @@ class _Checker:
                 f"uses onnxruntime contrib ops (com.microsoft): {', '.join(ops[:SHOWN])}"
                 + (f" and {len(ops) - SHOWN} more" if len(ops) > SHOWN else "")
             )
+        if self.report.runtime_ops:
+            ops = sorted(self.report.runtime_ops)
+            self.report.warnings.append(
+                "uses ops only onnxruntime defines in the standard domain: "
+                + ", ".join(ops[:SHOWN])
+                + (f" and {len(ops) - SHOWN} more" if len(ops) > SHOWN else "")
+            )
         return self.report
 
-    def _opsets(self, opsets: list[Message], where: str, local: set[str]) -> set[str]:
-        seen: set[str] = set()
+    def _opsets(self, opsets: list[Message], where: str, local: set[str]) -> dict[str, int]:
+        seen: dict[str, int] = {}
+        table = op_table()
         for opset in opsets:
             domain = opset.get("domain", "")
             version = opset.get("version")
@@ -574,18 +622,26 @@ class _Checker:
                 or (domain == "" and "ai.onnx" in seen)
             ):
                 self.report.error(f"{where}: domain {domain or 'ai.onnx'!r} imported twice")
-            seen.add(domain)
             if not isinstance(version, int) or version < 1:
                 self.report.error(f"{where}: domain {domain!r} has no valid opset version")
+                version = 0
+            seen[domain] = version
             if domain in local:
                 continue
             if domain not in STANDARD_DOMAINS | CONTRIB_DOMAINS:
                 self.report.error(f"{where}: custom op domain {domain!r} needs a native op library")
-        if seen & {"", "ai.onnx"}:
-            seen |= {"", "ai.onnx"}
+            newest = table.max_opset.get("" if domain == "ai.onnx" else domain)
+            if newest is not None and version > newest:
+                self.report.error(
+                    f"{where}: domain {domain or 'ai.onnx'!r} opset {version} is newer than "
+                    f"the {newest} Lazaret knows"
+                )
+        for alias, other in (("", "ai.onnx"), ("ai.onnx", "")):
+            if alias in seen and other not in seen:
+                seen[other] = seen[alias]
         return seen
 
-    def _graph(self, graph: Message, where: str, imported: set[str], depth: int) -> None:
+    def _graph(self, graph: Message, where: str, imported: dict[str, int], depth: int) -> None:
         if depth > MAX_GRAPH_DEPTH:
             raise OnnxError(f"graphs nested deeper than {MAX_GRAPH_DEPTH}")
         if not graph.get("output"):
@@ -600,7 +656,9 @@ class _Checker:
             self.referenced.add(out.get("name", ""))
         self._nodes(graph.get("node", []), where, imported, depth)
 
-    def _nodes(self, nodes: list[Message], where: str, imported: set[str], depth: int) -> None:
+    def _nodes(
+        self, nodes: list[Message], where: str, imported: dict[str, int], depth: int
+    ) -> None:
         outputs: set[str] = set()
         for i, node in enumerate(nodes):
             self.report.nodes += 1
@@ -617,6 +675,8 @@ class _Checker:
                 self.report.error(f"{here}: op {op!r} is in domain {domain!r}, not imported")
             elif domain in CONTRIB_DOMAINS:
                 self.report.contrib_ops.add(op)
+            elif domain in STANDARD_DOMAINS and op:
+                self._standard_op(op, domain, imported[domain], here)
             self.referenced.update(node.get("input", []))
             for name in node.get("output", []):
                 if name and name in outputs:
@@ -625,7 +685,17 @@ class _Checker:
             for attr in node.get("attribute", []):
                 self._attribute(attr, f"{here}/attribute {attr.get('name', '')}", imported, depth)
 
-    def _attribute(self, attr: Message, where: str, imported: set[str], depth: int) -> None:
+    def _standard_op(self, op: str, domain: str, version: int, here: str) -> None:
+        kind = op_table().kind("" if domain == "ai.onnx" else domain, op, version)
+        if kind == "runtime":
+            self.report.runtime_ops.add(op)
+        elif kind == "unknown":
+            self.report.error(
+                f"{here}: op {op!r} does not exist in domain {domain or 'ai.onnx'!r} "
+                f"at opset {version}"
+            )
+
+    def _attribute(self, attr: Message, where: str, imported: dict[str, int], depth: int) -> None:
         if "t" in attr:
             self._tensor(attr["t"], where)
         for i, tensor in enumerate(attr.get("tensors", [])):
@@ -913,6 +983,7 @@ def validate(root: Path, paths: list[str]) -> dict[str, Any]:
             warnings=[w[:300] for w in report.warnings],
             tensors=len(report.tensors),
             external=external,
+            runtime_ops=sorted(report.runtime_ops)[:SHOWN],
         )
     unused = sorted(p for p in paths if p.endswith(EXTERNAL_SUFFIXES) and p not in used)
     return {"files": files, "unused_data": unused, "ok": all(f["ok"] for f in files)}

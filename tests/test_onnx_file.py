@@ -175,6 +175,60 @@ def test_custom_op_domains(tmp_path: Path) -> None:
     assert any("not imported" in e for e in report.errors)
 
 
+def one_op(op: str, opsets: list[tuple[str, int]] | None = None, domain: str = "") -> Any:
+    return model(graph([helper.make_node(op, ["x"], ["y"], domain=domain)], []), opsets)
+
+
+def test_standard_domain_ops_must_exist(tmp_path: Path) -> None:
+    _, report = check(write(tmp_path, one_op("Relu")))
+    assert report.errors == [] and report.warnings == []
+
+    _, report = check(write(tmp_path, one_op("NoSuchOp")))
+    assert report.errors == [
+        "graph/node[0]: op 'NoSuchOp' does not exist in domain 'ai.onnx' at opset 17"
+    ]
+
+    # Gelu joined the standard at opset 20: at 17 it is unknown, not a standard op.
+    _, report = check(write(tmp_path, one_op("Gelu")))
+    assert any("'Gelu' does not exist" in e for e in report.errors)
+    _, report = check(write(tmp_path, one_op("Gelu", [("", 20)])))
+    assert report.errors == []
+
+    ml = one_op("Normalizer", [("", 17), ("ai.onnx.ml", 1)], domain="ai.onnx.ml")
+    _, report = check(write(tmp_path, ml))
+    assert report.errors == []
+
+
+def test_onnxruntime_ops_in_the_standard_domain_are_a_warning(tmp_path: Path) -> None:
+    # onnxruntime's exporters write these in the standard domain; only onnxruntime runs them.
+    _, report = check(write(tmp_path, one_op("SimplifiedLayerNormalization", [("", 14)])))
+    assert report.errors == []
+    assert report.warnings == [
+        "uses ops only onnxruntime defines in the standard domain: SimplifiedLayerNormalization"
+    ]
+    # LayerNormalization is onnxruntime's own below opset 17 and standard from 17.
+    _, report = check(write(tmp_path, one_op("LayerNormalization", [("", 14)])))
+    assert report.warnings == [
+        "uses ops only onnxruntime defines in the standard domain: LayerNormalization"
+    ]
+    _, report = check(write(tmp_path, one_op("LayerNormalization", [("", 17)])))
+    assert report.warnings == []
+
+
+def test_opset_newer_than_the_table_fails(tmp_path: Path) -> None:
+    newest = onnx_file.op_table().max_opset[""]
+    _, report = check(write(tmp_path, one_op("Relu", [("", newest + 1)])))
+    assert any(f"opset {newest + 1} is newer than the {newest}" in e for e in report.errors)
+
+
+def test_op_table_matches_the_pinned_onnx() -> None:
+    table = onnx_file.op_table()
+    assert table.max_opset[""] == onnx.defs.onnx_opset_version()
+    for schema in onnx.defs.get_all_schemas_with_history():
+        if schema.domain in ("", "ai.onnx.ml"):
+            assert table.standard[schema.domain][schema.name] <= schema.since_version
+
+
 def test_local_functions_are_allowed(tmp_path: Path) -> None:
     fn = helper.make_function(
         "local",
