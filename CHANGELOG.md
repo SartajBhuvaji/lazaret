@@ -9,6 +9,12 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 - Scan floating-point safetensors for nonfinite values and unusual weights without a base model.
 
+## [0.60.1] - 2026-12-16
+
+### Fixed
+
+- Retry trace delivery when the gVisor monitor socket fills during a scan.
+
 ## [0.60.0] - 2026-12-16
 
 ### Added

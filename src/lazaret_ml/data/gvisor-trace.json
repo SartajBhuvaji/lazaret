@@ -205,7 +205,10 @@
       {
         "name": "remote",
         "config": {
-          "endpoint": "/var/lib/lazaret/monitor.sock"
+          "endpoint": "/var/lib/lazaret/monitor.sock",
+          "retries": 6,
+          "backoff": "1ms",
+          "backoff_max": "8ms"
         },
         "ignore_setup_error": false
       }
