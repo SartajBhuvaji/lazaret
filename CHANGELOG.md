@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.53.0] - 2026-12-16
+
 ### Changed
 
 - The quantization benchmark now checks scale counts, types and values for
