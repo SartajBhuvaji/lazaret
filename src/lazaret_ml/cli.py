@@ -150,6 +150,47 @@ def show_config(ctx: typer.Context, json_out: JsonOption = False) -> None:
         typer.echo(f"  {name}: {state}")
 
 
+@app.command("inspect")
+def inspect_model(
+    ctx: typer.Context, model: str, revision: str | None = None, json_out: JsonOption = False
+) -> None:
+    """Check Hub metadata and policy without fetching repository files."""
+    _preview(ctx, model, revision, json_out, plan=False)
+
+
+@app.command()
+def plan(
+    ctx: typer.Context, model: str, revision: str | None = None, json_out: JsonOption = False
+) -> None:
+    """Preview the pinned file selection, download budget and local disk requirement."""
+    _preview(ctx, model, revision, json_out, plan=True)
+
+
+def _preview(
+    ctx: typer.Context, model: str, revision: str | None, json_out: bool, *, plan: bool
+) -> None:
+    from lazaret_ml.preflight import preview, render
+
+    settings = _settings(ctx, json_out)
+    try:
+        run = new_run(parse_model_ref(model, revision), Mode.NORMAL)
+    except (SourceError, RunStateError, ValueError) as exc:
+        _fail(str(exc), json_out)
+    hub = _hub(settings)
+    try:
+        report = preview(run, settings, hub, plan=plan)
+    finally:
+        close = getattr(hub, "close", None)
+        if close is not None:
+            close()
+    if json_out:
+        _print_json(report)
+    else:
+        typer.echo(render(report))
+    if report["blocked"]:
+        raise typer.Exit(1)
+
+
 @app.command()
 def request(
     ctx: typer.Context,

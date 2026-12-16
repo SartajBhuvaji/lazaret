@@ -126,7 +126,7 @@ def run_download(
 
     wanted, not_scanned = files_to_download(run, config)
     total = sum(f.size for f in wanted)
-    refused = _size_refusal(total, config, quarantine)
+    refused = size_refusal(total, config, quarantine)
     if refused is not None:
         record("sandbox", _Outcome(Status.FAILED, f"not run: {refused.detail}"))
         record("download", refused)
@@ -159,7 +159,7 @@ def run_download(
     step.finish()
 
 
-def _size_refusal(total: int, config: Config, quarantine: Path) -> _Outcome | None:
+def size_refusal(total: int, config: Config, quarantine: Path) -> _Outcome | None:
     """Why the files cannot be fetched at all: over the size cap, or not enough disk."""
     cap = config.download.max_total_gb * GB
     if total > cap:

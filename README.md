@@ -1000,6 +1000,32 @@ Step 2 checks the size first: it refuses a run whose files to fetch add up to mo
 `download` check says how much it fetched. Quarantine is a folder in each run's folder;
 `storage.quarantine_bucket` is not used.
 
+### Preview an intake
+
+```bash
+lazaret inspect Qwen/Qwen2.5-0.5B-Instruct
+lazaret plan Qwen/Qwen2.5-0.5B-Instruct --revision 7ae557604adf67be50417f59c2c2f167def9a775 --json
+```
+
+Both commands query Hub metadata without fetching repository files, writing a run,
+starting a sandbox or contacting a code reviewer. Use the returned commit with
+`request --revision` to keep the same revision if a branch moves.
+
+`inspect` checks the revision, access metadata, author, license and formats.
+Architecture, parameter counts by dtype and declared bases come from the Hub.
+A token's presence does not confirm permission to download gated files.
+Counting Python files cannot rule out remote code.
+
+`plan` adds the download budget, a local free space check and a file list.
+Each listed file is marked `intake`, `scan-only` or `skip`. Estimates use
+the same selection and disk factor as the download step. Separate base
+downloads, retries and remote disk capacity are outside this estimate.
+
+Both support `--json` with sizes in bytes. Exit 1 means a preflight check
+failed. Exit 2 indicates an input or configuration error. Exit 0 can include
+warnings. Full intake still needs to verify the files and check the code,
+dependencies and runtime behavior.
+
 ### Approving and rejecting
 
 `approve` signs off warnings as they are at that moment, and `reject` stops a run from

@@ -57,6 +57,7 @@ class ModelInfo:
     files: tuple[RepoFile, ...]
     config: dict[str, Any] = field(default_factory=dict)
     base_models: tuple[str, ...] = ()  # from the model card's base_model
+    safetensors_parameters: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -275,10 +276,13 @@ def _parse_model_info(data: dict[str, Any]) -> ModelInfo:
         sha256 = lfs.get("sha256")
         if sha256 is not None and not (isinstance(sha256, str) and _SHA256.fullmatch(sha256)):
             raise ValueError(f"bad sha256 for {path}")
+        size = sibling.get("size", lfs.get("size"))
+        if type(size) is not int or not 0 <= size < 2**63:
+            raise ValueError(f"invalid or missing size for {path}")
         files.append(
             RepoFile(
                 path=path,
-                size=int(sibling.get("size", lfs.get("size", 0))),
+                size=size,
                 blob_id=str(sibling.get("blobId", "")),
                 sha256=sha256,
             )
@@ -290,6 +294,10 @@ def _parse_model_info(data: dict[str, Any]) -> ModelInfo:
         tags = [t for t in data.get("tags", []) if isinstance(t, str) and t.startswith("license:")]
         licenses = _licenses([t.removeprefix("license:") for t in tags])
     config = data.get("config")
+    tensors = data.get("safetensors")
+    counts = tensors.get("parameters") if isinstance(tensors, dict) else None
+    if not isinstance(counts, dict) or not all(type(n) is int and n >= 0 for n in counts.values()):
+        counts = {}
 
     return ModelInfo(
         repo_id=str(data["id"]),
@@ -307,6 +315,7 @@ def _parse_model_info(data: dict[str, Any]) -> ModelInfo:
         files=tuple(files),
         config=config if isinstance(config, dict) else {},
         base_models=_base_models(card.get("base_model")),
+        safetensors_parameters=counts,
     )
 
 

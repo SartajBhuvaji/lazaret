@@ -461,3 +461,69 @@ def test_cpu_sandbox_is_closed_before_the_gpu_test(
     monkeypatch.setattr(cli, "run_promote", lambda *a, **k: events.append("promote"))
     run(config, "request", "org/model", "--json")
     assert events[:3] == ["close", "gpu-test", "promote"]
+
+
+@pytest.mark.parametrize("command", ["inspect", "plan"])
+def test_preview_is_metadata_only(
+    config: Path, fake_hub: FakeHub, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    monkeypatch.setattr(cli, "_sandbox", lambda *_: pytest.fail("created sandbox"))
+    monkeypatch.setattr(cli, "_store", lambda *_: pytest.fail("opened store"))
+    fake_hub.info = replace(
+        INFO, files=(*INFO.files, file("modeling.py")), base_models=("org/base",)
+    )
+    result = run(config, command, "org/model", "--revision", COMMIT, "--json")
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert report["commit"] == COMMIT and report["python_files"] == 1
+    assert report["declared_bases"] == ["org/base"]
+    assert report["architecture"] == "llama"
+    assert ("download_bytes" in report) == (command == "plan")
+    assert fake_hub.calls[0] == ("model_info", "org/model", COMMIT)
+    assert all(call[0] in {"model_info", "account", "oldest"} for call in fake_hub.calls)
+    assert not (config.parent / "runs").exists()
+
+
+def test_plan_distinguishes_scan_only_and_skipped(config: Path, fake_hub: FakeHub) -> None:
+    extra = file("model.onnx")
+    fake_hub.info = replace(INFO, files=(*INFO.files, extra))
+    for enabled in (True, False):
+        config.write_text(CONFIG + f"scan:\n  left_out_files: {enabled}\n")
+        result = run(config, "plan", "org/model", "--json")
+        assert result.exit_code == 0, result.output
+        report = json.loads(result.stdout)
+        total = sum(f.size for f in INFO.files) + (extra.size if enabled else 0)
+        assert report["download_bytes"] == total
+        assert report["files"][-1]["action"] == ("scan-only" if enabled else "skip")
+        assert report["unscanned_files"] == ([] if enabled else [extra.path])
+
+
+def test_plan_refuses_disk_and_download_limits(
+    config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    def no_space(path: Path) -> SimpleNamespace:
+        assert path == config.parent
+        return SimpleNamespace(free=0)
+
+    monkeypatch.setattr("shutil.disk_usage", no_space)
+    result = run(config, "plan", "org/model")
+    assert result.exit_code == 1 and "GB free" in result.stdout
+    config.write_text(CONFIG + "download:\n  max_total_gb: 0.000000001\n")
+    result = run(config, "plan", "org/model", "--json")
+    assert result.exit_code == 1
+    assert "over download.max_total_gb" in json.loads(result.stdout)["checks"][-1]["detail"]
+
+
+def test_preview_blockers(config: Path, fake_hub: FakeHub) -> None:
+    fake_hub.info = replace(INFO, license=None)
+    result = run(config, "inspect", "org/model")
+    assert result.exit_code == 1 and "no license declared" in result.stdout
+    for info in (HubError("unavailable", "offline"), replace(INFO, commit="c" * 40)):
+        fake_hub.info = info
+        result = run(config, "plan", "org/model", "--revision", COMMIT, "--json")
+        assert result.exit_code == 1
+        report = json.loads(result.stdout)
+        assert report["blocked"] and report["commit"] is None
+        assert "download_bytes" not in report
