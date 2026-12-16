@@ -19,7 +19,7 @@ def real(name: str, code: int) -> ProgramOutput:
 def test_versions_come_from_the_lock() -> None:
     versions = pinned_versions()
     assert versions["modelscan"] == "0.8.8"
-    assert versions["modelaudit"] == "0.3.0"
+    assert versions["modelaudit"] == "0.3.1"
     assert versions["gguf-radar"] == "0.2.0"
 
 
@@ -171,6 +171,43 @@ def test_modelaudit_partial_scan_does_not_count() -> None:
     assert "big.pkl" not in report.scanned
     assert report.partial == {"big.pkl": "byte_limit"}
     assert report.errors == []
+
+
+def test_archive_limits_explain_only_the_affected_partial_scan() -> None:
+    reason = "pytorch_zip_pickle_discovery_incomplete"
+    files = ["/quarantine/files/a.bin", "/quarantine/files/b.bin"]
+    payload = {
+        "assets": [{"path": p, "type": "pytorch_zip"} for p in files],
+        "file_metadata": {
+            p: {"analysis_incomplete": True, "scan_outcome_reasons": [reason]} for p in files
+        },
+        "checks": [
+            {
+                "name": "Pickle Discovery",
+                "status": "failed",
+                "location": files[0],
+                "details": {
+                    "entries": [
+                        {
+                            "exception": "trusted PyTorch storage literal inspection work allowance exhausted"
+                        },
+                        {
+                            "exception": "trusted PyTorch storage prefix exceeds pickle discovery probe"
+                        },
+                        {"exception": "unknown"},
+                        {"exception": []},
+                    ]
+                },
+            }
+        ],
+    }
+    report = ModelAudit().parse(ProgramOutput(0, json.dumps(payload), ""), [])
+    assert report.partial == {
+        "a.bin": f"{reason}, archive inspection reached prefix limit and work limit",
+        "b.bin": reason,
+    }
+    assert not report.scanned
+    assert not report.findings
 
 
 def test_modelaudit_incomplete_coverage_without_a_file_is_an_error() -> None:

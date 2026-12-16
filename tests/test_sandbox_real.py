@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from fakes import CONFIG, FakeHub
+from lazaret_ml.bench.corpus import samples
 from lazaret_ml.config import SandboxConfig, Secrets
 from lazaret_ml.hub.client import HttpHubClient
 from lazaret_ml.hub.source import parse_model_ref
@@ -234,6 +235,15 @@ def test_scan_step_passes_clean_files(sandbox: DockerSandbox, tmp_path: Path) ->
         results, Status.PASSED
     ), results
     assert set(run.scanners) == {"modelscan", "modelaudit", "fickling"}
+
+
+def test_scan_covers_tensor_rebuild_source(sandbox: DockerSandbox, tmp_path: Path) -> None:
+    control = next(sample for sample in samples() if sample.id == "clean-torch-zip")
+    name = "pytorch_model.bin"
+    run = scan_run(sandbox, tmp_path, {name: ("pytorch-pickle", control.files[name])})
+    results = scan_results(run)
+    for check in ("modelaudit", "modelscan", "fickling", "coverage", "activity"):
+        assert results[check][0] is Status.PASSED, results
 
 
 def test_scan_step_catches_synthetic_threats(sandbox: DockerSandbox, tmp_path: Path) -> None:

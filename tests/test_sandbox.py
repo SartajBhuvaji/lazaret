@@ -5,6 +5,7 @@ import os
 import stat
 import subprocess
 import sys
+import zipfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import ClassVar
@@ -14,6 +15,7 @@ from pydantic import ValidationError
 
 import lazaret_ml
 from lazaret_ml.config import SandboxConfig
+from lazaret_ml.sandbox.audit_source import extract_reference
 from lazaret_ml.sandbox.docker import (
     BASE_IMAGE,
     NOBODY,
@@ -356,9 +358,43 @@ def test_bad_worker_output_is_an_error(tmp_path: Path, completed: Completed, err
     assert output.error == error
 
 
+def test_audit_reference_only_keeps_source_and_notices(tmp_path: Path) -> None:
+    wheel = tmp_path / "reference.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for path in ("torch/__init__.py", "torch/_utils.py", "torch/lib.so", "other.py"):
+            archive.writestr(path, b"fixture")
+        for notice in ("LICENSE", "NOTICE"):
+            archive.writestr(f"torch.dist-info/licenses/{notice}", b"notice")
+    target = tmp_path / "audit"
+    extract_reference(wheel, target)
+    assert {p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()} == {
+        "torch/__init__.py",
+        "torch/_utils.py",
+        "LICENSE",
+        "NOTICE",
+    }
+
+
+def test_audit_reference_fails_closed(tmp_path: Path) -> None:
+    wheel = tmp_path / "reference.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr("torch/__init__.py", b"")
+    with pytest.raises(ValueError, match="missing reference"):
+        extract_reference(wheel, tmp_path / "incomplete")
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr("torch/../../outside.py", b"")
+    with pytest.raises(ValueError, match="invalid source"):
+        extract_reference(wheel, tmp_path / "bad")
+    assert not (tmp_path / "outside.py").exists()
+
+
 def test_dockerfile_pins_the_base_image() -> None:
     text = dockerfile()
-    assert text.startswith(f"FROM {BASE_IMAGE}\n")
+    assert text.startswith(f"FROM {BASE_IMAGE} AS torch-source\n")
+    assert f"\nFROM {BASE_IMAGE}\n" in text
+    assert "ADD --checksum=sha256:" in text
+    assert "COPY --from=torch-source /reference/ /opt/audit/" in text
+    assert "#!/opt/audit/bin/python" in text
     assert "@sha256:" in BASE_IMAGE
     assert "USER 65534:65534" in text
     assert "--require-hashes" in text

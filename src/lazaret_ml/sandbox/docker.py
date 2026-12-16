@@ -531,7 +531,13 @@ def dockerfile() -> str:
     Bytecode is compiled at build time and never written at run time, because the
     root filesystem is read-only and a write outside quarantine is a monitor finding.
     """
-    return f"""FROM {BASE_IMAGE}
+    return f"""FROM {BASE_IMAGE} AS torch-source
+ADD --checksum=sha256:ee40b8a4b4b2cf0670c6fd4f35a7ef23871af956fecb238fbf5da15a72650b1d \\
+    https://download-r2.pytorch.org/whl/cpu/torch-2.10.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl /torch.whl
+COPY lazaret_ml/sandbox/audit_source.py /audit_source.py
+RUN python /audit_source.py
+
+FROM {BASE_IMAGE}
 ENV PYTHONDONTWRITEBYTECODE=1 \\
     PROMPTFOO_DISABLE_TELEMETRY=1 \\
     ORT_DISABLE_TELEMETRY=1 \\
@@ -542,6 +548,9 @@ COPY lazaret_ml/data/{REQUIREMENTS} /tmp/{REQUIREMENTS}
 RUN pip install --no-cache-dir --disable-pip-version-check --require-hashes --no-deps \\
         -r /tmp/{REQUIREMENTS} \\
     && rm /tmp/{REQUIREMENTS}
+RUN python -m venv --without-pip --system-site-packages /opt/audit \\
+    && sed -i '1c#!/opt/audit/bin/python' /usr/local/bin/modelaudit
+COPY --from=torch-source /reference/ /opt/audit/lib/python3.12/site-packages/
 COPY lazaret_ml {SITE_PACKAGES}/lazaret_ml
 RUN python -m compileall -q /usr/local/lib/python3.12
 LABEL org.opencontainers.image.title="lazaret worker" lazaret.version="{__version__}" \\

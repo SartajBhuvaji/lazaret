@@ -110,17 +110,49 @@ def _relative(location: object) -> str:
     return text.removeprefix(FILES + "/").removeprefix(FILES)
 
 
-def _partial_scans(metadata: object) -> dict[str, str]:
+def _archive_limits(checks: object) -> dict[str, set[str]]:
+    """Keep bounded diagnostics for incomplete ZIP scans without copying member names."""
+    limits: dict[str, set[str]] = {}
+    messages = {
+        "trusted PyTorch storage literal inspection work allowance exhausted": "work limit",
+        "trusted PyTorch storage prefix exceeds pickle discovery probe": "prefix limit",
+    }
+    if not isinstance(checks, list):
+        return limits
+    for check in checks:
+        if not isinstance(check, dict) or check.get("name") != "Pickle Discovery":
+            continue
+        details = check.get("details")
+        if check.get("status") != "failed" or not isinstance(details, dict):
+            continue
+        entries = details.get("entries")
+        if not isinstance(entries, list):
+            continue
+        path = _relative(check.get("location"))
+        for entry in entries:
+            if isinstance(entry, dict) and isinstance(entry.get("exception"), str):
+                label = messages.get(entry["exception"])
+                if label:
+                    limits.setdefault(path, set()).add(label)
+    return limits
+
+
+def _partial_scans(metadata: object, checks: object = None) -> dict[str, str]:
     """Files ModelAudit says it could not scan fully, with its reasons."""
     if not isinstance(metadata, dict):
         return {}
+    limits = _archive_limits(checks)
     partial = {}
     for location, entry in metadata.items():
         if not isinstance(entry, dict):
             continue
         if entry.get("analysis_incomplete") or entry.get("scan_outcome") == "inconclusive":
             reasons = entry.get("scan_outcome_reasons") or ["no reason given"]
-            partial[_relative(location)] = _text(", ".join(map(str, reasons)))
+            path = _relative(location)
+            detail = ", ".join(map(str, reasons))
+            if path in limits and "pytorch_zip_pickle_discovery_incomplete" in detail:
+                detail += ", archive inspection reached " + " and ".join(sorted(limits[path]))
+            partial[path] = _text(detail)
     return partial
 
 
@@ -328,7 +360,7 @@ class ModelAudit:
                 )
             # A partial scan is not a scan: the file does not count as scanned. A file that
             # already has a failing finding fails anyway; its finding says more.
-            partial = _partial_scans(data.get("file_metadata"))
+            partial = _partial_scans(data.get("file_metadata"), data.get("checks"))
             failing = {f.path for f in report.findings if f.level == "fail"}
             for path, reasons in partial.items():
                 if path in failing:
