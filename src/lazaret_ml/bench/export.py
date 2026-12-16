@@ -45,8 +45,8 @@ The formats suite pairs complete and truncated GGUF and ONNX files. The
 GGUF parser requires NumPy. Without it, GGUF is recorded as unsupported.
 
 Each row gives a case ID, family, expected decision and observed decision.
-The quantization suite also records the raw header decision. Scale checks are
-unsupported here. A valid header does not establish quantized model compatibility.
+The quantization suite also records the raw header decision. Its explicit
+scale profiles only cover the generated layouts. No runtime support is implied.
 The summary counts unscored cases separately. Rates condition on scored cases
 and give 95% Wilson intervals. Results say nothing about learned behaviour.
 """

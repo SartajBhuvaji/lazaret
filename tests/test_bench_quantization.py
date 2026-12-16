@@ -51,9 +51,59 @@ def test_quantization_cli_reports_coverage_separately() -> None:
         assert set(meta) == {"id", "split", "family", "case", "scope", "expected", "sha256"}
         assert all(row[key] == value for key, value in meta.items())
         if meta["scope"] == "scale-contract":
-            assert row["observed"] == "unsupported"
+            assert row["observed"] == "reject" and row["header_accepted"] and row["errors"]
     stats = result["summary"]["development"]["overall"]
-    assert (stats["tp"], stats["tn"], stats["unsupported"], stats["scored"]) == (8, 4, 8, 12)
+    assert (stats["tp"], stats["tn"], stats["unsupported"], stats["scored"]) == (16, 4, 0, 20)
+
+
+@pytest.mark.parametrize("value", [0.0, -1.0, float("inf"), float("nan")])
+def test_invalid_global_scale(tmp_path: Path, value: float) -> None:
+    import struct
+
+    from lazaret_ml.bench.corpus import _safetensors
+    from lazaret_ml.formats.scales import validate_profile
+
+    path = tmp_path / "test.safetensors"
+    tensors = {
+        "weight": ("U8", [1, 8], bytes(8)),
+        "weight_scale": ("F8_E4M3", [1], b"8"),
+    }
+    for include in (False, True):
+        if include:
+            tensors["global_scale"] = ("F32", [1], struct.pack("<f", value))
+        path.write_bytes(_safetensors(tensors))
+        ok, errors = validate_profile(path, "nvfp4-packed")
+        assert ok and "global_scale" in errors[0]
+
+
+@pytest.mark.parametrize(
+    ("shape", "kind", "data", "accepted"),
+    [
+        ([2, 32], "F8_E8M0", bytes([0, 254]), True),
+        ([4, 16], "F8_E8M0", bytes(2), False),
+        ([2, 32], "F8_E8M0", bytes([1, 255]), False),
+        ([2, 32], "U8", bytes(2), False),
+    ],
+)
+def test_mx_scale_contract(
+    tmp_path: Path, shape: list[int], kind: str, data: bytes, accepted: bool
+) -> None:
+    from lazaret_ml.bench.corpus import _safetensors
+    from lazaret_ml.formats.scales import validate_profile
+
+    path = tmp_path / "test.safetensors"
+    path.write_bytes(
+        _safetensors(
+            {
+                "weight_scale": (kind, [2], data),
+                "weight": ("F8_E4M3", shape, bytes(64)),
+            }
+        )
+    )
+    ok, errors = validate_profile(path, "mxfp8")
+    assert ok and (not errors) == accepted
+    with pytest.raises(ValueError):
+        validate_profile(path, "unknown")
 
 
 def test_write_failure_is_never_a_detection(monkeypatch: pytest.MonkeyPatch) -> None:

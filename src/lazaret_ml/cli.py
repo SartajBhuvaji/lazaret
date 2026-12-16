@@ -1087,14 +1087,14 @@ def bench_quantization(
     if json_out or manifest_only:
         _print_json(result)
     else:
-        typer.echo("quant-v1 development cases | safetensors headers only")
+        typer.echo("quant-v1 development cases | safetensors headers and explicit scale profiles")
         for name, stats in result["summary"]["development"]["families"].items():
             typer.echo(
                 f"{name}: {stats['tp']} correctly rejected, {stats['tn']} correctly accepted, "
                 f"{stats['fn']} missed, {stats['fp']} false positives, "
                 f"{stats['unsupported']} unsupported, {stats['error']} errors"
             )
-        typer.echo("Scale contracts are unsupported. See --json for individual header results.")
+        typer.echo("See --json for separate header decisions. No inference is performed.")
     if not manifest_only and result["summary"]["development"]["overall"]["error"]:
         raise typer.Exit(2)
 

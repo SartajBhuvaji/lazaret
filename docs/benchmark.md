@@ -10,7 +10,7 @@ The [evaluation roadmap](evaluation-roadmap.md) describes the research questions
 | Command | Input | What it measures |
 | --- | --- | --- |
 | `bench matrix` | Generated structural cases in three splits | Header lengths, layouts, shard indices and packed types |
-| `bench quantization` | 20 generated development fixtures | Safetensors header decisions and coverage gaps |
+| `bench quantization` | 20 generated development fixtures | Safetensors headers and explicit scale contracts |
 | `bench formats` | 68 generated GGUF and ONNX cases | Block and tensor sizes, including separate ONNX data files |
 | `bench corpus` and `bench run` | 19 synthetic defect cases and 3 controls | Whether the expected defence held through resolution, scan, template checks and rebuild |
 | `bench clean` | Real Hub repositories | Findings, warnings, time and tensor preservation through rebuild |
@@ -66,11 +66,18 @@ the bytes or labels change.
 | MXFP8 | E4M3 values | One E8M0 scale per 32 values |
 
 Each layout has a control, a truncation, an extra byte, a missing scale and
-an extra scale. The first run scored 12 of 20 cases. The header reader accepted
-all four controls and rejected all eight length errors. It accepted all eight
-scale variants. Those eight have `observed=unsupported` because the reader has
-no check for the relationship between weights and scales. The raw decision is
-in `header_accepted`. These simplified layouts do not establish inference support.
+an extra scale. In v0.52.0 the header reader scored 12 of 20 cases and left
+eight scale cases unsupported. The same fixtures now run with the profile
+selected by the manifest family. The reader still accepts all eight scale
+variants in `header_accepted`. The profile check rejects them in `observed`.
+Overall the runner accepts four controls and rejects 16 defects.
+
+Each profile expects a single nonempty `weight` matrix and a flat
+`weight_scale` vector. Blocks must fit each row exactly. NVFP4 also requires
+`global_scale` with shape `[1]`. These fixtures require positive finite
+scales. Some exporters use other conventions, including zero scales, padding,
+different names or transposed layouts. The production gate does not infer a
+profile from a dtype. These results do not establish inference compatibility.
 
 ### GGUF and ONNX
 
