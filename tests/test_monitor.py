@@ -280,7 +280,13 @@ def test_repo_trace_config_covers_what_findings_need() -> None:
         "syscall/openat/enter",
     } <= names
     assert all("container_id" in p["context_fields"] for p in config["trace_session"]["points"])
-    assert config["trace_session"]["sinks"][0]["ignore_setup_error"] is False
+    sink = config["trace_session"]["sinks"][0]
+    assert sink["ignore_setup_error"] is False
+    assert sink["name"] == "remote"
+    # A full socket gets six retries, with at most 31 ms of requested sleep.
+    assert sink["config"]["retries"] == 6
+    assert sink["config"]["backoff"] == "1ms"
+    assert sink["config"]["backoff_max"] == "8ms"
 
 
 linux_only = pytest.mark.skipif(
