@@ -250,6 +250,7 @@ class FakeSandbox:
     writable_jobs: dict[str, str] = field(default_factory=dict)
     hash_result: dict[str, Any] | None = None
     headers_result: dict[str, Any] | None = None
+    anomalies_result: dict[str, Any] | None = None
     architecture_result: dict[str, Any] | None = None
     onnx_result: dict[str, Any] | None = None
     data_files_result: dict[str, Any] | None = None
@@ -325,6 +326,20 @@ class FakeSandbox:
                 monitor=MonitorReport(events=events),
                 container_id=cid,
             )
+        if job["task"] == "tensor-anomalies":
+            result = (
+                self.anomalies_result
+                if self.anomalies_result is not None
+                else {
+                    "task": "tensor-anomalies",
+                    "ok": True,
+                    "coverage": {p: [1, 0] for p in job["files"]},
+                    "problems": [],
+                    "warnings": [],
+                }
+            )
+            events = [Event("start", "e" * 64, "python")]
+            return TaskOutput(result, monitor=MonitorReport(events=events), container_id="e" * 64)
         if job["task"] == "architecture":
             result = (
                 self.architecture_result
@@ -342,7 +357,7 @@ class FakeSandbox:
                 "task": "headers",
                 "ok": True,
                 "files": [
-                    {"path": p, "ok": True, "tensors": 1, "errors": []}
+                    {"path": p, "ok": True, "tensors": 1, "nonempty_floats": 1, "errors": []}
                     for p in job["files"]
                     if p.endswith(".safetensors")
                 ],

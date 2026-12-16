@@ -251,6 +251,7 @@ def test_scan_step_passes_clean_files(sandbox: DockerSandbox, tmp_path: Path) ->
     assert {name: status for name, (status, _) in results.items()} == dict.fromkeys(
         results, Status.PASSED
     ), results
+    assert "1 floating-point tensor(s) checked" in results["tensor-anomalies"][1]
     assert set(run.scanners) == {"modelscan", "modelaudit", "fickling"}
 
 
@@ -259,8 +260,10 @@ def test_scan_covers_tensor_rebuild_source(sandbox: DockerSandbox, tmp_path: Pat
     name = "pytorch_model.bin"
     run = scan_run(sandbox, tmp_path, {name: ("pytorch-pickle", control.files[name])})
     results = scan_results(run)
+    assert results["tensor-anomalies"] == (Status.PASSED, "no kept safetensors")
     for check in ("modelaudit", "modelscan", "fickling", "coverage", "activity"):
-        assert results[check][0] is Status.PASSED, results
+        status, detail = results[check]
+        assert status is Status.PASSED, f"{check}: {detail}"
 
 
 def test_scan_step_catches_synthetic_threats(sandbox: DockerSandbox, tmp_path: Path) -> None:
