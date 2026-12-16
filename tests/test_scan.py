@@ -84,7 +84,7 @@ def test_clean_run_passes(tmp_path: Path) -> None:
     # No pickle or GGUF files: those scanners did not run.
     assert [c[0] for c in sandbox.commands] == ["modelaudit"]
     assert details(run)["modelscan"] == "no files for this scanner"
-    assert sandbox.read_only_jobs == ["selftest", "headers", "data-files"]
+    assert sandbox.read_only_jobs == ["selftest", "headers", "data-files", "architecture"]
     assert sandbox.jobs[0] == {"task": "selftest", "read_only": True}
 
 

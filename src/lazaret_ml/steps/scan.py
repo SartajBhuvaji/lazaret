@@ -5,6 +5,8 @@ no network and quarantine mounted read-only. Checks:
 
 - ``sandbox``: the self-test passes with a read-only quarantine and no network, and the
   monitor sees its probes.
+- ``architecture``: check dense model dimensions against the config and tokenizer
+  in the read-only worker. Unsupported model families are inapplicable.
 - ``headers``: Lazaret's own strict format checks: safetensors headers (and shard index),
   ONNX models with their external data (see :mod:`lazaret_ml.formats.onnx_file`), and
   the data files promoted as they are: JSON, text and SentencePiece models (see
@@ -60,7 +62,7 @@ from lazaret_ml.trust import provenance
 
 HEADERS = "headers"
 DATA_KIND = "data"
-CHECKS = ("sandbox", HEADERS, *(s.name for s in SCANNERS), "coverage", "activity")
+CHECKS = ("sandbox", HEADERS, "architecture", *(s.name for s in SCANNERS), "coverage", "activity")
 # What each kept weight format must be read by.
 REQUIRED = {
     "pytorch-pickle": ("modelscan", "modelaudit", "fickling"),
@@ -202,6 +204,12 @@ def run_scan(
                 files, sandbox, quarantine, activity, covered, runtime_ops, config.scan.modelopt
             ),
         )
+        record(
+            "architecture",
+            _architecture(
+                files, sandbox, quarantine, activity, results[HEADERS], config.scan.modelopt
+            ),
+        )
         # 3. The scanners, one container each.
         timeout = max(60, config.sandbox.timeout_minutes * 60 - 60)
         if config.scan.detonate_pickles:
@@ -281,6 +289,54 @@ def _headers(
             reason = Reason.FINDING if Reason.FINDING in reasons else reasons[0]
             return _Outcome(status, "; ".join(p.detail for p in bad), items=items, reason=reason)
     return _Outcome(Status.PASSED, "; ".join(p.detail for p in found))
+
+
+def _architecture(
+    files: list[PinnedFile],
+    sandbox: Sandbox,
+    quarantine: Path,
+    activity: _Activity,
+    header_check: _Outcome,
+    modelopt: str | None,
+) -> _Outcome:
+    kept = {f.path for f in files if not f.left_out}
+    paths = sorted(
+        p
+        for p in kept
+        if "/" not in p and p.endswith(".safetensors") and p != "adapter_model.safetensors"
+    )
+    if "config.json" not in kept or not paths or modelopt:
+        return _Outcome(
+            Status.PASSED,
+            "no applicable dense root safetensors and config pair",
+            reason=Reason.INAPPLICABLE,
+        )
+    if header_check.status is Status.FAILED:
+        return _Outcome(Status.FAILED, "not run: header checks failed", reason=Reason.NOT_RUN)
+    output = sandbox.run_task(
+        {"task": "architecture", "files": paths, "tokenizer": "tokenizer.json" in kept},
+        quarantine,
+        egress=False,
+        read_only=True,
+    )
+    activity.add("architecture", output.monitor, output.container_id)
+    result = output.result
+    if output.error or not isinstance(result, dict) or result.get("task") != "architecture":
+        return _Outcome(
+            Status.FAILED, "architecture validation did not finish", reason=Reason.ERROR
+        )
+    status, detail = result.get("status"), result.get("detail")
+    if not isinstance(detail, str) or not detail.strip() or len(detail) > 1024:
+        return _Outcome(Status.FAILED, "invalid architecture result", reason=Reason.ERROR)
+    if status == "checked":
+        return _Outcome(Status.PASSED, detail)
+    if status == "unsupported":
+        return _Outcome(Status.PASSED, detail, reason=Reason.INAPPLICABLE)
+    if status == "review":
+        return _Outcome(Status.WARNING, detail, items=[detail], reason=Reason.FINDING)
+    if status == "invalid":
+        return _Outcome(Status.FAILED, detail, reason=Reason.FINDING)
+    return _Outcome(Status.FAILED, "invalid or incomplete architecture result", reason=Reason.ERROR)
 
 
 def _safetensors(
