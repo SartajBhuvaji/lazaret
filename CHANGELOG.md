@@ -5,6 +5,20 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `lazaret bench quantization` checks 20 local safetensors fixtures and reports
+  structural decisions separately from unsupported scale checks.
+- `lazaret bench compare` reports scanner coverage and detection rates by
+  family from saved corpus runs.
+- Added a structural test matrix, pinned model catalog, paired behaviour
+  analysis, lineage calibration and a metadata-only benchmark export.
+
+### Fixed
+
+- Clean controls with incomplete checks count as false alarms only when a
+  check actually raised a finding. Unreadable shard indices report I/O errors.
+
 ## [0.50.3] - 2026-12-15
 
 ### Fixed

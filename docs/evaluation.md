@@ -5,6 +5,9 @@ Two benchmarks, both run with `lazaret bench`. The tables below are printed by
 is typed by hand. The latest run is in `results/`; the first run, before four fixes for
 false positives, is in `results/v0.27.0/`.
 
+See the [benchmark guide](benchmark.md) to reproduce these runs and run the
+separate quantization development suite.
+
 ## What is measured
 
 **Attack corpus.** `lazaret bench corpus DIR` writes 22 small synthetic samples: 19
