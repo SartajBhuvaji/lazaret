@@ -869,6 +869,34 @@ goes back for review. Taking a failed model out of use is up to you; promoted fi
 never replaced. Run it from a schedule, for example after updating Lazaret or the
 worker image.
 
+### Offline verification summaries
+
+An independent verifier can supply a signed
+[SLSA verification summary](https://slsa.dev/spec/v1.2/verification_summary)
+for a local file. Obtain the public key, verifier ID, expected resource URI,
+minimum build level and policy from a trusted channel outside the envelope.
+Keep the verifier key separate from the promotion key.
+
+```bash
+lazaret verify-vsa lazaret.cdx.json --envelope summary.dsse.json \
+  --public-key verifier.pub.pem --policy verification-policy.json \
+  --verifier-id https://verifier.example/review \
+  --resource-uri https://models.example/revision/lazaret.cdx.json \
+  --minimum-build-level 2
+```
+
+This command accepts a single Ed25519 signature in a
+[DSSE envelope](https://github.com/secure-systems-lab/dsse/blob/master/protocol.md)
+with payload type `application/vnd.in-toto+json`. It requires an in-toto v1
+statement with one subject named by the local basename, SHA-256 digests of
+the file and the exact policy bytes, a passing v1 summary and one build
+level from 1 to 3. The envelope and PEM key are limited to 1 MiB each.
+
+Success means the supplied key signed that claim. The command does not
+contact a service, establish signer independence, check revocation or
+freshness, or verify other files. Run `lazaret verify` separately for the
+promoted folder. No signer is configured and promotion issues no summary.
+
 ## Evaluation
 
 The [benchmark guide](docs/benchmark.md) covers local fixtures, model runs,

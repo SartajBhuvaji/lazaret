@@ -5,6 +5,11 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `lazaret verify-vsa` checks a signed verification summary offline against
+  an explicit public key, verifier, resource, policy and build level.
+
 ## [0.55.0] - 2026-12-16
 
 ### Added
