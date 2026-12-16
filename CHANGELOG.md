@@ -5,6 +5,11 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Give ModelAudit 0.3.1 pinned PyTorch reference source to inspect tensor
+  rebuilds. Report archive inspection limits when a scan remains incomplete.
+
 ## [0.53.0] - 2026-12-16
 
 ### Changed

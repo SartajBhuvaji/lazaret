@@ -170,6 +170,30 @@ and 176,552,592 bytes respectively. ModelAudit reported incomplete scans of
 the PyTorch copies in both. None of these four runs reached tensor verification.
 The batch gives no completed controls from which to estimate a false positive rate.
 
+### PyTorch coverage follow-up
+
+The first 11 pinned runs included one successful weight comparison.
+`Qwen/Qwen2.5-0.5B-Instruct` preserved all 290 tensors. Four repositories
+lacked a declared license and one declared a license outside local policy.
+Five stopped on incomplete pickle analysis. Four of those five also reported
+incomplete ZIP inspection. A refusal alone says nothing about model safety.
+
+To repeat the clean control, run the corpus command above with a rebuilt
+worker and inspect the `clean-torch-zip` row. With the old worker, ModelAudit
+could not inspect the source of the tensor rebuild function. With ModelAudit
+0.3.1 and modelaudit-picklescan 0.2.1 the same control passed all checks
+locally in 74.9 seconds. The worker build verifies the PyTorch 2.10.0 CPU
+wheel by SHA-256 and copies Python source and notices into a separate
+environment for ModelAudit. The version is a fixed reference for static
+analysis. It does not identify which library version produced a checkpoint.
+
+Check `scan/modelaudit` and `scan/coverage` separately. On the pinned ResNet
+and DeiT runs, providing the source resolved the pickle analysis gap but
+left two and three archive entries respectively without complete inspection.
+The adapter reports known work and prefix limits on the affected file.
+These limits still prevent promotion. Keep these runs separate from the
+original worker results when comparing scanner versions.
+
 ### Behavioural observations and calibration
 
 Both commands read local JSON arrays. The following examples illustrate the
