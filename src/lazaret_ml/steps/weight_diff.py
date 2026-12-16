@@ -11,8 +11,8 @@ Checks:
   is the only check, and it is a warning that needs sign-off, so leaving ``base_model``
   out of a model card does not quietly skip the diff. It cannot apply to: no base model
   named, several (a merge), the model itself, a missing base, a base the policy does not
-  trust (the uploader names it, so it could hold the same edits), weights that are not
-  top-level safetensors (GGUF, pickle), PEFT adapters, pre-quantised weights, or a base
+  trust (the uploader names it, so it could hold the same edits), models with neither
+  top-level safetensors nor kept ONNX, PEFT adapters, pre-quantised weights, or a base
   larger than ``weight_diff.max_base_gb``.
 - ``download``: the base was fetched in the sandbox and matches its pinned commit, with
   the same checks as step 2 (self-test, hashes, files, egress, activity).
@@ -32,8 +32,7 @@ Checks:
   dtype, and none changed; a dtype change (say F32 to BF16) is reported, never called
   identical.
 - ``activity``: what the monitor saw in the diff container.
-- ``onnx`` (only when ONNX models are kept): they are not compared with the base, so
-  they are a warning that needs sign-off.
+- ``onnx``: coverage of floating point initializers in each kept graph.
 
 These are heuristics: they catch a model that is not what it says, and narrow, local
 edits. They do not rule out a backdoor spread thinly over every layer.
@@ -112,7 +111,8 @@ def run_weight_diff(
         step.finish()
 
     onnx = [f.path for f in run.files if f.kind == "onnx" and f.downloaded and not f.left_out]
-    if onnx:
+    plan = _plan(run, config, hub, quarantine)
+    if onnx and isinstance(plan, _Outcome):
         shown = ", ".join(onnx[:SHOWN]) + (
             f" (+{len(onnx) - SHOWN} more)" if len(onnx) > SHOWN else ""
         )
@@ -126,7 +126,6 @@ def run_weight_diff(
                 reason=Reason.INAPPLICABLE,
             ),
         )
-    plan = _plan(run, config, hub, quarantine)
     if isinstance(plan, _Outcome):
         record("base", plan)
         step.finish()
@@ -175,6 +174,12 @@ def run_weight_diff(
                     "task": "weight-diff",
                     "candidate": plan.candidate,
                     "base": [f.path for f in plan.files],
+                    "onnx": onnx,
+                    "external": [
+                        f.path
+                        for f in run.files
+                        if f.kind == "onnx-data" and f.downloaded and not f.left_out
+                    ],
                 },
                 quarantine,
                 egress=False,
@@ -188,15 +193,40 @@ def run_weight_diff(
     finally:
         shutil.rmtree(base_dir, ignore_errors=True)
 
-    result, problem = _parse(output.result, output.error)
+    if onnx:
+        compared, problem = _variants(output.result, output.error, onnx, bool(plan.candidate))
+    else:
+        result, problem = _parse(output.result, output.error)
+        compared = {"": result}
     if problem is not None:
         record("diff", _Outcome(Status.FAILED, problem, reason=Reason.ERROR))
         record("activity", activity.outcome())
         not_run("the diff did not finish")
         return
-    record("diff", _diff_outcome(result))
-    record("lineage", lineage(result, plan.repo_id))
-    record("changes", changes(result))
+    if onnx:
+        gaps = [
+            (
+                f"{name}: {compared[name]['omitted']} unsupported or out-of-scope tensor(s)"
+                if compared[name]["candidate_count"]
+                else f"{name}: no floating point initializers"
+            )
+            for name in onnx
+            if compared[name]["omitted"] or not compared[name]["candidate_count"]
+        ]
+        record(
+            "onnx",
+            _Outcome(
+                Status.WARNING if gaps else Status.PASSED,
+                "; ".join(gaps[:SHOWN])
+                if gaps
+                else f"Indexed initializers in {len(onnx)} ONNX model(s)",
+                items=gaps,
+                reason=Reason.COVERAGE if gaps else None,
+            ),
+        )
+    record("diff", _combine({k: _diff_outcome(v) for k, v in compared.items()}))
+    record("lineage", _combine({k: lineage(v, plan.repo_id) for k, v in compared.items()}))
+    record("changes", _combine({k: changes(v) for k, v in compared.items()}))
     record("activity", activity.outcome())
     step.finish()
 
@@ -235,10 +265,10 @@ def _plan(run: RunState, config: Config, hub: HubClient, quarantine: Path) -> _B
         for f in run.files
         if f.kind == "safetensors" and f.downloaded and not f.left_out and "/" not in f.path
     )
-    if not candidate:
-        return not_applicable(
-            "no top-level safetensors weights (GGUF, pickle and ONNX are not diffed)"
-        )
+    if not candidate and not any(
+        f.kind == "onnx" and f.downloaded and not f.left_out for f in run.files
+    ):
+        return not_applicable("no top-level safetensors weights or kept ONNX models")
     method = _quantised(quarantine / "files" / "config.json")
     if method is not None:
         return not_applicable(f"pre-quantised weights ({method}) are not diffed yet")
@@ -297,6 +327,54 @@ def _download_outcome(fetched: list[tuple[str, _Outcome]]) -> _Outcome:
     return _Outcome(
         Status.PASSED, f"{detail}; hashes match the pinned commit; sandbox checks passed"
     )
+
+
+def _variants(
+    result: dict[str, Any] | None, error: str | None, names: list[str], primary: bool
+) -> tuple[dict[str, dict[str, Any]], str | None]:
+    if error or not isinstance(result, dict):
+        return {}, error or "no ONNX comparison result"
+    if result.get("ok") is not True:
+        return {}, str(result.get("error", "ONNX comparison failed"))[:300]
+    variants = result.get("variants")
+    if not isinstance(variants, dict) or set(variants) != set(names) or len(variants) != len(names):
+        return {}, "missing or unexpected ONNX comparison"
+    checked = {}
+    for name in (["safetensors"] if primary else []) + names:
+        item = result.get("primary") if name == "safetensors" else variants[name]
+        parsed, problem = _parse(item, None)
+        if problem:
+            return {}, problem
+        if name in variants and (
+            type(parsed.get("omitted")) is not int
+            or parsed["omitted"] < 0
+            or "compared_bytes" not in parsed
+            or "compared_base_bytes" not in parsed
+        ):
+            return {}, "missing ONNX coverage"
+        checked[name] = parsed
+    return checked, None
+
+
+def _combine(checks: dict[str, _Outcome]) -> _Outcome:
+    if "" in checks:
+        return checks[""]
+    warnings = [
+        f"{name}: {item.detail}" for name, item in checks.items() if item.status is Status.WARNING
+    ]
+    lines = [f"{name}: {item.detail}" for name, item in checks.items()]
+    if warnings:
+        reason = (
+            Reason.COVERAGE
+            if all(
+                item.reason is Reason.COVERAGE
+                for item in checks.values()
+                if item.status is Status.WARNING
+            )
+            else Reason.FINDING
+        )
+        return _Outcome(Status.WARNING, "; ".join(warnings[:SHOWN]), items=warnings, reason=reason)
+    return _Outcome(Status.PASSED, "; ".join(lines[:SHOWN]), items=lines)
 
 
 def _parse(result: dict[str, Any] | None, error: str | None) -> tuple[dict[str, Any], str | None]:
@@ -368,6 +446,8 @@ def _diff_outcome(result: dict[str, Any]) -> _Outcome:
 
 def lineage(result: dict[str, Any], base: str) -> _Outcome:
     """Whether the weights measurably come from ``base``."""
+    if "omitted" in result and not result["candidate_count"]:
+        return _Outcome(Status.WARNING, "no floating point initializers", reason=Reason.COVERAGE)
     # Coverage on both sides, by tensor count and by bytes: a model holding a few of the
     # base's tensors, or missing the few that hold most of its bytes, does not come from
     # it however close the rest are. Tensors with NaN or infinite values say nothing.
@@ -419,6 +499,8 @@ def role(name: str) -> str:
 
 def changes(result: dict[str, Any]) -> _Outcome:
     """Where the weights changed, and what looks out of place."""
+    if "omitted" in result and not result["candidate_count"]:
+        return _Outcome(Status.WARNING, "no floating point initializers", reason=Reason.COVERAGE)
     tensors: dict[str, list[Any]] = result["tensors"]
     problems: list[str] = []
     if "nonfinite" in result:
@@ -471,6 +553,7 @@ def changes(result: dict[str, Any]) -> _Outcome:
     complete = len(rels) + exact == result["candidate_count"] == result["base_count"]
     same_set = (
         not result["shape_differs"]
+        and not result.get("omitted")
         and not result.get("dtype_differs")
         and complete
         and (exact == 0 or "other_same" in result)
