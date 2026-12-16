@@ -68,7 +68,7 @@ def fixture(root: Path, change: str = "") -> tuple[Path, Path, Path, Path]:
         body = b'{"predicate": {},' + body[1:]
     pae = b"DSSEv1 28 application/vnd.in-toto+json " + str(len(body)).encode() + b" " + body
     sig = signer.sign(body if change == "raw" else pae)
-    outer = {
+    outer: dict[str, object] = {
         "payloadType": "application/vnd.in-toto+json",
         "payload": base64.b64encode(body).decode(),
         "signatures": [{"sig": base64.b64encode(sig).decode()}],
