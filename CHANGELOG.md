@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.55.0] - 2026-12-16
+
 ### Added
 
 - Set `scan.modelopt` to `nvfp4` or `fp8` to require matching linear weight
