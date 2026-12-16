@@ -539,6 +539,34 @@ def reject(
     _report(run, settings, json_out)
 
 
+@app.command("verify-vsa")
+def verify_vsa(
+    artifact: Annotated[Path, typer.Argument(help="Exact local file named in the statement.")],
+    envelope: Annotated[Path, typer.Option(help="DSSE verification summary envelope.")],
+    public_key: Annotated[Path, typer.Option(help="Trusted verifier's Ed25519 PEM public key.")],
+    policy: Annotated[Path, typer.Option(help="Exact policy file evaluated by the verifier.")],
+    verifier_id: Annotated[str, typer.Option(help="Expected verifier URI.")],
+    resource_uri: Annotated[str, typer.Option(help="Expected artifact URI.")],
+    minimum_build_level: Annotated[int, typer.Option(min=1, max=3)],
+    json_out: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Verify a signed SLSA summary for one local artifact offline."""
+    from cryptography.exceptions import UnsupportedAlgorithm
+
+    from lazaret_ml.trust.vsa import verify_summary
+
+    try:
+        result = verify_summary(
+            artifact, envelope, public_key, policy, verifier_id, resource_uri, minimum_build_level
+        )
+    except (ValueError, OSError, UnsupportedAlgorithm) as exc:
+        _fail(f"Cannot verify summary: {exc}", json_out)
+    if json_out:
+        _print_json(result)
+    else:
+        typer.echo(f"Verified {artifact.name} against {verifier_id} ({result['level']})")
+
+
 @app.command()
 def verify(
     ctx: typer.Context,
