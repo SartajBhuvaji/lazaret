@@ -100,6 +100,22 @@ def test_missing_config_is_an_error(tmp_path: Path) -> None:
     assert "not found" in json.loads(result.stdout)["error"]
 
 
+def test_request_checkpoint_size(
+    config: Path, fake_hub: FakeHub, fake_sandbox: FakeSandbox
+) -> None:
+    large = replace(file("model.safetensors"), size=2**21)
+    fake_hub.info = replace(INFO, files=(large,))
+    result = run(config, "request", "org/model", "--checkpoint-mib", "1", "--json")
+    # The fake serves no range, so the request must fail rather than accept missing bytes.
+    assert result.exit_code == 1
+    ranges = [job["files"][0] for job in fake_sandbox.jobs if job["task"] == "download"]
+    assert len(ranges) == 1
+    assert ranges[0]["size"] == 2**20 and ranges[0]["file_size"] == large.size
+    assert ranges[0]["offset"] == 0
+    assert (config.parent / "runs/.checkpoints").is_dir()
+    assert run(config, "request", "org/model", "--checkpoint-mib", "0").exit_code == 2
+
+
 def test_request_creates_run_state(config: Path) -> None:
     result = run(config, "request", "https://huggingface.co/org/model", "--json")
     assert_exit_matches(result)
