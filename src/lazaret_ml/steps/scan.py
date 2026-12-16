@@ -196,7 +196,12 @@ def run_scan(
     quiet = {f.path for f in files if f.kind == TRAINING_ARGS_KIND}
     try:
         # 2. Header validation, in the worker.
-        record(HEADERS, _headers(files, sandbox, quarantine, activity, covered, runtime_ops))
+        record(
+            HEADERS,
+            _headers(
+                files, sandbox, quarantine, activity, covered, runtime_ops, config.scan.modelopt
+            ),
+        )
         # 3. The scanners, one container each.
         timeout = max(60, config.sandbox.timeout_minutes * 60 - 60)
         if config.scan.detonate_pickles:
@@ -252,10 +257,11 @@ def _headers(
     activity: _Activity,
     covered: dict[str, set[str]],
     runtime_ops: set[str],
+    modelopt: str | None = None,
 ) -> _Outcome:
     """Lazaret's own format checks: safetensors headers, ONNX models, then data files."""
     parts = [
-        _safetensors(files, sandbox, quarantine, activity, covered),
+        _safetensors(files, sandbox, quarantine, activity, covered, modelopt),
         _onnx(files, sandbox, quarantine, activity, covered, runtime_ops),
         _data_files(files, sandbox, quarantine, activity, covered),
     ]
@@ -283,13 +289,20 @@ def _safetensors(
     quarantine: Path,
     activity: _Activity,
     covered: dict[str, set[str]],
+    modelopt: str | None = None,
 ) -> _Outcome | None:
     paths = [f.path for f in files if f.path.endswith((".safetensors", ".safetensors.index.json"))]
+    job: dict[str, Any] = {"task": HEADERS, "files": paths}
+    if modelopt:
+        kept = [f.path for f in files if not f.left_out and f.kind == "safetensors"]
+        if not kept:
+            return _Outcome(
+                Status.FAILED, "modelopt requires kept safetensors", reason=Reason.COVERAGE
+            )
+        job.update(modelopt=modelopt, weights=kept)
     if not any(p.endswith(".safetensors") for p in paths):
         return None
-    output = sandbox.run_task(
-        {"task": HEADERS, "files": paths}, quarantine, egress=False, read_only=True
-    )
+    output = sandbox.run_task(job, quarantine, egress=False, read_only=True)
     activity.add(HEADERS, output.monitor, output.container_id)
     result = output.result
     if output.error or not isinstance(result, dict) or not isinstance(result.get("files"), list):
@@ -314,7 +327,15 @@ def _safetensors(
             reason=Reason.FINDING if problems else Reason.ERROR,
         )
     count = sum(p.endswith(".safetensors") for p in paths)
-    return _Outcome(Status.PASSED, f"{count} safetensors file(s), {tensors} tensors, all valid")
+    note = ""
+    if modelopt:
+        layers = result.get("layers")
+        if result.get("modelopt") != modelopt or type(layers) is not int or layers < 1:
+            return _Outcome(Status.FAILED, "missing ModelOpt validation", reason=Reason.COVERAGE)
+        note = f", {layers} ModelOpt {modelopt} linear weights validated"
+    return _Outcome(
+        Status.PASSED, f"{count} safetensors file(s), {tensors} tensors, all valid{note}"
+    )
 
 
 def _onnx(

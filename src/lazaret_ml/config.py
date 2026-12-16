@@ -163,6 +163,8 @@ class ApprovalsConfig(_Strict):
 
 
 class ScanConfig(_Strict):
+    # Require the selected linear weight layout in kept safetensors.
+    modelopt: Literal["nvfp4", "fp8"] | None = None
     # Also download and scan other runtimes' copies of the weights (never promoted).
     left_out_files: bool = True
     # Left-out files larger than this are not downloaded, and are marked "not scanned".
