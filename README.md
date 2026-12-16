@@ -155,6 +155,7 @@ exactly one unknown piece. Any other data file fails: there is no check for it.
 | --- | --- | --- |
 | `headers` | any malformed safetensors header or shard index; a data file that breaks the rules above; for ONNX, see below | ONNX contrib ops and ops only onnxruntime defines, unused initializers or external bytes, unread external data; control characters or a byte order mark in a text file |
 | `architecture` | missing or duplicate tensors, inconsistent layer counts, wrong dimensions, out-of-range tokenizer IDs | unexpected tensors, mixed precision inconsistent with declared dtype, unverified weight tying, unsupported variants of a recognized layout |
+| `tensor-anomalies` | NaN, infinity, incomplete worker result | constant matrices, extreme peaks, repeated weights, unusual layer scale or precision |
 | `modelscan` | critical or high findings | medium findings |
 | `modelaudit` | critical findings | warnings |
 | `gguf-radar` | malicious verdicts | suspicious or incomplete verdicts |
@@ -180,6 +181,30 @@ unsafe when any part of the module path is on its list, so a training file that 
 ordinary calls, which every PyTorch file has, are shown as notes only. So is ModelAudit's
 warning that it cannot prove `torch._utils._rebuild_tensor_v2` is safe to import: every
 PyTorch checkpoint calls it, and the pickle is rebuilt to safetensors anyway.
+
+### Standalone tensor checks
+
+The `tensor-anomalies` check runs automatically during `scan`, even without
+a base model or config. After header validation the read-only worker streams
+F16, BF16, F32 and F64 values from kept safetensors in chunks. This adds a
+pass over those weights. NaN or infinity fails the scan, even in a small bias.
+The report counts empty tensors and other dtypes as skipped. Packed quantized
+weights are never unpacked. Other file formats are outside this check.
+
+For tensors with at least two dimensions and 1,024 values, a constant value
+(including all zeros) or a peak absolute value at least 64 times the root
+mean square (RMS) triggers a warning. The worker also compares nonconstant
+tensors with matching shapes and names that differ by a layer number after
+`layers`, `layer`, `blocks`, `block` or `h` in the same directory, across shards.
+
+- Identical bytes with the same dtype in different layers trigger a warning.
+- With at least five comparable layers, the worker flags RMS above 16 times
+  or below 1/16 of the group median, and dtypes that differ from a strict majority.
+
+These thresholds are heuristics. Shared weights, sparsity and mixed precision
+can be intentional. Review warnings before promotion. A clean scan cannot
+rule out a backdoor. The check fails if it exceeds 100,000 comparable matrices
+or 200 findings. Upgrade the worker with the client to run this check.
 
 ### Architecture consistency
 
