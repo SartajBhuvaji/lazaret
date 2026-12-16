@@ -148,7 +148,7 @@ def check_header(header: dict[str, Any], data_size: int, errors: list[str]) -> l
             errors.append(f"{label}: entry must have exactly dtype, shape and data_offsets")
             continue
         dtype, shape, offsets = entry["dtype"], entry["shape"], entry["data_offsets"]
-        if dtype not in DTYPE_BITS:
+        if not isinstance(dtype, str) or dtype not in DTYPE_BITS:
             errors.append(f"{label}: unknown dtype {str(dtype)[:20]!r}")
             continue
         if not isinstance(shape, list) or not all(type(d) is int and d >= 0 for d in shape):
