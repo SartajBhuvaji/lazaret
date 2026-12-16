@@ -255,7 +255,15 @@ def _download_one(client: httpx.Client, base: Path, spec: dict[str, Any]) -> Dow
     complete = False
     try:
         with os.fdopen(fd, "wb") as out:
-            result = _transfer(client, str(spec["url"]), out, path, expected)
+            result = _transfer(
+                client,
+                str(spec["url"]),
+                out,
+                path,
+                expected,
+                offset=int(spec.get("offset", 0)),
+                file_size=spec.get("file_size"),
+            )
         complete = result.ok
         return result
     finally:
@@ -264,9 +272,18 @@ def _download_one(client: httpx.Client, base: Path, spec: dict[str, Any]) -> Dow
 
 
 def _transfer(
-    client: httpx.Client, url: str, out: BinaryIO, path: str, expected: int
+    client: httpx.Client,
+    url: str,
+    out: BinaryIO,
+    path: str,
+    expected: int,
+    *,
+    offset: int = 0,
+    file_size: int | None = None,
 ) -> Downloaded:
     """Retry the same pinned URL. The host independently checks the complete file."""
+    if file_size is not None and not (0 <= offset < offset + expected <= file_size):
+        return Downloaded(path, False, error="invalid requested range")
     sha256 = hashlib.sha256()
     blob = hashlib.sha1(f"blob {expected}\0".encode(), usedforsecurity=False)
     total = 0
@@ -274,13 +291,19 @@ def _transfer(
     error = "incomplete download"
     for _ in range(DOWNLOAD_ATTEMPTS):
         headers = {"Accept-Encoding": "identity"}
-        if 0 < total < expected:
+        if file_size is not None:
+            if total == expected:
+                break
+            headers["Range"] = f"bytes={offset + total}-{offset + expected - 1}"
+        elif 0 < total < expected:
             headers["Range"] = f"bytes={total}-"
             if validator:
                 headers["If-Range"] = validator
         try:
             with client.stream("GET", url, headers=headers) as response:
                 if response.status_code == 200:
+                    if file_size is not None:
+                        return Downloaded(path, False, error="server ignored checkpoint range")
                     # The server may ignore Range or the representation changed.
                     if total:
                         out.seek(0)
@@ -292,7 +315,9 @@ def _transfer(
                     # Only a single strong, ASCII entity tag can be sent back safely.
                     validator = etag if re.fullmatch(r'"[!#-~]*"', etag) else None
                 elif response.status_code == 206 and "Range" in headers:
-                    content_range = f"bytes {total}-{expected - 1}/{expected}"
+                    content_range = (
+                        f"bytes {offset + total}-{offset + expected - 1}/{file_size or expected}"
+                    )
                     if response.headers.get("content-range") != content_range:
                         return Downloaded(path, False, error="invalid Content-Range")
                     if validator and response.headers.get("etag", validator) != validator:
