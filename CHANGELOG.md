@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.61.0] - 2026-12-16
+
 ### Added
 
 - Scan floating-point safetensors for nonfinite values and unusual weights without a base model.
