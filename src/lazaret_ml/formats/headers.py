@@ -81,7 +81,7 @@ def _no_constants(name: str) -> None:
     raise HeaderError(f"{name} is not valid JSON")
 
 
-def _loads(text: bytes) -> Any:  # noqa: ANN401
+def load_json(text: bytes) -> Any:  # noqa: ANN401
     try:
         return json.loads(
             text.decode("utf-8"), object_pairs_hook=_no_duplicates, parse_constant=_no_constants
@@ -109,7 +109,7 @@ def read_header(path: Path) -> tuple[dict[str, Any], int]:
         raw = handle.read(length)
     if not raw.startswith(b"{"):
         raise HeaderError("header does not start with '{'")
-    header = _loads(raw.rstrip(b" "))
+    header = load_json(raw.rstrip(b" "))
     if not isinstance(header, dict):
         raise HeaderError("header is not a JSON object")
     return header, size - 8 - length
@@ -194,7 +194,7 @@ def check_index(index_path: Path, shards: dict[str, FileReport], index_rel: str)
     try:
         if index_path.stat().st_size > MAX_INDEX_BYTES:
             return [f"{index_rel}: too large"]
-        data = _loads(index_path.read_bytes())
+        data = load_json(index_path.read_bytes())
     except OSError as exc:
         return [f"{index_rel}: cannot read: {exc.strerror}"]
     except HeaderError as exc:
