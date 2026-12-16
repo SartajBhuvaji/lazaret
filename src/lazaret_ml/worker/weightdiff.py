@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -77,10 +77,14 @@ def index(folder: Path, files: list[str]) -> dict[str, Entry]:
     return found
 
 
-def _floats(entry: Entry) -> Iterator[np.ndarray[Any, np.dtype[np.float64]]]:
+def float_chunks(
+    entry: Entry, *, update: Callable[[bytes], None] | None = None
+) -> Iterator[np.ndarray[Any, np.dtype[np.float64]]]:
     """The tensor's values as float64, CHUNK_ITEMS at a time."""
     size = FLOATS[entry.dtype]
     if entry.inline is not None:
+        if update is not None:
+            update(entry.inline)
         yield _decode(entry.inline, entry.dtype)
         return
     total = entry.nbytes // size
@@ -92,6 +96,8 @@ def _floats(entry: Entry) -> Iterator[np.ndarray[Any, np.dtype[np.float64]]]:
             raw = handle.read(count * size)
             if len(raw) != count * size:
                 raise TensorError("file ends inside a tensor")
+            if update is not None:
+                update(raw)
             yield _decode(raw, entry.dtype)
             done += count
 
@@ -107,7 +113,7 @@ def _decode(raw: bytes, dtype: str) -> np.ndarray[Any, np.dtype[np.float64]]:
 def _pairs(
     a: Entry, b: Entry
 ) -> Iterator[tuple[np.ndarray[Any, np.dtype[np.float64]], np.ndarray[Any, np.dtype[np.float64]]]]:
-    left, right = _floats(a), _floats(b)
+    left, right = float_chunks(a), float_chunks(b)
     buffer = np.empty(0)
     for chunk in left:
         while buffer.size < chunk.size:

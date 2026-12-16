@@ -46,7 +46,7 @@ import httpx
 
 from lazaret_ml.formats import architecture, data_files, headers, modelopt, onnx_file
 from lazaret_ml.formats.tensors import TensorError
-from lazaret_ml.worker import detonate, onnxload, rebuild, templates, weightdiff
+from lazaret_ml.worker import anomalies, detonate, onnxload, rebuild, templates, weightdiff
 
 QUARANTINE = Path("/quarantine")
 FILES_DIR = "files"
@@ -367,6 +367,8 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"download destination {dest!r} is not allowed")
         files = download(job["files"], job.get("proxy"), dest=dest)
         output = {"task": task, "ok": all(f.ok for f in files), "files": [asdict(f) for f in files]}
+    elif task == "tensor-anomalies":
+        output = {"task": task, **anomalies.scan(QUARANTINE / FILES_DIR, job["files"])}
     elif task == "architecture":
         output = {
             "task": task,
