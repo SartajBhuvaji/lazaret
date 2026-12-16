@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Check kept ONNX models and external weights for tensor anomalies without a base model.
+
 ## [0.61.0] - 2026-12-16
 
 ### Added
