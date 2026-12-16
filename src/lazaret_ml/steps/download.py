@@ -26,9 +26,11 @@ import hashlib
 import os
 import shutil
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+from lazaret_ml.checkpoints import CheckpointError, Checkpoints
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import HubClient, HubError, resolve_url
 from lazaret_ml.paths import linked_part
@@ -105,6 +107,8 @@ def run_download(
     hub: HubClient,
     sandbox: Sandbox,
     quarantine: Path,
+    *,
+    checkpoints: Checkpoints | None = None,
 ) -> None:
     step = run.step("download")
     if step.status is Status.SKIPPED or run.stopped is not None or run.source.commit is None:
@@ -126,6 +130,16 @@ def run_download(
 
     wanted, not_scanned = files_to_download(run, config)
     total = sum(f.size for f in wanted)
+    if (
+        run.source.gated
+        or run.source.private
+        or (checkpoints and not any(checkpoints.eligible(f) for f in wanted))
+    ):
+        checkpoints = None
+    if checkpoints and config.download.disk_factor < 2:
+        record("download", _Outcome(Status.FAILED, "checkpoints require download.disk_factor >= 2"))
+        not_run("nothing was fetched")
+        return
     refused = size_refusal(total, config, quarantine)
     if refused is not None:
         record("sandbox", _Outcome(Status.FAILED, f"not run: {refused.detail}"))
@@ -144,6 +158,7 @@ def run_download(
         FILES_DIR,
         {f"{FILES_DIR}/{f.path}" for f in wanted},
         not_scanned=len(not_scanned),
+        checkpoints=checkpoints,
     )
     for name, outcome in outcomes:
         record(name, outcome)
@@ -198,6 +213,7 @@ def fetch_files(
     dest: str,
     expected: set[str],
     not_scanned: int = 0,
+    checkpoints: Checkpoints | None = None,
 ) -> list[tuple[str, _Outcome]]:
     """Fetch pinned files into ``quarantine/dest`` in the sandbox and check them.
 
@@ -227,6 +243,7 @@ def fetch_files(
     # signed links from the host, so the token never enters the sandbox.
     jobs: list[dict[str, Any]] = []
     host_fetch: list[PinnedFile] = []
+    ranged: list[PinnedFile] = []
     if needs_token and secrets.get("HF_TOKEN") is None:
         record(
             "download",
@@ -237,6 +254,9 @@ def fetch_files(
         return found
     try:
         for file in wanted:
+            if not needs_token and checkpoints and checkpoints.eligible(file):
+                ranged.append(file)
+                continue
             url = resolve_url(repo_id, commit, file.path)
             if needs_token:
                 signed = hub.signed_url(repo_id, commit, file.path)
@@ -274,7 +294,59 @@ def fetch_files(
                     errors.append(f"{item.get('path')}: {item.get('error')}")
     errors.extend(_host_fetch(hub, repo_id, commit, host_fetch, quarantine / dest))
 
+    reused = 0
+    range_count = 0
+    if (
+        ranged
+        and checkpoints
+        and not errors
+        and activity.status is Status.PASSED
+        and _check_egress(proxy_log).status is Status.PASSED
+    ):
+
+        def fetch_part(file: PinnedFile, stage: Path, start: int, length: int) -> None:
+            nonlocal activity, range_count
+            spec = {
+                "path": "part",
+                "size": length,
+                "offset": start,
+                "file_size": file.size,
+                "url": resolve_url(repo_id, commit, file.path),
+            }
+            task = sandbox.run_task(
+                {"task": "download", "files": [spec], "dest": FILES_DIR}, stage, egress=True
+            )
+            proxy_log.extend(task.proxy_log)
+            activity = _check_activity(task)
+            for check in (
+                activity,
+                _check_egress(task.proxy_log),
+                _check_files({"files/part"}, stage),
+            ):
+                if check.status is not Status.PASSED:
+                    raise CheckpointError(check.detail)
+            if task.error or task.result is None or task.result.get("ok") is not True:
+                raise CheckpointError(
+                    f"range at byte {start} failed. Check server range support or retry without checkpoints"
+                )
+            range_count += 1
+
+        for file in ranged:
+            try:
+                reused += checkpoints.assemble(
+                    repo_id, commit, file, quarantine, partial(fetch_part, file)
+                )
+            except (CheckpointError, SandboxSetupError, OSError) as exc:
+                errors.append(f"{file.path}: {exc}")
+                break
+        if range_count and activity.status is Status.PASSED:
+            activity = _Outcome(
+                Status.PASSED, f"no unexpected activity, including {range_count} checkpoint ranges"
+            )
+
     detail = f"{len(wanted)} file(s), {_size(sum(f.size for f in wanted))}"
+    if ranged:
+        detail += f", reused {reused} checkpoint bytes"
     if host_fetch:
         detail += f"; {len(host_fetch)} small gated file(s) fetched by the host as bytes"
     if not_scanned:
@@ -289,6 +361,8 @@ def fetch_files(
     record("files", _check_files(expected, quarantine))
     record("egress", _check_egress(proxy_log))
     record("activity", activity)
+    if checkpoints and all(item.status is Status.PASSED for _, item in found):
+        checkpoints.clear()
     return found
 
 

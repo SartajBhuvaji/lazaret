@@ -21,6 +21,7 @@ import typer
 
 from lazaret_ml import __version__, decisions
 from lazaret_ml import findings as identities
+from lazaret_ml.checkpoints import Checkpoints
 from lazaret_ml.config import (
     DEFAULT_CONFIG_PATH,
     DEFAULT_ENV_FILE,
@@ -208,6 +209,12 @@ def request(
             help=f"Comma-separated steps to skip (testing mode only): {', '.join(STEP_IDS)}."
         ),
     ] = None,
+    checkpoint_mib: Annotated[
+        int | None,
+        typer.Option(
+            min=1, max=4096, help="Persist public SHA-256 downloads in chunks of this many MiB."
+        ),
+    ] = None,
     strict: StrictOption = False,
     json_out: JsonOption = False,
 ) -> None:
@@ -237,8 +244,21 @@ def request(
         identities.assign_all(run, quarantine, settings.config)
         store.save(run)
         sandbox = _sandbox(settings)
+        checkpoints = (
+            Checkpoints(store.root / ".checkpoints", checkpoint_mib * 1024**2)
+            if checkpoint_mib
+            else None
+        )
         steps: list[Callable[[], None]] = [
-            lambda: run_download(run, settings.config, settings.secrets, hub, sandbox, quarantine),
+            lambda: run_download(
+                run,
+                settings.config,
+                settings.secrets,
+                hub,
+                sandbox,
+                quarantine,
+                checkpoints=checkpoints,
+            ),
             lambda: run_scan(run, settings.config, sandbox, quarantine),
             lambda: run_template(
                 run, settings.config, hub, sandbox, quarantine, run_dir / "templates"

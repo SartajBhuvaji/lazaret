@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Use `lazaret request --checkpoint-mib 256` to keep completed ranges of large public files across machine or sandbox restarts.
+
 ## [0.58.0] - 2026-12-16
 
 ### Added

@@ -1009,9 +1009,38 @@ over. A partial response must match the requested offset and pinned size.
 The host still verifies the entire file against the pinned digest.
 
 This happens automatically during a running download, including base weights.
-The worker discards unfinished files when retries run out. A new job starts
-from scratch. It cannot resume after the sandbox exits or a machine restarts.
-Small gated files fetched separately by the host keep their existing behavior.
+By default a new job starts from scratch.
+
+#### Keep completed ranges across restarts
+
+For large public files, choose a range size in MiB and pin the revision.
+After an interruption, repeat the same command on the same persistent disk.
+
+```bash
+lazaret request Qwen/Qwen2.5-0.5B-Instruct --revision 7ae557604adf67be50417f59c2c2f167def9a775 --checkpoint-mib 256
+```
+
+This starts a fresh intake. It repeats resolution, policy and sandbox checks
+and carries no approvals forward. Only public files larger than the range
+size with a pinned SHA-256 use checkpoints. Private and gated repositories,
+separate base comparisons and smaller files keep their normal download path.
+The server must support HTTP ranges. If it ignores a range, retry without
+`--checkpoint-mib`. Use a worker built with checkpoint support.
+
+Each range runs as a separate sandbox task. The host checks the task's
+activity, network destinations and files before saving the range under
+`runs_dir/.checkpoints`. Remote workers copy each completed range back to
+the host. Losing a worker can cost the current range. Losing the host disk
+loses all progress. Smaller ranges save progress more often and start more
+containers. The default disk factor of 2.2 covers assembly. The minimum for
+checkpoint downloads is 2. Keep enough space for the full preflight estimate
+in addition to any existing cache and earlier run folders.
+
+Reuse requires the same repository, revision, path, length, digest and range
+size. Lazaret rehashes saved ranges and verifies the assembled file against
+the pinned digest. The download check reports bytes reused. Successful
+downloads clear their ranges. Treat abandoned ranges as untrusted bytes.
+You can delete the checkpoint directory when no downloads are running.
 
 ### Preview an intake
 
