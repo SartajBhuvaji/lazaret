@@ -5,6 +5,7 @@ no network and quarantine mounted read-only. Checks:
 
 - ``sandbox``: the self-test passes with a read-only quarantine and no network, and the
   monitor sees its probes.
+- ``tensor-anomalies``: check floating-point values without a base model
 - ``architecture``: check dense model dimensions against the config and tokenizer
   in the read-only worker. Unsupported model families are inapplicable.
 - ``headers``: Lazaret's own strict format checks: safetensors headers (and shard index),
@@ -61,8 +62,17 @@ from lazaret_ml.steps.scanners import MAX_FINDINGS, SCANNERS, Finding, Scanner, 
 from lazaret_ml.trust import provenance
 
 HEADERS = "headers"
+TENSOR_ANOMALIES = "tensor-anomalies"
 DATA_KIND = "data"
-CHECKS = ("sandbox", HEADERS, "architecture", *(s.name for s in SCANNERS), "coverage", "activity")
+CHECKS = (
+    "sandbox",
+    HEADERS,
+    "architecture",
+    TENSOR_ANOMALIES,
+    *(s.name for s in SCANNERS),
+    "coverage",
+    "activity",
+)
 # What each kept weight format must be read by.
 REQUIRED = {
     "pytorch-pickle": ("modelscan", "modelaudit", "fickling"),
@@ -210,6 +220,7 @@ def run_scan(
                 files, sandbox, quarantine, activity, results[HEADERS], config.scan.modelopt
             ),
         )
+        record(TENSOR_ANOMALIES, _anomalies(files, sandbox, quarantine, activity, results[HEADERS]))
         # 3. The scanners, one container each.
         timeout = max(60, config.sandbox.timeout_minutes * 60 - 60)
         if config.scan.detonate_pickles:
@@ -289,6 +300,61 @@ def _headers(
             reason = Reason.FINDING if Reason.FINDING in reasons else reasons[0]
             return _Outcome(status, "; ".join(p.detail for p in bad), items=items, reason=reason)
     return _Outcome(Status.PASSED, "; ".join(p.detail for p in found))
+
+
+def _anomalies(
+    files: list[PinnedFile],
+    sandbox: Sandbox,
+    quarantine: Path,
+    activity: _Activity,
+    headers: _Outcome,
+) -> _Outcome:
+    paths = sorted(f.path for f in files if not f.left_out and f.kind == "safetensors")
+    if not paths:
+        return _Outcome(Status.PASSED, "no kept safetensors", reason=Reason.INAPPLICABLE)
+    if headers.status is Status.FAILED:
+        return _Outcome(Status.FAILED, "header checks failed", reason=Reason.NOT_RUN)
+    output = sandbox.run_task(
+        {"task": TENSOR_ANOMALIES, "files": paths}, quarantine, egress=False, read_only=True
+    )
+    activity.add(TENSOR_ANOMALIES, output.monitor, output.container_id)
+    result = output.result if isinstance(output.result, dict) else {}
+    if output.error or result.get("task") != TENSOR_ANOMALIES or result.get("ok") is not True:
+        error = output.error or result.get("error") or "missing or invalid result"
+        return _Outcome(
+            Status.FAILED, f"tensor scan failed: {str(error)[:300]}", reason=Reason.ERROR
+        )
+    coverage = result.get("coverage")
+    if not isinstance(coverage, dict) or set(coverage) != set(paths):
+        return _Outcome(Status.FAILED, "incomplete tensor scan", reason=Reason.COVERAGE)
+    checked = skipped = 0
+    for pair in coverage.values():
+        if (
+            not isinstance(pair, list)
+            or len(pair) != 2
+            or any(type(n) is not int or not 0 <= n <= 2**63 - 1 for n in pair)
+        ):
+            return _Outcome(Status.FAILED, "invalid tensor counts", reason=Reason.ERROR)
+        checked += pair[0]
+        skipped += pair[1]
+    problems, warnings = result.get("problems"), result.get("warnings")
+    if (
+        not isinstance(problems, list)
+        or not isinstance(warnings, list)
+        or len(problems) + len(warnings) > MAX_FINDINGS
+        or any(
+            not isinstance(s, str) or not s.strip() or len(s) > 4096 for s in problems + warnings
+        )
+    ):
+        return _Outcome(Status.FAILED, "invalid tensor findings", reason=Reason.ERROR)
+    detail = f"{checked} floating-point tensor(s) checked, {skipped} empty or unsupported"
+    items = problems + warnings
+    if items:
+        status = Status.FAILED if problems else Status.WARNING
+        return _Outcome(status, f"{detail}, {listed(items)}", items=items, reason=Reason.FINDING)
+    if not checked:
+        return _Outcome(Status.PASSED, detail, reason=Reason.INAPPLICABLE)
+    return _Outcome(Status.PASSED, detail)
 
 
 def _architecture(
