@@ -79,6 +79,11 @@ scales. Some exporters use other conventions, including zero scales, padding,
 different names or transposed layouts. The production gate does not infer a
 profile from a dtype. These results do not establish inference compatibility.
 
+The production `scan.modelopt` setting has separate worker and rebuild
+regressions. They exercise named linear layers, 2D block scales, split
+shards and byte preservation. These tests are outside the 20 frozen
+quantization fixtures and do not measure inference quality.
+
 ### GGUF and ONNX
 
 Run `lazaret bench formats > formats.json`. Install NumPy 2 or newer to include
