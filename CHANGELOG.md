@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.54.0] - 2026-12-16
+
 ### Added
 
 - Compare floating point ONNX initializers with the trusted base model.
