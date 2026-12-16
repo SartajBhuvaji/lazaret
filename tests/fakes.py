@@ -250,6 +250,7 @@ class FakeSandbox:
     writable_jobs: dict[str, str] = field(default_factory=dict)
     hash_result: dict[str, Any] | None = None
     headers_result: dict[str, Any] | None = None
+    architecture_result: dict[str, Any] | None = None
     onnx_result: dict[str, Any] | None = None
     data_files_result: dict[str, Any] | None = None
     onnx_load_result: dict[str, Any] | None = None
@@ -324,6 +325,18 @@ class FakeSandbox:
                 monitor=MonitorReport(events=events),
                 container_id=cid,
             )
+        if job["task"] == "architecture":
+            result = (
+                self.architecture_result
+                if self.architecture_result is not None
+                else {
+                    "task": "architecture",
+                    "status": "unsupported",
+                    "detail": "no supported model_type",
+                }
+            )
+            events = [Event("start", "a" * 64, "python")]
+            return TaskOutput(result, monitor=MonitorReport(events=events), container_id="a" * 64)
         if job["task"] == "headers":
             result = self.headers_result or {
                 "task": "headers",

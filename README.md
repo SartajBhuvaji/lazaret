@@ -13,7 +13,7 @@ promotion.
 
 1. Resolve and pin: exact commit, author, licence and file formats, with nothing downloaded
 2. Download into quarantine, in a sandbox, with every SHA256 checked
-3. Static scans: ModelScan, ModelAudit, fickling, gguf-radar, safetensors header validation
+3. Static scans: ModelScan, ModelAudit, fickling, gguf-radar, safetensors headers and architecture consistency
 4. Chat template and tokenizer check
 5. Weight diff against the base model, for fine-tunes
 6. Behaviour test on a throwaway GPU machine
@@ -154,6 +154,7 @@ exactly one unknown piece. Any other data file fails: there is no check for it.
 | Check | Fails on | Warns on |
 | --- | --- | --- |
 | `headers` | any malformed safetensors header or shard index; a data file that breaks the rules above; for ONNX, see below | ONNX contrib ops and ops only onnxruntime defines, unused initializers or external bytes, unread external data; control characters or a byte order mark in a text file |
+| `architecture` | missing or duplicate tensors, inconsistent layer counts, wrong dimensions, out-of-range tokenizer IDs | unexpected tensors, mixed precision inconsistent with declared dtype, unverified weight tying, unsupported variants of a recognized layout |
 | `modelscan` | critical or high findings | medium findings |
 | `modelaudit` | critical findings | warnings |
 | `gguf-radar` | malicious verdicts | suspicious or incomplete verdicts |
@@ -179,6 +180,36 @@ unsafe when any part of the module path is on its list, so a training file that 
 ordinary calls, which every PyTorch file has, are shown as notes only. So is ModelAudit's
 warning that it cannot prove `torch._utils._rebuild_tensor_v2` is safe to import: every
 PyTorch checkpoint calls it, and the pickle is rebuilt to safetensors anyway.
+
+### Architecture consistency
+
+`lazaret checks <run-id> --step scan` shows the `architecture` result.
+The read-only worker compares the root `config.json` with the kept root
+safetensors headers across shards. It runs without network access or a GPU.
+Use a matching worker image when upgrading. A missing worker result blocks
+the scan.
+
+| Dense layout | Checks specific to the layout |
+| --- | --- |
+| Llama and Mistral | Grouped-query projection widths, head dimensions and gated feed-forward layers |
+| Qwen2 and Qwen3 | Qwen2 projection biases and Qwen3 query and key normalization |
+| Gemma and Gemma2 | Explicit attention head widths and Gemma2 feed-forward normalization |
+| BERT | Word, position and token type embeddings, encoder projections and masked language model heads |
+| GPT-2 | Position embeddings, fused attention and transposed Conv1D projection dimensions |
+
+The check compares vocabulary size with embedding rows. When a root
+`tokenizer.json` is present, vocabulary and added token IDs must fit those
+rows. A tied language model may omit a separate output matrix. The check
+reads metadata only and cannot establish that separately stored values are
+equal or that the model behaves as intended.
+
+The worker limits the config to 2 MiB, the tokenizer to 64 MiB and the
+layer count to 4,096. It reports an inapplicable check for other families,
+missing root config or weights, and explicit ModelOpt profiles. It excludes
+`adapter_model.safetensors`. For a supported model type, a declared
+quantization configuration, local experts or cross-attention requires
+review. Task-specific tensors outside the supported layout can also
+require review.
 
 ### Pickle detonation
 
