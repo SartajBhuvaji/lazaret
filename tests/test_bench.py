@@ -327,7 +327,13 @@ def test_committed_results_use_the_current_schema() -> None:
 
 def result(sample_id: str, cls: str, defence: str, ok: bool, **scanners: str) -> dict[str, Any]:
     verdicts = {"modelscan": "n/a", "modelaudit": "n/a", "gguf-radar": "n/a", "fickling": "n/a"}
-    outcomes = {"detected": ok, "refused": False, "refused_by": [], "blocked_by_finding": ok}
+    detected = not ok if defence == "pass" else ok
+    outcomes = {
+        "detected": detected,
+        "refused": False,
+        "refused_by": [],
+        "blocked_by_finding": detected,
+    }
     return {
         "id": sample_id,
         "class": cls,
@@ -337,6 +343,22 @@ def result(sample_id: str, cls: str, defence: str, ok: bool, **scanners: str) ->
         "outcomes": outcomes,
         "scanners": verdicts | scanners,
     }
+
+
+def test_incomplete_control_is_not_a_false_alarm() -> None:
+    control = result("clean", "clean control", "pass", False, modelaudit="error")
+    control["outcomes"].update(
+        detected=False, refused=True, refused_by=["scanner-error"], blocked_by_finding=False
+    )
+    summary = harness.summarise([control])
+    assert summary["false_positives"] == []
+    saved: dict[str, Any] = {
+        "schema": 3,
+        "samples": [control],
+        "summary": {**summary, "false_positives": ["clean"]},
+    }
+    assert harness.relabel(saved)["summary"] == summary
+    assert saved["summary"]["false_positives"] == ["clean"]
 
 
 def test_summary_and_report() -> None:
