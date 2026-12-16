@@ -117,3 +117,20 @@ def test_bad_input_is_not_silently_counted() -> None:
         compare(corpus(row, row))
     with pytest.raises(ValueError, match="schema"):
         compare({**corpus(row), "schema": 2})
+
+
+def test_format_policy_uses_actual_inventory_only() -> None:
+    from lazaret_ml.bench.harness import weight_formats
+
+    clean = weight_formats(["config.json", "model.safetensors"])
+    mixed = weight_formats(["model.safetensors", "pytorch_model.bin"])
+    assert clean == ["safetensors"]
+    assert "onnx" in weight_formats(["model.onnx"])
+    saved = corpus(
+        {**sample("a", "passed", clean=True), "weight_formats": clean},
+        {**sample("b", "passed"), "weight_formats": mixed},
+        {**sample("c", "blocked"), "weight_formats": clean},
+        sample("legacy", "passed"),
+    )
+    stats = compare(saved)["methods"]["safetensors-only"]["overall"]
+    assert (stats["tn"], stats["tp"], stats["fn"], stats["not-run"]) == (1, 1, 1, 1)

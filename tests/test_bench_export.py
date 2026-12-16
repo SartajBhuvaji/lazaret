@@ -31,6 +31,7 @@ def test_export_only_writes_public_columns(tmp_path: Path, monkeypatch: pytest.M
     target = tmp_path / "public"
     counts = export.export(target)
     assert counts["quant-v1-development"] == 20
+    assert counts["formats-v1-development"] == 68
     card = yaml.safe_load((target / "README.md").read_text(encoding="utf-8").split("---")[1])
     names = {file["path"] for config in card["configs"] for file in config["data_files"]}
     assert {p.name for p in target.iterdir()} == names | {"README.md", "summary.json"}

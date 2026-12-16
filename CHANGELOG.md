@@ -5,6 +5,11 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `lazaret bench formats` exercises GGUF and inline and external ONNX tensors.
+  New corpus runs also record the weight formats for a safetensors-only baseline.
+
 ## [0.51.0] - 2026-12-16
 
 ### Added
