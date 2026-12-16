@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Resume interrupted sandbox downloads from the last written byte when the server supports HTTP ranges.
+
 ## [0.57.0] - 2026-12-16
 
 ### Added
