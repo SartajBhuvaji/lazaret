@@ -207,11 +207,19 @@ def run_scan(
     runtime_ops: set[str] = set()  # ONNX models using ops only onnxruntime defines
     quiet = {f.path for f in files if f.kind == TRAINING_ARGS_KIND}
     try:
-        # 2. Header validation, in the worker.
+        # 2. Derive expected value coverage independently in the header worker.
+        expected: dict[str, tuple[int, int]] = {}
         record(
             HEADERS,
             _headers(
-                files, sandbox, quarantine, activity, covered, runtime_ops, config.scan.modelopt
+                files,
+                sandbox,
+                quarantine,
+                activity,
+                covered,
+                runtime_ops,
+                config.scan.modelopt,
+                expected,
             ),
         )
         record(
@@ -220,7 +228,10 @@ def run_scan(
                 files, sandbox, quarantine, activity, results[HEADERS], config.scan.modelopt
             ),
         )
-        record(TENSOR_ANOMALIES, _anomalies(files, sandbox, quarantine, activity, results[HEADERS]))
+        record(
+            TENSOR_ANOMALIES,
+            _anomalies(files, sandbox, quarantine, activity, results[HEADERS], expected),
+        )
         # 3. The scanners, one container each.
         timeout = max(60, config.sandbox.timeout_minutes * 60 - 60)
         if config.scan.detonate_pickles:
@@ -277,10 +288,11 @@ def _headers(
     covered: dict[str, set[str]],
     runtime_ops: set[str],
     modelopt: str | None = None,
+    expected: dict[str, tuple[int, int]] | None = None,
 ) -> _Outcome:
     """Lazaret's own format checks: safetensors headers, ONNX models, then data files."""
     parts = [
-        _safetensors(files, sandbox, quarantine, activity, covered, modelopt),
+        _safetensors(files, sandbox, quarantine, activity, covered, modelopt, expected),
         _onnx(files, sandbox, quarantine, activity, covered, runtime_ops),
         _data_files(files, sandbox, quarantine, activity, covered),
     ]
@@ -308,6 +320,7 @@ def _anomalies(
     quarantine: Path,
     activity: _Activity,
     headers: _Outcome,
+    expected: dict[str, tuple[int, int]],
 ) -> _Outcome:
     paths = sorted(f.path for f in files if not f.left_out and f.kind == "safetensors")
     if not paths:
@@ -328,13 +341,17 @@ def _anomalies(
     if not isinstance(coverage, dict) or set(coverage) != set(paths):
         return _Outcome(Status.FAILED, "incomplete tensor scan", reason=Reason.COVERAGE)
     checked = skipped = 0
-    for pair in coverage.values():
+    for path, pair in coverage.items():
         if (
             not isinstance(pair, list)
             or len(pair) != 2
             or any(type(n) is not int or not 0 <= n <= 2**63 - 1 for n in pair)
         ):
             return _Outcome(Status.FAILED, "invalid tensor counts", reason=Reason.ERROR)
+        if expected.get(path) != (pair[0], pair[1]):
+            return _Outcome(
+                Status.FAILED, f"{path}: tensor counts disagree with header", reason=Reason.COVERAGE
+            )
         checked += pair[0]
         skipped += pair[1]
     problems, warnings = result.get("problems"), result.get("warnings")
@@ -412,6 +429,7 @@ def _safetensors(
     activity: _Activity,
     covered: dict[str, set[str]],
     modelopt: str | None = None,
+    expected: dict[str, tuple[int, int]] | None = None,
 ) -> _Outcome | None:
     paths = [f.path for f in files if f.path.endswith((".safetensors", ".safetensors.index.json"))]
     job: dict[str, Any] = {"task": HEADERS, "files": paths}
@@ -433,14 +451,30 @@ def _safetensors(
         )
     problems: list[str] = []
     tensors = 0
+    remaining = {p for p in paths if p.endswith(".safetensors")}
     for item in result["files"]:
-        if not isinstance(item, dict) or item.get("path") not in covered:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("path"), str)
+            or item["path"] not in remaining
+        ):
             return _Outcome(Status.FAILED, "result is malformed", reason=Reason.ERROR)
-        covered[str(item["path"])].add(HEADERS)
-        tensors += int(item.get("tensors", 0))
+        path = item["path"]
+        remaining.remove(path)
+        covered[path].add(HEADERS)
         if item.get("ok") is not True:
             errors = item.get("errors") or ["not ok"]
             problems.append(f"{item['path']}: {'; '.join(str(e) for e in errors[:2])}")
+            continue
+        count = item.get("tensors")
+        if type(count) is not int or not 0 <= count <= 2**63 - 1:
+            return _Outcome(Status.FAILED, "invalid header tensor count", reason=Reason.ERROR)
+        tensors += count
+        floats = item.get("nonempty_floats")
+        if expected is not None and type(floats) is int and 0 <= floats <= count:
+            expected[path] = (floats, count - floats)
+    if remaining:
+        return _Outcome(Status.FAILED, "missing safetensors header results", reason=Reason.COVERAGE)
     problems.extend(str(e) for e in result.get("index_errors", []))
     if problems or result.get("ok") is not True:
         return _Outcome(

@@ -29,6 +29,7 @@ MAX_HEADER_BYTES = 100 * 1024 * 1024
 MAX_TENSORS = 1_000_000
 MAX_INDEX_BYTES = 50 * 1024 * 1024
 MAX_ERRORS = 10
+FLOAT_BYTES = {"F64": 8, "F32": 4, "F16": 2, "BF16": 2}
 
 # Bits per element. Sub-byte types must fill whole bytes.
 DTYPE_BITS = {
@@ -64,6 +65,7 @@ class FileReport:
     path: str
     ok: bool
     tensors: int = 0
+    nonempty_floats: int = 0
     errors: list[str] = field(default_factory=list)
     names: list[str] = field(default_factory=list, repr=False)
 
@@ -121,6 +123,11 @@ def validate_file(path: Path, rel: str) -> FileReport:
         header, data_size = read_header(path)
         report.names = check_header(header, data_size, report.errors)
         report.tensors = len(report.names)
+        if not report.errors:
+            report.nonempty_floats = sum(
+                entry["dtype"] in FLOAT_BYTES and 0 not in entry["shape"]
+                for entry in header.values()
+            )
     except HeaderError as exc:
         report.errors.append(str(exc))
     except OSError as exc:
@@ -236,7 +243,13 @@ def validate(root: Path, paths: Iterable[str]) -> dict[str, Any]:
             index_errors.extend(check_index(root / rel, shards, rel))
     return {
         "files": [
-            {"path": r.path, "ok": r.ok, "tensors": r.tensors, "errors": r.errors}
+            {
+                "path": r.path,
+                "ok": r.ok,
+                "tensors": r.tensors,
+                "nonempty_floats": r.nonempty_floats,
+                "errors": r.errors,
+            }
             for r in reports.values()
         ],
         "index_errors": index_errors,

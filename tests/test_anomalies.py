@@ -151,3 +151,33 @@ def test_finding_limit_blocks_incomplete_result(
     monkeypatch.setattr(anomalies, "MAX_EXAMPLES", 1)
     safetensors(tmp_path / FILE, {k: ("F32", [32, 32], bytes(4096)) for k in ["a", "b"]})
     assert anomalies.scan(tmp_path, [FILE])["ok"] is False
+
+
+@pytest.mark.parametrize("counts", [[0, 0], [0, 1], [2, 0]])
+def test_incomplete_float_coverage(tmp_path: Path, counts: list[int]) -> None:
+    result = {"task": TASK, "ok": True, "coverage": {FILE: counts}, "problems": [], "warnings": []}
+    run = scan(tmp_path, sandbox=FakeSandbox(anomalies_result=result))
+    assert statuses(run)[TASK] is Status.FAILED
+
+
+def test_mixed_shards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "files"
+    root.mkdir()
+    other = "packed.safetensors"
+    safetensors(root / FILE, {"bias": ("F32", [], bytes(4)), "empty": ("F32", [0], b"")})
+    safetensors(root / other, {"packed": ("U8", [2], bytes(2))})
+    monkeypatch.setattr(worker, "QUARANTINE", tmp_path)
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"task": "headers", "files": [FILE, other]}))
+    worker.main([str(job)])
+    headers = json.loads(capsys.readouterr().out)
+    result = {"task": TASK, **anomalies.scan(root, [FILE, other])}
+    box = FakeSandbox(headers_result=headers, anomalies_result=result)
+    files = {FILE: "safetensors", other: "safetensors"}
+    run = scan(tmp_path / "valid", make_run(files), box)
+    assert statuses(run)[TASK] is Status.PASSED
+    result["coverage"] = {FILE: [0, 2], other: [1, 0]}
+    run = scan(tmp_path / "swapped", make_run(files), box)
+    assert statuses(run)[TASK] is Status.FAILED

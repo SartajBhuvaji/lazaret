@@ -35,7 +35,7 @@ import numpy as np
 from lazaret_ml.formats import headers, onnx_file
 from lazaret_ml.formats.tensors import TensorError
 
-FLOATS = {"F64": 8, "F32": 4, "F16": 2, "BF16": 2}
+FLOATS = headers.FLOAT_BYTES
 CHUNK_ITEMS = 4 * 1024 * 1024
 # The top-direction share needs the whole change in memory: up to 1 GB as float32.
 MAX_SPECTRAL = 256 * 1024 * 1024

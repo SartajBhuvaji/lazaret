@@ -188,8 +188,9 @@ The `tensor-anomalies` check runs automatically during `scan`, even without
 a base model or config. After header validation the read-only worker streams
 F16, BF16, F32 and F64 values from kept safetensors in chunks. This adds a
 pass over those weights. NaN or infinity fails the scan, even in a small bias.
-The report counts empty tensors and other dtypes as skipped. Packed quantized
-weights are never unpacked. Other file formats are outside this check.
+The report counts empty tensors and other dtypes as skipped. Checked and
+skipped totals must match each shard's validated header or the scan fails.
+Packed quantized weights stay packed. Other file formats are outside this check.
 
 For tensors with at least two dimensions and 1,024 values, a constant value
 (including all zeros) or a peak absolute value at least 64 times the root
