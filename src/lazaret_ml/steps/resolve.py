@@ -61,7 +61,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
@@ -178,47 +178,10 @@ def run_resolve(
 ) -> None:
     """Run every resolve check, record the results, and pin the commit."""
     now = now or datetime.now(UTC)
-    step = run.step("resolve")
-    step.checks = []
-
-    def record(name: str, outcome: _Outcome) -> None:
-        reason = outcome.reason or reason_for(name, outcome.status, outcome.detail)
-        step.checks.append(
-            Check(name=name, status=outcome.status, detail=outcome.detail, reason=reason)
-        )
-        if outcome.stop and run.stopped is None:
-            run.stopped = f"resolve/{name}: {outcome.detail}"
-
-    try:
-        info = hub.model_info(run.source.repo_id, run.source.requested_revision)
-    except HubError as exc:
-        # The Hub could not be asked (unreachable, no access): nothing was learned
-        # about the model.
-        record("commit", _Outcome(Status.FAILED, str(exc), stop=True, reason=Reason.SETUP))
-        for name in ("access", "author", "license", "formats", "remote-code"):
-            record(
-                name,
-                _Outcome(Status.FAILED, "not run: model info unavailable", reason=Reason.NOT_RUN),
-            )
-        step.finish()
+    info = resolve_metadata(run, config, secrets, hub, now)
+    if info is None:
         return
-
-    commit = _check_commit(run.source.repo_id, run.source.requested_revision, info)
-    record("commit", commit)
-    if commit.status is not Status.FAILED:
-        run.source.commit = info.commit
-    run.source.gated = info.gated
-    run.source.private = info.private
-    run.source.base_models = list(info.base_models)
-    run.files = _pin_files(info.files, config.policy.allowed_formats, config.policy.onnx_models)
-
-    record("access", _check_access(info, secrets))
-    record("author", _check_author(run.source.repo_id, info, hub, config.policy.recent_days, now))
-    record("license", _check_license(info, config.policy.allowed_licenses))
-    formats, run.excluded_files = _check_formats(
-        info.files, config.policy.allowed_formats, config.policy.onnx_models
-    )
-    record("formats", formats)
+    record = _recorder(run)
     remote, code = _check_remote_code(run.source.repo_id, info, hub)
     record("remote-code", remote)
     if code:
@@ -239,7 +202,61 @@ def run_resolve(
         for base in run.source.adapter_bases:
             base.trusted = config.policy.trusts_base(base.repo_id) is not None
         record("adapter-base", outcome)
-    step.finish()
+    run.step("resolve").finish()
+
+
+def _recorder(run: RunState) -> Callable[[str, _Outcome], None]:
+    step = run.step("resolve")
+
+    def record(name: str, outcome: _Outcome) -> None:
+        reason = outcome.reason or reason_for(name, outcome.status, outcome.detail)
+        step.checks.append(
+            Check(name=name, status=outcome.status, detail=outcome.detail, reason=reason)
+        )
+        if outcome.stop and run.stopped is None:
+            run.stopped = f"resolve/{name}: {outcome.detail}"
+
+    return record
+
+
+def resolve_metadata(
+    run: RunState, config: Config, secrets: Secrets, hub: HubClient, now: datetime
+) -> ModelInfo | None:
+    """Populate the metadata portion of resolve. Only run_resolve can finish a good step."""
+    step = run.step("resolve")
+    step.checks = []
+    record = _recorder(run)
+    try:
+        info = hub.model_info(run.source.repo_id, run.source.requested_revision)
+    except HubError as exc:
+        # The Hub could not be asked (unreachable, no access): nothing was learned
+        # about the model.
+        record("commit", _Outcome(Status.FAILED, str(exc), stop=True, reason=Reason.SETUP))
+        for name in ("access", "author", "license", "formats", "remote-code"):
+            record(
+                name,
+                _Outcome(Status.FAILED, "not run: model info unavailable", reason=Reason.NOT_RUN),
+            )
+        step.finish()
+        return None
+
+    commit = _check_commit(run.source.repo_id, run.source.requested_revision, info)
+    record("commit", commit)
+    if commit.status is not Status.FAILED:
+        run.source.commit = info.commit
+    run.source.gated = info.gated
+    run.source.private = info.private
+    run.source.base_models = list(info.base_models)
+    run.files = _pin_files(info.files, config.policy.allowed_formats, config.policy.onnx_models)
+
+    record("access", _check_access(info, secrets))
+    record("author", _check_author(run.source.repo_id, info, hub, config.policy.recent_days, now))
+    record("license", _check_license(info, config.policy.allowed_licenses))
+    formats, run.excluded_files = _check_formats(
+        info.files, config.policy.allowed_formats, config.policy.onnx_models
+    )
+    record("formats", formats)
+    return info
 
 
 MAX_BASES = 20

@@ -5,6 +5,14 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Preview Hub metadata and policy checks with `lazaret inspect`. Use `lazaret plan` to see file selection, download size and local disk requirements before starting a run.
+
+### Fixed
+
+- Reject Hub listings with missing or invalid file sizes to avoid underestimating downloads.
+
 ## [0.56.0] - 2026-12-16
 
 ### Added
