@@ -1000,6 +1000,19 @@ Step 2 checks the size first: it refuses a run whose files to fetch add up to mo
 `download` check says how much it fetched. Quarantine is a folder in each run's folder;
 `storage.quarantine_bucket` is not used.
 
+### Interrupted downloads
+
+The sandbox worker retries an interrupted transfer once. If it received part
+of a file, it asks for the remaining bytes from the same pinned URL. When the
+server sends the full file instead, the worker starts the file and both hashes
+over. A partial response must match the requested offset and pinned size.
+The host still verifies the entire file against the pinned digest.
+
+This happens automatically during a running download, including base weights.
+The worker discards unfinished files when retries run out. A new job starts
+from scratch. It cannot resume after the sandbox exits or a machine restarts.
+Small gated files fetched separately by the host keep their existing behavior.
+
 ### Preview an intake
 
 ```bash
