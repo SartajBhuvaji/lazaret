@@ -72,7 +72,7 @@ from lazaret_ml.steps.download import FILES_DIR as QUARANTINE_FILES
 from lazaret_ml.steps.download import files_to_download, run_download
 from lazaret_ml.steps.promote import promoted_files
 from lazaret_ml.steps.rebuild import run_rebuild
-from lazaret_ml.steps.resolve import run_resolve
+from lazaret_ml.steps.resolve import WEIGHT_FORMATS, alternative_format, run_resolve
 from lazaret_ml.steps.scan import run_scan
 from lazaret_ml.steps.scanners import SCANNERS
 from lazaret_ml.steps.template_check import run_template
@@ -423,7 +423,21 @@ def run_sample(
     run_rebuild(run, sandbox, quarantine)
     seconds = time.monotonic() - start
     promoted = payload_promoted(run, quarantine) if hub.meta.get("marker") else None
-    return {**score(run, hub.meta, promoted), "seconds": round(seconds, 1)}
+    return {
+        **score(run, hub.meta, promoted),
+        "seconds": round(seconds, 1),
+        "weight_formats": weight_formats(hub.data),
+    }
+
+
+def weight_formats(paths: Iterable[str]) -> list[str]:
+    """Record recognized weight formats before policy excludes alternate copies."""
+    formats = set()
+    for path in paths:
+        kind = alternative_format(path) or WEIGHT_FORMATS.get(Path(path).suffix.lower())
+        if kind:
+            formats.add(kind)
+    return sorted(formats)
 
 
 def score(run: RunState, meta: dict[str, Any], promoted: bool | None) -> dict[str, Any]:

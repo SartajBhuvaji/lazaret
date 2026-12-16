@@ -63,6 +63,15 @@ def _method(samples: list[dict[str, Any]], split: str, name: str) -> dict[str, A
             counts["defence_met"] += int(attack and sample["caught"])
         elif name == "promote-all":
             observed, mixed = "accept", False
+        elif name == "safetensors-only":
+            formats = sample.get("weight_formats")
+            if formats is None:
+                observed = "not-run"
+            elif not isinstance(formats, list) or not all(isinstance(x, str) for x in formats):
+                raise ValueError("invalid weight formats")
+            else:
+                observed = "accept" if set(formats) == {"safetensors"} else "reject"
+            mixed = False
         else:
             verdict = sample["scanners"].get(name, "not run")
             if verdict not in _SCANNER:
@@ -120,13 +129,13 @@ def compare(corpus: dict[str, Any]) -> dict[str, Any]:
             if type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0:
                 raise ValueError("invalid sample duration")
             seconds.append(duration)
-    if scanners.intersection({"lazaret", "promote-all"}):
+    if scanners.intersection({"lazaret", "promote-all", "safetensors-only"}):
         raise ValueError("scanner name conflicts with a baseline")
     return {
         "split": split,
         "elapsed_seconds": math.fsum(seconds) if len(seconds) == len(samples) else None,
         "methods": {
             name: _method(samples, split, name)
-            for name in ("lazaret", "promote-all", *sorted(scanners))
+            for name in ("lazaret", "promote-all", "safetensors-only", *sorted(scanners))
         },
     }
