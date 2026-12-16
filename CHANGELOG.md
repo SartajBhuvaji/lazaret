@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Check dense Llama, Mistral, Qwen2/3, Gemma/2, BERT and GPT-2 safetensors against their configuration and tokenizer during static scans.
+
 ## [0.59.0] - 2026-12-16
 
 ### Added
