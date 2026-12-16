@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from lazaret_ml.bench import matrix, quantization
+from lazaret_ml.bench import formats, matrix, quantization
 
 CARD = """---
 pretty_name: Lazaret structural development and regression checks
@@ -24,6 +24,10 @@ configs:
   data_files:
   - split: development
     path: quant-v1-development.jsonl
+- config_name: formats-v1
+  data_files:
+  - split: development
+    path: formats-v1-development.jsonl
 ---
 
 # Lazaret structural checks
@@ -36,6 +40,9 @@ The development split exercises byte lengths and tensor offsets. The frozen test
 split covers shape, metadata and shard indices. The challenge split exercises
 packed types and empty tensors. Cases share recipes and are correlated. The
 public test cases are regression checks once used for tuning.
+
+The formats suite pairs complete and truncated GGUF and ONNX files. The
+GGUF parser requires NumPy. Without it, GGUF is recorded as unsupported.
 
 Each row gives a case ID, family, expected decision and observed decision.
 The quantization suite also records the raw header decision. Scale checks are
@@ -51,6 +58,7 @@ def export(target: Path) -> dict[str, int]:
         raise FileExistsError(f"Choose a new directory for the benchmark export: {target}")
     runs = [matrix.run(split) for split in matrix.SPLITS]
     runs.append(quantization.benchmark())
+    runs.append(formats.run())
     tables: dict[str, str] = {}
     summaries = {}
     counts = {}

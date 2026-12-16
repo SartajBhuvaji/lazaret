@@ -1040,6 +1040,17 @@ def bench_export(target: Path) -> None:
         _fail(f"Cannot export dataset: {exc}", True)
 
 
+@bench_app.command("formats")
+def bench_formats() -> None:
+    """Check generated GGUF and ONNX layouts locally and print JSON."""
+    from lazaret_ml.bench.formats import run
+
+    result = run()
+    _print_json(result)
+    if result["summary"]["development"]["overall"]["error"]:
+        raise typer.Exit(2)
+
+
 @bench_app.command("matrix")
 def bench_matrix(
     split: Annotated[str, typer.Option(help="development, test or challenge")] = "development",
