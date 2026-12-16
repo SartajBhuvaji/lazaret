@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Retry trace delivery when the gVisor monitor socket fills during a scan.
+
 ## [0.60.0] - 2026-12-16
 
 ### Added
