@@ -293,7 +293,7 @@ def _headers(
     """Lazaret's own format checks: safetensors headers, ONNX models, then data files."""
     parts = [
         _safetensors(files, sandbox, quarantine, activity, covered, modelopt, expected),
-        _onnx(files, sandbox, quarantine, activity, covered, runtime_ops),
+        _onnx(files, sandbox, quarantine, activity, covered, runtime_ops, expected),
         _data_files(files, sandbox, quarantine, activity, covered),
     ]
     found = [p for p in parts if p is not None]
@@ -322,13 +322,19 @@ def _anomalies(
     headers: _Outcome,
     expected: dict[str, tuple[int, int]],
 ) -> _Outcome:
-    paths = sorted(f.path for f in files if not f.left_out and f.kind == "safetensors")
+    paths = sorted(f.path for f in files if not f.left_out and f.kind in {"safetensors", ONNX_KIND})
+    external = sorted(f.path for f in files if not f.left_out and f.kind == ONNX_DATA_KIND)
     if not paths:
-        return _Outcome(Status.PASSED, "no kept safetensors", reason=Reason.INAPPLICABLE)
+        return _Outcome(
+            Status.PASSED, "no kept safetensors or ONNX models", reason=Reason.INAPPLICABLE
+        )
     if headers.status is Status.FAILED:
         return _Outcome(Status.FAILED, "header checks failed", reason=Reason.NOT_RUN)
     output = sandbox.run_task(
-        {"task": TENSOR_ANOMALIES, "files": paths}, quarantine, egress=False, read_only=True
+        {"task": TENSOR_ANOMALIES, "files": paths, "external": external},
+        quarantine,
+        egress=False,
+        read_only=True,
     )
     activity.add(TENSOR_ANOMALIES, output.monitor, output.container_id)
     result = output.result if isinstance(output.result, dict) else {}
@@ -501,6 +507,7 @@ def _onnx(
     activity: _Activity,
     covered: dict[str, set[str]],
     runtime_ops: set[str],
+    expected: dict[str, tuple[int, int]] | None = None,
 ) -> _Outcome | None:
     """Strict ONNX checks of kept models and their external data. Only kept files are
     sent, so external data can only point at a kept data file. Valid models that use ops
@@ -530,21 +537,35 @@ def _onnx(
     tensors = 0
     seen: set[str] = set()
     for item in result["files"]:
-        if not isinstance(item, dict) or item.get("path") not in models:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("path"), str)
+            or item["path"] not in models
+            or item["path"] in seen
+        ):
             return _Outcome(Status.FAILED, "ONNX check result is malformed", reason=Reason.ERROR)
         path = str(item["path"])
         external = item.get("external", [])
-        if not isinstance(external, list) or not set(external) <= data:
+        if not isinstance(external, list) or any(
+            not isinstance(p, str) or p not in data for p in external
+        ):
             return _Outcome(Status.FAILED, "ONNX check result is malformed", reason=Reason.ERROR)
         seen.add(path)
         covered[path].add(HEADERS)
         for name in external:
             covered[name].add(HEADERS)
-        tensors += int(item.get("tensors", 0))
         if item.get("ok") is not True:
             errors = item.get("errors") or ["not ok"]
             problems.append(f"{path}: {'; '.join(str(e) for e in errors[:2])}")
-        elif item.get("runtime_ops"):
+            continue
+        count = item.get("tensors")
+        if type(count) is not int or not 0 <= count <= 2**63 - 1:
+            return _Outcome(Status.FAILED, "invalid ONNX tensor count", reason=Reason.ERROR)
+        tensors += count
+        floats = item.get("nonempty_floats")
+        if expected is not None and type(floats) is int and 0 <= floats <= count:
+            expected[path] = (floats, count - floats)
+        if item.get("runtime_ops"):
             runtime_ops.add(path)
         warnings.extend(f"{path}: {w}" for w in item.get("warnings", []))
     if seen != models:

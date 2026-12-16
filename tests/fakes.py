@@ -15,7 +15,7 @@ from lazaret_ml.review import ReviewFinding, ReviewVerdict
 from lazaret_ml.sandbox.docker import ProgramOutput, SandboxSetupError, TaskOutput
 from lazaret_ml.sandbox.monitor import Event, MonitorReport
 from lazaret_ml.steps.scanners import ModelScan
-from lazaret_ml.worker import onnxload
+from lazaret_ml.worker import anomalies, onnxload
 from lazaret_ml.worker.rebuild import hash_one, rebuild_one, run_jobs, verify_one
 from lazaret_ml.worker.templates import check_files
 from lazaret_ml.worker.weightdiff import compare
@@ -338,6 +338,11 @@ class FakeSandbox:
                     "warnings": [],
                 }
             )
+            if self.anomalies_result is None and any(p.endswith(".onnx") for p in job["files"]):
+                result = {
+                    "task": "tensor-anomalies",
+                    **anomalies.scan(quarantine / "files", job["files"], job.get("external")),
+                }
             events = [Event("start", "e" * 64, "python")]
             return TaskOutput(result, monitor=MonitorReport(events=events), container_id="e" * 64)
         if job["task"] == "architecture":

@@ -260,7 +260,7 @@ def test_scan_covers_tensor_rebuild_source(sandbox: DockerSandbox, tmp_path: Pat
     name = "pytorch_model.bin"
     run = scan_run(sandbox, tmp_path, {name: ("pytorch-pickle", control.files[name])})
     results = scan_results(run)
-    assert results["tensor-anomalies"] == (Status.PASSED, "no kept safetensors")
+    assert results["tensor-anomalies"] == (Status.PASSED, "no kept safetensors or ONNX models")
     for check in ("modelaudit", "modelscan", "fickling", "coverage", "activity"):
         status, detail = results[check]
         assert status is Status.PASSED, f"{check}: {detail}"
