@@ -111,10 +111,10 @@ mdurl==0.1.2 \
     --hash=sha256:84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8
 ml-dtypes==0.7.0 \
     --hash=sha256:3c4e47f553a04d33886160a9600e2313e5bee8c1c3da997baa23c8fecbfab189
-modelaudit==0.3.0 \
-    --hash=sha256:8846c21735e9911ef7201517af2c21690774ebef7ad8d5fcfe659379008d7f66
-modelaudit-picklescan==0.2.0 \
-    --hash=sha256:2a50f03920d8f66199cb2808bbb68edf93497eb004289338a525554d6731a7c8
+modelaudit==0.3.1 \
+    --hash=sha256:1a6b6efe584723fc3ec6d465d106e64e7994b011cb28d6aad0f5221a1d20c65b
+modelaudit-picklescan==0.2.1 \
+    --hash=sha256:9cfae221084f057961887d434513e66feddfbae1270a2d1ad715b35b13c9e906
 modelscan==0.8.8 \
     --hash=sha256:a1997df2368628daa1b3f394f5660a338b1debc623dec67b38f665ba04ad967e
 msgpack==1.2.4 \

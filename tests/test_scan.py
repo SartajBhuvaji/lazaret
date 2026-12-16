@@ -80,7 +80,7 @@ def test_clean_run_passes(tmp_path: Path) -> None:
     files = {f.path: f.scanned_by for f in run.files}
     assert files["model.safetensors"] == ["headers", "modelaudit"]
     assert files["onnx/model.onnx"] == ["modelaudit"]
-    assert run.scanners == {"modelaudit": "0.3.0"}
+    assert run.scanners == {"modelaudit": "0.3.1"}
     # No pickle or GGUF files: those scanners did not run.
     assert [c[0] for c in sandbox.commands] == ["modelaudit"]
     assert details(run)["modelscan"] == "no files for this scanner"
@@ -110,7 +110,7 @@ def test_all_scanners_run_on_their_files(tmp_path: Path) -> None:
     }
     assert run.scanners == {
         "modelscan": "0.8.8",
-        "modelaudit": "0.3.0",
+        "modelaudit": "0.3.1",
         "gguf-radar": "0.2.0",
         "fickling": "0.1.13",
     }
