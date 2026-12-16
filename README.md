@@ -204,6 +204,25 @@ cannot tamper with.
 A payload can still wait, or check where it is before acting, so a pass here is evidence,
 not proof; the static scanners and the rebuild (which never runs a pickle) still apply.
 
+### ModelOpt linear weights
+
+For a run expected to contain ModelOpt linear weights, set `scan.modelopt`
+to `nvfp4` or `fp8`. Leave it unset for ordinary intake. The read-only
+worker checks kept safetensors and requires at least one matching matrix.
+Shards in one directory may supply each other's scales. Duplicate names,
+orphan weight scales and missing results from older workers fail the scan.
+
+- `nvfp4` expects packed U8 weights, one nonnegative finite E4M3
+  `weight_scale` per row and block of 16 values, and a positive finite
+  F32 `weight_scale_2` per matrix.
+- `fp8` expects E4M3 weights with a positive finite F32 `weight_scale`
+  per matrix. Both profiles check a matching F32 `input_scale` if present.
+
+These checks cover the named linear layouts in
+[vLLM's ModelOpt implementation](https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/layers/quantization/modelopt.py).
+They do not validate fused experts, block FP8, runtime kernels or predictions.
+Full-precision layers can coexist with the selected layout.
+
 ## Base models
 
 The template, tokenizer and weight diff checks compare a model with its base model, and

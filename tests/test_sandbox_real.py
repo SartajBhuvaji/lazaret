@@ -28,7 +28,7 @@ from lazaret_ml.steps.rebuild import run_rebuild
 from lazaret_ml.steps.resolve import _pin_files
 from lazaret_ml.steps.scan import run_scan
 from lazaret_ml.steps.template_check import run_template
-from weightfiles import ONE, gguf, glob, q8_block, simple_checkpoint, text, tup
+from weightfiles import ONE, gguf, glob, q8_block, safetensors, simple_checkpoint, text, tup
 from weightfiles import torch_zip as checkpoint_zip
 
 pytestmark = [
@@ -59,6 +59,23 @@ def test_selftest_passes_offline(sandbox: DockerSandbox, tmp_path: Path) -> None
     failed = [c for c in output.result["checks"] if not c["ok"]]
     assert failed == []
     assert output.proxy_log == []
+
+
+def test_worker_checks_modelopt_scales(sandbox: DockerSandbox, tmp_path: Path) -> None:
+    files = tmp_path / "files"
+    files.mkdir()
+    name = "model.safetensors"
+    job = {"task": "headers", "files": [name], "weights": [name], "modelopt": "nvfp4"}
+    safetensors(
+        files / name,
+        {
+            "proj.weight": ("U8", [1, 8], bytes(8)),
+            "proj.weight_scale": ("F8_E4M3", [1, 1], b"8"),
+            "proj.weight_scale_2": ("F32", [], struct.pack("<f", 1.0)),
+        },
+    )
+    output = sandbox.run_task(job, tmp_path, egress=False, read_only=True)
+    assert output.result and output.result["ok"] and output.result["layers"] == 1
 
 
 def test_monitor_sees_the_selftest_probes(sandbox: DockerSandbox, tmp_path: Path) -> None:
