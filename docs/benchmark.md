@@ -11,6 +11,7 @@ The [evaluation roadmap](evaluation-roadmap.md) describes the research questions
 | --- | --- | --- |
 | `bench matrix` | Generated structural cases in three splits | Header lengths, layouts, shard indices and packed types |
 | `bench quantization` | 20 generated development fixtures | Safetensors header decisions and coverage gaps |
+| `bench formats` | 68 generated GGUF and ONNX cases | Block and tensor sizes, including separate ONNX data files |
 | `bench corpus` and `bench run` | 19 synthetic defect cases and 3 controls | Whether the expected defence held through resolution, scan, template checks and rebuild |
 | `bench clean` | Real Hub repositories | Findings, warnings, time and tensor preservation through rebuild |
 | `bench report` | Existing corpus and clean JSON | Markdown tables derived from the recorded runs |
@@ -70,6 +71,25 @@ all four controls and rejected all eight length errors. It accepted all eight
 scale variants. Those eight have `observed=unsupported` because the reader has
 no check for the relationship between weights and scales. The raw decision is
 in `header_accepted`. These simplified layouts do not establish inference support.
+
+### GGUF and ONNX
+
+Run `lazaret bench formats > formats.json`. Install NumPy 2 or newer to include
+the GGUF reader. If NumPy is missing, the runner marks those cases unsupported.
+Only generated files reach these readers. No graph executes.
+
+| Development group | Controls accepted | Truncations rejected |
+| --- | ---: | ---: |
+| GGUF | 24/24 | 24/24 |
+| ONNX with inline data | 5/5 | 5/5 |
+| ONNX with external data | 5/5 | 5/5 |
+
+The GGUF fixtures cover F32, F16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0 and
+Q2_K through Q6_K at one and three blocks. Each ONNX control contains
+an Identity graph with F16, F32, F64, I32 or I64 weights. The ONNX reference
+checker independently validates the ten controls in the tests. The negative
+cases remove one byte of tensor data. A pass here establishes neither numerical
+accuracy nor compatibility with a serving runtime.
 
 ### Run the gate
 
@@ -134,6 +154,15 @@ finish the PyTorch control. This counts as an error and leaves two controls
 in the false positive denominator. The results use a different review setup
 from the earlier [evaluation](evaluation.md).
 
+The first pinned compatibility batch used four repositories from the catalog.
+The local policy refused `hf-internal-testing/tiny-random-bert` and
+`peft-internal-testing/tiny-random-BertModel-lora` before download because
+their Hub metadata did not declare a license. The runs for
+`microsoft/resnet-18` and `facebook/dinov2-small` downloaded 140,663,550
+and 176,552,592 bytes respectively. ModelAudit reported incomplete scans of
+the PyTorch copies in both. None of these four runs reached tensor verification.
+The batch gives no completed controls from which to estimate a false positive rate.
+
 ### Behavioural observations and calibration
 
 Both commands read local JSON arrays. The following examples illustrate the
@@ -177,7 +206,11 @@ fine-tunes as negatives and document excluded comparisons.
 ## Scoring
 
 `bench compare` reads a schema 3 corpus run and checks its summary before
-comparing Lazaret, the scanners and a baseline that accepts every sample.
+comparing Lazaret and the scanners with two baselines. One accepts every sample.
+The other accepts only inventories whose sole recognized weight format is
+safetensors. Alternate copies count. Older runs without a recorded inventory
+are marked unrun for this baseline. A format refusal is a policy prediction,
+not evidence that a scanner found anything.
 It scores findings, including warnings, separately from whether the specified
 defence held. The worst recall includes all ties among families with a
 denominator. A finding accompanied by an error contributes to both detections
@@ -209,9 +242,9 @@ lazaret bench export new-dataset
 ```
 
 The target must be new. The command regenerates the built-in public suites
-and writes a dataset card, four JSONL tables and a summary. No Hub token,
+and writes a dataset card, five JSONL tables and a summary. No Hub token,
 upload, model files, raw logs or private results are involved. An I/O error
-stops the export. Review the six files, source revision and licensing before
+stops the export. Review the seven files, source revision and licensing before
 publishing. Keep the dataset separate from model repositories.
 
 ## Remaining coverage and release rules
