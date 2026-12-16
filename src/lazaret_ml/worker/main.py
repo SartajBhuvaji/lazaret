@@ -368,7 +368,10 @@ def main(argv: list[str] | None = None) -> int:
         files = download(job["files"], job.get("proxy"), dest=dest)
         output = {"task": task, "ok": all(f.ok for f in files), "files": [asdict(f) for f in files]}
     elif task == "tensor-anomalies":
-        output = {"task": task, **anomalies.scan(QUARANTINE / FILES_DIR, job["files"])}
+        output = {
+            "task": task,
+            **anomalies.scan(QUARANTINE / FILES_DIR, job["files"], job.get("external")),
+        }
     elif task == "architecture":
         output = {
             "task": task,

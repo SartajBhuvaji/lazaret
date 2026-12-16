@@ -57,6 +57,7 @@ MAX_FILE_BYTES = 2**31 - 1  # protobuf's own limit
 MAX_DEPTH = 64  # message nesting, subgraphs included
 MAX_GRAPH_DEPTH = 16  # graphs inside node attributes (If, Loop, Scan)
 MAX_NODES = 2_000_000
+FLOAT_DTYPES = {1: "F32", 10: "F16", 11: "F64", 16: "BF16"}
 MAX_TYPED_ELEMENTS = 65_536  # larger tensors must use raw or external data
 MAX_ERRORS = 20
 MIN_IR_VERSION = 3
@@ -982,6 +983,9 @@ def validate(root: Path, paths: list[str]) -> dict[str, Any]:
             errors=[e[:300] for e in report.errors],
             warnings=[w[:300] for w in report.warnings],
             tensors=len(report.tensors),
+            nonempty_floats=sum(
+                t.data_type in FLOAT_DTYPES and 0 not in t.dims for t in report.tensors
+            ),
             external=external,
             runtime_ops=sorted(report.runtime_ops)[:SHOWN],
         )
