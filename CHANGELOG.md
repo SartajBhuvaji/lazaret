@@ -12,6 +12,7 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Reject Hub listings with missing or invalid file sizes to avoid underestimating downloads.
+- Fix two weight comparison test annotations for mypy 2.5.
 
 ## [0.56.0] - 2026-12-16
 
