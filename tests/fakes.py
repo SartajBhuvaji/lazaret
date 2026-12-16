@@ -370,7 +370,14 @@ class FakeSandbox:
         if job["task"] == "weight-diff":
             result = self.weight_diff_result or {
                 "task": "weight-diff",
-                **compare(quarantine / "files", job["candidate"], quarantine / "base", job["base"]),
+                **compare(
+                    quarantine / "files",
+                    job["candidate"],
+                    quarantine / "base",
+                    job["base"],
+                    job.get("onnx"),
+                    job.get("external"),
+                ),
             }
             events = [Event("start", "w" * 64, "python")]
             return TaskOutput(result, monitor=MonitorReport(events=events), container_id="w" * 64)

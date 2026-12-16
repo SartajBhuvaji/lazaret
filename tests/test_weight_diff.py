@@ -381,6 +381,109 @@ def test_a_fine_tune_of_its_base_passes(tmp_path: Path) -> None:
     assert "weight-diff" in sandbox.read_only_jobs
 
 
+@pytest.mark.parametrize("storage", ["inline", "external", "typed"])
+def test_onnx_lineage(tmp_path: Path, storage: str) -> None:
+    onnx = pytest.importorskip("onnx")
+    values = np.arange(16, dtype=np.float32).reshape(4, 4)
+    run, hub, sandbox = setup(tmp_path, {"w": values}, {"w": values})
+    root = tmp_path / "q" / "files"
+    run.files.clear()
+    (root / "model.safetensors").unlink()
+    helper = onnx.helper
+    weight = onnx.numpy_helper.from_array(values, "w")
+    if storage == "typed":
+        weight = helper.make_tensor("w", 1, [4, 4], values.ravel())
+    graph = helper.make_graph(
+        [helper.make_node("Identity", ["w"], ["out"])],
+        "g",
+        [],
+        [helper.make_tensor_value_info("out", 1, [4, 4])],
+        [weight],
+    )
+    proto = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+    onnx.save_model(
+        proto,
+        str(root / "model.onnx"),
+        save_as_external_data=storage == "external",
+        location="model.onnx_data",
+        size_threshold=0,
+    )
+    for path in root.iterdir():
+        run.files.append(
+            PinnedFile(
+                path=path.name,
+                size=path.stat().st_size,
+                blob_id="0" * 40,
+                kind="onnx" if path.suffix == ".onnx" else "onnx-data",
+                downloaded=True,
+            )
+        )
+    found = diff(tmp_path, run, hub, sandbox)
+    assert found["onnx"][0] is Status.PASSED
+    assert found["lineage"][0] is Status.PASSED, found
+    assert "100% of its bytes" in found["lineage"][1]
+    assert "model.onnx" in found["changes"][1]
+    assert "weight-diff" in sandbox.read_only_jobs
+    assert not (root.parent / "base").exists()
+
+
+def test_onnx_missing_external_data_and_unsupported_weights(tmp_path: Path) -> None:
+    onnx = pytest.importorskip("onnx")
+    from lazaret_ml.formats.tensors import TensorError
+
+    root = tmp_path / "files"
+    root.mkdir()
+    weight = onnx.numpy_helper.from_array(np.ones((2, 2), dtype=np.int8), "q")
+    graph = onnx.helper.make_graph(
+        [onnx.helper.make_node("Identity", ["q"], ["out"])],
+        "g",
+        [],
+        [onnx.helper.make_tensor_value_info("out", 3, [2, 2])],
+        [weight],
+    )
+    proto = onnx.helper.make_model(graph, opset_imports=[onnx.helper.make_opsetid("", 17)])
+    onnx.save_model(
+        proto,
+        str(root / "q.onnx"),
+        save_as_external_data=True,
+        location="q.onnx_data",
+        size_threshold=0,
+    )
+    with pytest.raises(TensorError, match="not part of the model"):
+        weightdiff.compare(root, [], root, [], ["q.onnx"])
+    item = weightdiff.compare(root, [], root, [], ["q.onnx"], ["q.onnx_data"])["variants"]["q.onnx"]
+    assert item["omitted"] == 1
+    assert changes(item).status is lineage(item, BASE).status is Status.WARNING
+
+
+def test_onnx_outlier_is_not_hidden_by_safetensors(tmp_path: Path) -> None:
+    onnx = pytest.importorskip("onnx")
+    values = np.ones((4, 4), dtype=np.float32)
+    run, hub, sandbox = setup(tmp_path, {"w": values}, {"w": values})
+    for name, data in (("same.onnx", values), ("changed.onnx", -values)):
+        graph = onnx.helper.make_graph(
+            [onnx.helper.make_node("Identity", ["w"], ["out"])],
+            "g",
+            [],
+            [onnx.helper.make_tensor_value_info("out", 1, [4, 4])],
+            [onnx.numpy_helper.from_array(data, "w")],
+        )
+        proto = onnx.helper.make_model(graph, opset_imports=[onnx.helper.make_opsetid("", 17)])
+        path = tmp_path / "q" / "files" / name
+        path.write_bytes(proto.SerializeToString())
+        run.files.append(
+            PinnedFile(
+                path=name, size=path.stat().st_size, blob_id="0" * 40, kind="onnx", downloaded=True
+            )
+        )
+    found = diff(tmp_path, run, hub, sandbox)
+    assert found["lineage"][0] is Status.WARNING
+    assert "changed.onnx" in found["lineage"][1]
+    assert "same.onnx" not in found["lineage"][1]
+    sandbox.weight_diff_result = {"ok": True, "variants": {}}
+    assert diff(tmp_path, run, hub, sandbox)["diff"][0] is Status.FAILED
+
+
 def test_a_planted_rank_one_edit_is_a_warning(tmp_path: Path) -> None:
     base = {f"model.layers.{i}.mlp.down_proj.weight": RNG.normal(size=(128, 96)) for i in range(6)}
     candidate = tuned(base, scale=0.07)

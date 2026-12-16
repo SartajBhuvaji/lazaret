@@ -98,6 +98,11 @@ checker independently validates the ten controls in the tests. The negative
 cases remove one byte of tensor data. A pass here establishes neither numerical
 accuracy nor compatibility with a serving runtime.
 
+The 68 format cases do not measure lineage. Separate weight-diff regressions
+exercise ONNX raw bytes, typed fields, external data and mixed repositories.
+One test changes only one ONNX copy while the safetensors copy matches the
+base. The changed graph must still trigger a lineage warning.
+
 ### Run the gate
 
 Use a configured sandbox and a new scratch directory. The corpus generator

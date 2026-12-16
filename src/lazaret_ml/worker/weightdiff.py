@@ -32,7 +32,7 @@ from typing import Any
 
 import numpy as np
 
-from lazaret_ml.formats import headers
+from lazaret_ml.formats import headers, onnx_file
 from lazaret_ml.formats.tensors import TensorError
 
 FLOATS = {"F64": 8, "F32": 4, "F16": 2, "BF16": 2}
@@ -49,6 +49,7 @@ class Entry:
     shape: tuple[int, ...]
     offset: int
     nbytes: int
+    inline: bytes | None = None
 
 
 def index(folder: Path, files: list[str]) -> dict[str, Entry]:
@@ -79,6 +80,9 @@ def index(folder: Path, files: list[str]) -> dict[str, Entry]:
 def _floats(entry: Entry) -> Iterator[np.ndarray[Any, np.dtype[np.float64]]]:
     """The tensor's values as float64, CHUNK_ITEMS at a time."""
     size = FLOATS[entry.dtype]
+    if entry.inline is not None:
+        yield _decode(entry.inline, entry.dtype)
+        return
     total = entry.nbytes // size
     with entry.path.open("rb") as handle:
         handle.seek(entry.offset)
@@ -184,11 +188,70 @@ def top_share(a: Entry, b: Entry) -> float | None:
     return min(top / total, 1.0)
 
 
+def _onnx_index(root: Path, rel: str, external: list[str]) -> tuple[dict[str, Entry], int]:
+    """Index graph initializers only. Never infer a name or transpose by shape."""
+    sizes = onnx_file._sizes(root, [rel, *external])
+    model = onnx_file.parse(root / rel)
+    found: dict[str, Entry] = {}
+    omitted = 0
+    try:
+        report = onnx_file.inspect(model, rel, sizes)
+        if report.errors:
+            raise TensorError(f"{rel}: {report.errors[0]}")
+        seen: set[str] = set()
+        for tensor in report.tensors:
+            if not tensor.where.startswith("graph/initializer["):
+                omitted += 1
+                continue
+            if tensor.name in seen:
+                raise TensorError(f"{rel}: duplicate initializer")
+            seen.add(tensor.name)
+            dtype = {1: "F32", 10: "F16", 11: "F64", 16: "BF16"}.get(tensor.data_type)
+            if not dtype or not math.prod(tensor.dims):
+                omitted += 1
+                continue
+            path = root / rel
+            inline = None
+            if tensor.external:
+                data_path, offset, length = tensor.external
+                path = root / data_path
+            elif tensor.raw:
+                offset, length = tensor.raw.offset, tensor.raw.length
+            elif tensor.typed:
+                values = tensor.proto[tensor.typed]
+                if len(values) != math.prod(tensor.dims):
+                    raise TensorError(f"{rel}: typed initializer length mismatch")
+                raw_type = {"F32": "<f4", "F64": "<f8"}.get(dtype, "<u2")
+                inline = np.asarray(values, dtype=raw_type).tobytes()
+                offset, length = 0, len(inline)
+            else:
+                raise TensorError(f"{rel}: missing initializer data")
+            found[tensor.name] = Entry(path, dtype, tensor.dims, offset, length, inline)
+    finally:
+        model.close()
+    return found, omitted
+
+
 def compare(
-    candidate: Path, candidate_files: list[str], base: Path, base_files: list[str]
+    candidate: Path,
+    candidate_files: list[str],
+    base: Path,
+    base_files: list[str],
+    onnx: list[str] | None = None,
+    external: list[str] | None = None,
 ) -> dict[str, Any]:
-    ours = index(candidate, candidate_files)
     theirs = index(base, base_files)
+    if not onnx:
+        return _compare(index(candidate, candidate_files), theirs)
+    variants = {}
+    for rel in onnx:
+        ours, omitted = _onnx_index(candidate, rel, external or [])
+        variants[rel] = {**_compare(ours, theirs), "omitted": omitted}
+    primary = _compare(index(candidate, candidate_files), theirs) if candidate_files else {}
+    return {"ok": True, "primary": primary, "variants": variants}
+
+
+def _compare(ours: dict[str, Entry], theirs: dict[str, Entry]) -> dict[str, Any]:
     tensors: dict[str, list[float | int | None]] = {}
     shape_differs: dict[str, list[list[int]]] = {}
     dtype_differs: dict[str, list[str]] = {}

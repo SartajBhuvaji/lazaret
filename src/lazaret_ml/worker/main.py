@@ -369,10 +369,22 @@ def main(argv: list[str] | None = None) -> int:
             output = {
                 "task": task,
                 **weightdiff.compare(
-                    QUARANTINE / FILES_DIR, job["candidate"], QUARANTINE / BASE_DIR, job["base"]
+                    QUARANTINE / FILES_DIR,
+                    job["candidate"],
+                    QUARANTINE / BASE_DIR,
+                    job["base"],
+                    job.get("onnx"),
+                    job.get("external"),
                 ),
             }
-        except (OSError, ValueError, TensorError, headers.HeaderError) as exc:
+        except (
+            OSError,
+            ValueError,
+            TensorError,
+            headers.HeaderError,
+            onnx_file.OnnxError,
+            OverflowError,
+        ) as exc:
             output = {"task": task, "ok": False, "error": str(exc)[:500]}
     elif task == "detonate":
         name = str(job["file"])
