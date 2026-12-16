@@ -5,6 +5,11 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Compare floating point ONNX initializers with the trusted base model.
+  Report each kept graph separately, including gaps in tensor coverage.
+
 ## [0.53.1] - 2026-12-16
 
 ### Fixed

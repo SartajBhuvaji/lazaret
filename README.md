@@ -418,8 +418,15 @@ ModelAudit cannot finish two kinds of real ONNX model, and these two gaps are a 
 needs sign-off instead of a failure: a model over its 512 MiB whole-file read limit (its
 byte and string detectors do not run), and a model the onnx checker refuses because it uses
 ops only onnxruntime defines, when Lazaret's parser found such ops in it. Any other
-incomplete ModelAudit scan of a kept model fails. The weight diff does not compare ONNX
-models with the base, so a kept ONNX model is a warning that needs sign-off too.
+incomplete ModelAudit scan of a kept model fails.
+
+Step 5 compares each kept ONNX graph separately against the pinned base's
+safetensors. It matches top-level F16, BF16, F32 and F64 initializers by name
+and shape, including typed fields and external data. It does not guess how an
+exporter renamed, fused or transposed weights. Missing matches, unsupported
+tensors, nested graph weights and tensor attributes can require sign-off.
+The comparison describes the weights only. Graph and load checks still run
+during rebuild.
 
 ## Rebuild
 
@@ -968,8 +975,8 @@ There are two modes:
   Rejections are not signed: a rejection can only stop a run.
 
 - Warnings are of two kinds. A routine one is a check that could not apply to this model
-  ("not applicable": no base to diff, a GGUF model the GPU test cannot load, ONNX models
-  the diff does not compare, left-out files too large to scan). `--routine` signs off all
+  (no base to diff, a GGUF model the GPU test cannot load, left-out files
+  too large to scan). `--routine` signs off all
   of those at once. Anything else is a finding, and each one is named with
   `--check step/check` (repeat it for several).
 - `lazaret checks` shows every line of a detail that `status` shortens, whether each
