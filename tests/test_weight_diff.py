@@ -27,7 +27,7 @@ def f32(values: np.ndarray[Any, Any]) -> bytes:
 
 
 def bf16(values: np.ndarray[Any, Any]) -> bytes:
-    bits = values.astype("<f4").view("<u4") >> 16
+    bits: np.ndarray[Any, np.dtype[np.uint32]] = values.astype("<f4").view("<u4") >> 16
     return bits.astype("<u2").tobytes()
 
 
@@ -190,7 +190,7 @@ def test_a_result_from_an_older_worker_still_reads() -> None:
     old = result_for({"w": [0.0, 1.0, 2, None]}) | {"ok": True}
     parsed, error = _parse(old, None)
     assert error is None and changes(parsed).detail == "all 1 tensors identical to the base"
-    half = old | {"nonfinite": []}  # some new fields without the rest: malformed
+    half: dict[str, Any] = old | {"nonfinite": []}  # some new fields without the rest: malformed
     assert _parse(half, None)[1] == "the diff result is malformed"
 
 
