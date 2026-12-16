@@ -3,6 +3,7 @@
 import hashlib
 import json
 import socket
+from collections.abc import Iterator
 from pathlib import Path
 
 import httpx
@@ -145,6 +146,119 @@ def spec(path: str = "model.safetensors", size: int = len(BODY)) -> dict[str, ob
 
 def transport(body: bytes = BODY, status: int = 200) -> httpx.MockTransport:
     return httpx.MockTransport(lambda request: httpx.Response(status, content=body))
+
+
+class Interrupted(httpx.SyncByteStream):
+    def __iter__(self) -> Iterator[bytes]:
+        yield BODY[:5]
+        raise httpx.ReadError("dropped connection")
+
+
+@pytest.mark.parametrize("interrupt", [True, False])
+def test_resume_pinned_download(tmp_path: Path, interrupt: bool) -> None:
+    requests = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        assert request.headers["accept-encoding"] == "identity"
+        if len(requests) == 1:
+            assert "range" not in request.headers
+            stream = Interrupted() if interrupt else httpx.ByteStream(BODY[:5])
+            return httpx.Response(200, stream=stream, headers={"ETag": '"v1"'})
+        assert request.headers["range"] == "bytes=5-"
+        assert request.headers["if-range"] == '"v1"'
+        return httpx.Response(206, content=BODY[5:], headers={"Content-Range": "bytes 5-12/13"})
+
+    [result] = worker.download([spec()], None, tmp_path, httpx.MockTransport(send))
+    assert result.ok and result.bytes == len(BODY)
+    assert len(requests) == 2
+    assert (tmp_path / "files/model.safetensors").read_bytes() == BODY
+    assert result.sha256 == hashlib.sha256(BODY).hexdigest()
+    assert result.blob_sha1 == hashlib.sha1(b"blob 13\0" + BODY, usedforsecurity=False).hexdigest()
+
+
+def test_resume_range_ignored_starts_over(tmp_path: Path) -> None:
+    def send(request: httpx.Request) -> httpx.Response:
+        if "range" not in request.headers:
+            return httpx.Response(200, content=b"stale", headers={"ETag": 'W/"weak"'})
+        assert "if-range" not in request.headers
+        return httpx.Response(200, content=BODY)
+
+    [result] = worker.download([spec()], None, tmp_path, httpx.MockTransport(send))
+    assert result.ok and result.sha256 == hashlib.sha256(BODY).hexdigest()
+    assert result.blob_sha1 == hashlib.sha1(b"blob 13\0" + BODY, usedforsecurity=False).hexdigest()
+    assert (tmp_path / "files/model.safetensors").read_bytes() == BODY
+
+
+@pytest.mark.parametrize(
+    ("headers", "suffix"),
+    [
+        ({}, BODY[5:]),
+        ({"Content-Range": "bytes 4-12/13"}, BODY[5:]),
+        ({"Content-Range": "bytes 5-12/14"}, BODY[5:]),
+        ({"Content-Range": "bytes 5-11/13"}, BODY[5:]),
+        ({"Content-Range": "bytes 5-12/13", "ETag": '"v2"'}, BODY[5:]),
+        ({"Content-Range": "bytes 5-12/13", "Content-Encoding": "br"}, BODY[5:]),
+        ({"Content-Range": "bytes 5-12/13"}, BODY[5:-1]),
+        ({"Content-Range": "bytes 5-12/13"}, BODY[5:] + b"x"),
+    ],
+)
+def test_bad_resume_removes_partial_file(
+    tmp_path: Path, headers: dict[str, str], suffix: bytes
+) -> None:
+    def send(request: httpx.Request) -> httpx.Response:
+        if "range" not in request.headers:
+            return httpx.Response(200, stream=Interrupted(), headers={"ETag": '"v1"'})
+        return httpx.Response(206, stream=httpx.ByteStream(suffix), headers=headers)
+
+    [result] = worker.download([spec()], None, tmp_path, httpx.MockTransport(send))
+    assert not result.ok
+    assert not (tmp_path / "files/model.safetensors").exists()
+
+
+def test_resume_follows_redirect_without_validator(tmp_path: Path) -> None:
+    offsets = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "huggingface.co":
+            return httpx.Response(302, headers={"Location": "https://cdn.example.com/object"})
+        offsets.append(request.headers.get("range"))
+        assert "if-range" not in request.headers
+        if len(offsets) == 1:
+            return httpx.Response(200, stream=Interrupted())
+        return httpx.Response(206, content=BODY[5:], headers={"Content-Range": "bytes 5-12/13"})
+
+    [result] = worker.download([spec()], None, tmp_path, httpx.MockTransport(send))
+    assert offsets == [None, "bytes=5-"]
+    assert result.ok and result.sha256 == hashlib.sha256(BODY).hexdigest()
+
+
+def test_interrupted_retry_is_bounded_and_cleaned_up(tmp_path: Path) -> None:
+    offsets = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        offsets.append(request.headers.get("range"))
+        if len(offsets) == 1:
+            return httpx.Response(200, stream=Interrupted())
+        return httpx.Response(206, stream=Interrupted(), headers={"Content-Range": "bytes 5-12/13"})
+
+    [result] = worker.download([spec()], None, tmp_path, httpx.MockTransport(send))
+    assert offsets == [None, "bytes=5-"]
+    assert not result.ok and "ReadError" in result.error
+    assert not (tmp_path / "files/model.safetensors").exists()
+
+
+def test_download_does_not_resume_previous_job(tmp_path: Path) -> None:
+    target = tmp_path / "files/model.safetensors"
+    target.parent.mkdir()
+    target.write_bytes(BODY[:5])
+
+    def send(request: httpx.Request) -> httpx.Response:
+        assert "range" not in request.headers
+        return httpx.Response(200, content=BODY)
+
+    [result] = worker.download([spec()], None, tmp_path, httpx.MockTransport(send))
+    assert result.ok and target.read_bytes() == BODY
 
 
 def test_download_streams_and_hashes(tmp_path: Path) -> None:

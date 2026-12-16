@@ -33,12 +33,13 @@ import hashlib
 import json
 import os
 import platform
+import re
 import socket
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from urllib.parse import urlparse
 
 import httpx
@@ -50,7 +51,6 @@ from lazaret_ml.worker import detonate, onnxload, rebuild, templates, weightdiff
 QUARANTINE = Path("/quarantine")
 FILES_DIR = "files"
 BASE_DIR = "base"  # the declared base model, for the weight diff
-CHUNK = 1024 * 1024
 DOWNLOAD_ATTEMPTS = 2
 
 SECRET_NAMES = frozenset(
@@ -248,53 +248,75 @@ def _download_one(client: httpx.Client, base: Path, spec: dict[str, Any]) -> Dow
         return Downloaded(path, False, error="path leaves the quarantine folder")
     target.parent.mkdir(parents=True, exist_ok=True)
 
-    last_error = ""
-    for _ in range(DOWNLOAD_ATTEMPTS):
-        target.unlink(missing_ok=True)
-        try:
-            return _stream(client, str(spec["url"]), target, path, expected)
-        except httpx.TransportError as exc:
-            last_error = f"network error: {type(exc).__name__}"
-        except _TooLarge:
-            target.unlink(missing_ok=True)
-            return Downloaded(path, False, error=f"larger than the pinned size of {expected} bytes")
-        except _HttpStatus as exc:
-            target.unlink(missing_ok=True)
-            return Downloaded(path, False, error=str(exc))
+    # Only keep bytes written by this invocation. Never reopen a partial file.
     target.unlink(missing_ok=True)
-    return Downloaded(path, False, error=last_error)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(target, flags, 0o640)
+    complete = False
+    try:
+        with os.fdopen(fd, "wb") as out:
+            result = _transfer(client, str(spec["url"]), out, path, expected)
+        complete = result.ok
+        return result
+    finally:
+        if not complete:
+            target.unlink(missing_ok=True)
 
 
-class _TooLarge(Exception):
-    pass
-
-
-class _HttpStatus(Exception):
-    pass
-
-
-def _stream(client: httpx.Client, url: str, target: Path, path: str, expected: int) -> Downloaded:
+def _transfer(
+    client: httpx.Client, url: str, out: BinaryIO, path: str, expected: int
+) -> Downloaded:
+    """Retry the same pinned URL. The host independently checks the complete file."""
     sha256 = hashlib.sha256()
     blob = hashlib.sha1(f"blob {expected}\0".encode(), usedforsecurity=False)
     total = 0
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    with client.stream("GET", url) as response:
-        if response.status_code != 200:
-            raise _HttpStatus(f"HTTP {response.status_code}")
-        fd = os.open(target, flags, 0o640)
-        with os.fdopen(fd, "wb") as out:
-            for chunk in _chunks(response):
-                total += len(chunk)
-                if total > expected:
-                    raise _TooLarge
-                sha256.update(chunk)
-                blob.update(chunk)
-                out.write(chunk)
-    return Downloaded(path, True, total, sha256.hexdigest(), blob.hexdigest())
-
-
-def _chunks(response: httpx.Response) -> Iterator[bytes]:
-    yield from response.iter_bytes(CHUNK)
+    validator = None
+    error = "incomplete download"
+    for _ in range(DOWNLOAD_ATTEMPTS):
+        headers = {"Accept-Encoding": "identity"}
+        if 0 < total < expected:
+            headers["Range"] = f"bytes={total}-"
+            if validator:
+                headers["If-Range"] = validator
+        try:
+            with client.stream("GET", url, headers=headers) as response:
+                if response.status_code == 200:
+                    # The server may ignore Range or the representation changed.
+                    if total:
+                        out.seek(0)
+                        out.truncate()
+                        sha256 = hashlib.sha256()
+                        blob = hashlib.sha1(f"blob {expected}\0".encode(), usedforsecurity=False)
+                        total = 0
+                    etag = response.headers.get("etag", "")
+                    # Only a single strong, ASCII entity tag can be sent back safely.
+                    validator = etag if re.fullmatch(r'"[!#-~]*"', etag) else None
+                elif response.status_code == 206 and "Range" in headers:
+                    content_range = f"bytes {total}-{expected - 1}/{expected}"
+                    if response.headers.get("content-range") != content_range:
+                        return Downloaded(path, False, error="invalid Content-Range")
+                    if validator and response.headers.get("etag", validator) != validator:
+                        return Downloaded(path, False, error="ETag changed during resume")
+                else:
+                    return Downloaded(path, False, error=f"HTTP {response.status_code}")
+                if response.headers.get("content-encoding", "identity").lower() != "identity":
+                    return Downloaded(path, False, error="unexpected content encoding")
+                # Consume transport chunks directly so a short read is not lost to buffering.
+                for chunk in response.iter_bytes():
+                    if total + len(chunk) > expected:
+                        return Downloaded(
+                            path, False, error=f"larger than the pinned size of {expected} bytes"
+                        )
+                    out.write(chunk)
+                    sha256.update(chunk)
+                    blob.update(chunk)
+                    total += len(chunk)
+            if total == expected:
+                return Downloaded(path, True, total, sha256.hexdigest(), blob.hexdigest())
+            error = f"incomplete download: {total} of {expected} bytes"
+        except httpx.TransportError as exc:
+            error = f"network error: {type(exc).__name__}"
+    return Downloaded(path, False, error=error)
 
 
 def main(argv: list[str] | None = None) -> int:
