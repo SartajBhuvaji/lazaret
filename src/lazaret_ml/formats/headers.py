@@ -195,7 +195,9 @@ def check_index(index_path: Path, shards: dict[str, FileReport], index_rel: str)
         if index_path.stat().st_size > MAX_INDEX_BYTES:
             return [f"{index_rel}: too large"]
         data = _loads(index_path.read_bytes())
-    except (HeaderError, OSError) as exc:
+    except OSError as exc:
+        return [f"{index_rel}: cannot read: {exc.strerror}"]
+    except HeaderError as exc:
         return [f"{index_rel}: {exc}"]
     weight_map = data.get("weight_map") if isinstance(data, dict) else None
     if not isinstance(weight_map, dict) or not all(

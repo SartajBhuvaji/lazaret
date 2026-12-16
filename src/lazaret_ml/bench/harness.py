@@ -518,7 +518,7 @@ def summarise(results: list[dict[str, Any]]) -> dict[str, Any]:
         "missed": by_category["missed"],
         "classes": classes,
         "clean_controls": len(clean),
-        "false_positives": [r["id"] for r in clean if not r["caught"]],
+        "false_positives": [r["id"] for r in clean if r["outcomes"]["detected"]],
     }
 
 
@@ -559,6 +559,18 @@ def relabel(results: dict[str, Any]) -> dict[str, Any]:
     failed and warned checks it stored. Nothing is run again; the sample list, verdicts
     and timings are kept. ``relabelled_from`` keeps the schema the run was measured
     under, so a rescored file is never mistaken for a fresh run."""
+    if results.get("schema") == SCHEMA:
+        # Early schema 3 runs counted every incomplete clean control as a
+        # false alarm. Repair only that exact old calculation.
+        rows = results["samples"]
+        old = [r["id"] for r in rows if r["defence"] == "pass" and not r["caught"]]
+        current = [r["id"] for r in rows if r["defence"] == "pass" and r["outcomes"]["detected"]]
+        if old != current and results["summary"]["false_positives"] == old:
+            return {
+                **results,
+                "summary": {**results["summary"], "false_positives": current},
+                "relabelled_from": results.get("relabelled_from", SCHEMA),
+            }
     if results.get("schema", 1) >= SCHEMA:
         return results
     samples = []
@@ -616,13 +628,16 @@ def run_clean(
     )
     timed("weight-diff", lambda: run_weight_diff(run, config, secrets, hub, sandbox, quarantine))
     timed("rebuild", lambda: run_rebuild(run, sandbox, quarantine))
-    result, failed, warned = outcome(run, CLEAN_STEPS)
+    result, failed, warned, found = assess(run, CLEAN_STEPS)
     tensors = next((c for c in run.step("rebuild").checks if c.name == "tensors"), None)
     size = sum(f.size for f in run.files if f.downloaded)
     shutil.rmtree(quarantine, ignore_errors=True)
     return {
         "model": model,
         "commit": run.source.commit,
+        "reasons": found,
+        "outcomes": outcomes(result, found, None),
+        "scanners": scanner_verdicts(run),
         "outcome": result,
         "failed": failed,
         "warned": warned,

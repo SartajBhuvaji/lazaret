@@ -845,6 +845,9 @@ worker image.
 
 ## Evaluation
 
+The [benchmark guide](docs/benchmark.md) covers local fixtures, model runs,
+quantization probes and how to interpret coverage.
+
 `lazaret bench` runs a synthetic attack corpus and a set of clean models through the
 pipeline. In the latest run, rescored under results schema 3 (nothing run again),
 Lazaret's defence held for 17 of 19 attack samples; the other 2 were refused too, but by

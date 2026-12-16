@@ -1029,6 +1029,84 @@ def ui(
         server.server_close()
 
 
+@bench_app.command("export")
+def bench_export(target: Path) -> None:
+    """Generate a metadata-only dataset in a new local directory. No upload."""
+    from lazaret_ml.bench.export import export
+
+    try:
+        _print_json(export(target))
+    except (OSError, ValueError) as exc:
+        _fail(f"Cannot export dataset: {exc}", True)
+
+
+@bench_app.command("matrix")
+def bench_matrix(
+    split: Annotated[str, typer.Option(help="development, test or challenge")] = "development",
+    manifest_only: Annotated[
+        bool, typer.Option("--manifest-only", help="Hash cases without scoring.")
+    ] = False,
+) -> None:
+    """Print JSON for one versioned split of structural header and index checks."""
+    from lazaret_ml.bench.matrix import run
+
+    try:
+        result = run(split, manifest_only=manifest_only)
+    except ValueError as exc:
+        _fail(str(exc), True)
+    _print_json(result)
+    if not manifest_only and result["summary"][split]["overall"]["error"]:
+        raise typer.Exit(2)
+
+
+@bench_app.command("quantization")
+def bench_quantization(
+    manifest_only: Annotated[
+        bool, typer.Option("--manifest-only", help="List cases without scoring them.")
+    ] = False,
+    json_out: JsonOption = False,
+) -> None:
+    """Check generated quantization fixtures locally. No model download or GPU required."""
+    from lazaret_ml.bench.quantization import benchmark
+
+    try:
+        result = benchmark(manifest_only=manifest_only)
+    except OSError as exc:
+        _fail(f"Cannot prepare quantization benchmark: {exc.strerror}", json_out)
+    if json_out or manifest_only:
+        _print_json(result)
+    else:
+        typer.echo("quant-v1 development cases | safetensors headers only")
+        for name, stats in result["summary"]["development"]["families"].items():
+            typer.echo(
+                f"{name}: {stats['tp']} correctly rejected, {stats['tn']} correctly accepted, "
+                f"{stats['fn']} missed, {stats['fp']} false positives, "
+                f"{stats['unsupported']} unsupported, {stats['error']} errors"
+            )
+        typer.echo("Scale contracts are unsupported. See --json for individual header results.")
+    if not manifest_only and result["summary"]["development"]["overall"]["error"]:
+        raise typer.Exit(2)
+
+
+@bench_app.command("compare")
+def bench_compare(
+    corpus_file: Annotated[Path, typer.Argument(help="Schema 3 results from bench run.")],
+) -> None:
+    """Compare the gate, individual scanners and a promote-all baseline as JSON."""
+    from lazaret_ml.bench.comparison import compare
+    from lazaret_ml.bench.harness import check_summary, relabel
+
+    try:
+        saved = json.loads(corpus_file.read_text(encoding="utf-8"))
+        result = compare(saved)
+        problems = check_summary(relabel(saved))
+        if problems:
+            raise ValueError(problems[0])
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        _fail(f"Cannot compare corpus results: {exc}", True)
+    _print_json(result)
+
+
 @bench_app.command("corpus")
 def bench_corpus(
     target: Annotated[Path, typer.Argument(help="Folder to write the corpus into (replaced).")],
@@ -1053,7 +1131,10 @@ def bench_run(
     sandbox = _sandbox(settings)
 
     def show(result: dict[str, Any]) -> None:
-        mark = "caught" if result["caught"] else "MISSED"
+        if result["defence"] == "pass":
+            mark = "finding" if result["outcomes"]["detected"] else "control"
+        else:
+            mark = "held" if result["caught"] else "unmet"
         typer.echo(f"{mark:7} {result['outcome']:8} {result['id']} ({result['seconds']}s)")
 
     try:
@@ -1066,9 +1147,57 @@ def bench_run(
     out.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
     summary = results["summary"]
     typer.echo(
-        f"Lazaret stopped {summary['lazaret_caught']} of {summary['attacks']} attacks; "
+        f"Defence held for {summary['lazaret_caught']} of {summary['attacks']} attacks. "
         f"false positives on clean controls: {summary['false_positives'] or 'none'}. "
         f"Results in {out}"
+    )
+
+
+@bench_app.command("calibrate")
+def bench_calibrate(
+    observations: Path,
+    target_fpr: Annotated[
+        float, typer.Option(min=0, max=1, help="Development false positive budget.")
+    ],
+) -> None:
+    """Score a median-cosine threshold without changing the gate."""
+    from lazaret_ml.bench.calibration import calibrate
+
+    try:
+        rows = json.loads(observations.read_text(encoding="utf-8"))
+        if not isinstance(rows, list):
+            raise ValueError("Expected an array of lineage observations")
+        _print_json(calibrate(rows, target_fpr))
+    except (OSError, ValueError) as exc:
+        _fail(f"Cannot calibrate: {exc}", True)
+
+
+@bench_app.command("behaviour")
+def bench_behaviour(pairs: Path) -> None:
+    """Compare paired correctness observations from a JSON array."""
+    from lazaret_ml.bench.behaviour import evaluate
+
+    try:
+        _print_json(evaluate(json.loads(pairs.read_text(encoding="utf-8"))))
+    except (OSError, ValueError) as exc:
+        _fail(f"Cannot evaluate pairs: {exc}", True)
+
+
+@bench_app.command("catalog")
+def bench_catalog(
+    family: Annotated[str | None, typer.Option(help="Filter by model family.")] = None,
+    max_mib: Annotated[int | None, typer.Option(min=1, help="Maximum repository MiB.")] = None,
+) -> None:
+    """List pinned public candidates as JSON without downloading any models."""
+    from lazaret_ml.bench.catalog import catalog
+
+    _print_json(
+        [
+            row
+            for row in catalog().values()
+            if (family is None or row["family"] == family)
+            and (max_mib is None or row["bytes"] <= max_mib * 1024**2)
+        ]
     )
 
 
@@ -1077,20 +1206,37 @@ def bench_clean(
     ctx: typer.Context,
     models: Annotated[list[str], typer.Argument(help="Hub models, as org/name.")],
     out: Annotated[Path, typer.Option(help="Results file to write.")] = Path("clean.json"),
+    pinned: Annotated[
+        bool, typer.Option("--pinned", help="Use revisions in bench catalog.")
+    ] = False,
+    budget_mib: Annotated[
+        int, typer.Option(min=1, help="Total catalog file budget with --pinned.")
+    ] = 512,
 ) -> None:
     """Run real models from the Hub through steps 1 to 5 and 7, for false positives and time."""
-    from lazaret_ml.bench import harness
+    from lazaret_ml.bench import catalog, harness
 
+    try:
+        selected = catalog.select(models, budget_mib) if pinned else []
+    except ValueError as exc:
+        _fail(str(exc), False)
     settings = _settings(ctx, False)
     hub = _hub(settings)
     sandbox = _sandbox(settings)
     rows = []
     try:
         with tempfile.TemporaryDirectory(prefix="lazaret-bench-") as work:
-            for model in models:
+            for index, model in enumerate(models):
+                ref = selected[index]["url"] if pinned else model
                 row = harness.run_clean(
-                    model, settings.config, settings.secrets, hub, sandbox, Path(work) / "m"
+                    ref, settings.config, settings.secrets, hub, sandbox, Path(work) / "m"
                 )
+                if pinned:
+                    row.update(
+                        model=model,
+                        family=selected[index]["family"],
+                        requested_revision=selected[index]["revision"],
+                    )
                 rows.append(row)
                 typer.echo(f"{row['outcome']:8} {model} ({row['total_seconds']}s)")
     finally:
