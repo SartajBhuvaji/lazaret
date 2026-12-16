@@ -5,6 +5,12 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The quantization benchmark now checks scale counts, types and values for
+  four explicit layouts and reports the original header decision separately.
+  Invalid non-string tensor types produce a validation error.
+
 ## [0.52.0] - 2026-12-16
 
 ### Added

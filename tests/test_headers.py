@@ -48,6 +48,7 @@ def test_good_file(tmp_path: Path) -> None:
         ({"a": tensor(0, 16, [2, 2]), "b": tensor(8, 24, [4])}, bytes(24), "overlaps"),
         ({"a": tensor(4, 20, [2, 2])}, bytes(20), "leaves a gap"),
         ({"a": tensor(0, 16, [2, 2], "PICKLE")}, bytes(16), "unknown dtype"),
+        ({"a": {**tensor(0, 16, [2, 2]), "dtype": []}}, bytes(16), "unknown dtype"),
         ({"a": tensor(0, 16, [2, -2])}, bytes(16), "non-negative"),
         ({"a": tensor(0, 16, [2, 2.0])}, bytes(16), "non-negative"),  # type: ignore[list-item]
         ({"a": tensor(0, 16, [True, 2])}, bytes(16), "non-negative"),

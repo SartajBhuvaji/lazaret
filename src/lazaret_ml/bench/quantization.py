@@ -17,7 +17,7 @@ from typing import Any
 from lazaret_ml import __version__
 from lazaret_ml.bench.corpus import _safetensors
 from lazaret_ml.bench.metrics import summarise
-from lazaret_ml.formats.headers import validate_file
+from lazaret_ml.formats.scales import validate_profile
 
 
 @dataclass(frozen=True)
@@ -83,31 +83,25 @@ def probe() -> list[dict[str, Any]]:
         for meta, data in recipes():
             try:
                 path.write_bytes(data)
-                report = validate_file(path, path.name)
-                if any(error.startswith("cannot read:") for error in report.errors):
-                    raise OSError("could not read fixture")
+                header_ok, errors = validate_profile(path, meta["family"])
             except OSError:
                 rows.append(
                     {**meta, "observed": "error", "header_accepted": None, "errors": ["I/O error"]}
                 )
                 continue
-            # Structural validity alone cannot establish a scale relationship.
-            observed = "accept" if report.ok else "reject"
-            if meta["scope"] == "scale-contract":
-                observed = "unsupported"
             rows.append(
                 {
                     **meta,
-                    "observed": observed,
-                    "header_accepted": report.ok,
-                    "errors": report.errors,
+                    "observed": "reject" if errors else "accept",
+                    "header_accepted": header_ok,
+                    "errors": errors,
                 }
             )
     return rows
 
 
 def benchmark(*, manifest_only: bool = False) -> dict[str, Any]:
-    suite = {"suite": "quant-v1", "check": "safetensors-header"}
+    suite = {"suite": "quant-v1", "check": "safetensors-header-and-scales"}
     if manifest_only:
         return {**suite, "rows": [meta for meta, _ in recipes()]}
     rows = probe()
