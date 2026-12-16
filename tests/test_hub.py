@@ -25,6 +25,7 @@ MODEL_INFO: dict[str, Any] = {
     "private": False,
     "cardData": {"license": "mit"},
     "tags": ["transformers", "license:mit"],
+    "safetensors": {"parameters": {"F32": 137000000}},
     "config": {"architectures": ["GPT2LMHeadModel"], "model_type": "gpt2"},
     "siblings": [
         {"rfilename": ".gitattributes", "blobId": "602b71f1", "size": 445},
@@ -60,6 +61,7 @@ def test_model_info_parsed() -> None:
     assert seen[0].url.params["blobs"] == "true"
     assert info.commit == COMMIT
     assert info.author == "openai-community"
+    assert info.safetensors_parameters == {"F32": 137000000}
     assert info.license == "mit"
     assert info.created_at == datetime(2022, 3, 2, 23, 29, 4, tzinfo=UTC)
     assert [f.path for f in info.files] == [".gitattributes", "model.safetensors"]
@@ -177,6 +179,8 @@ def test_timeout_is_unavailable() -> None:
         {**MODEL_INFO, "sha": None},
         {k: v for k, v in MODEL_INFO.items() if k != "siblings"},
         {**MODEL_INFO, "siblings": [{"rfilename": 3}]},
+        {**MODEL_INFO, "siblings": [{"rfilename": "x.bin"}]},
+        {**MODEL_INFO, "siblings": [{"rfilename": "x.bin", "size": -1}]},
         {**MODEL_INFO, "siblings": [{"rfilename": "a.bin", "lfs": {"sha256": "nothex"}}]},
     ],
 )
