@@ -15,6 +15,8 @@ Tasks:
   with quarantine mounted read-only.
 - ``headers``: strict safetensors header validation (see :mod:`lazaret_ml.formats.headers`), with
   quarantine mounted read-only.
+- ``gguf-headers``: validate offsets and count expected GGUF tensors, read-only.
+- ``tensor-anomalies``: read kept weights in chunks for numerical checks, read-only.
 - ``hash-sources``: hash the tensors of each weight file to be rebuilt, with quarantine
   mounted read-only.
 - ``rebuild``: write each weight file again in canonical form under
@@ -46,7 +48,15 @@ import httpx
 
 from lazaret_ml.formats import architecture, data_files, headers, modelopt, onnx_file
 from lazaret_ml.formats.tensors import TensorError
-from lazaret_ml.worker import anomalies, detonate, onnxload, rebuild, templates, weightdiff
+from lazaret_ml.worker import (
+    anomalies,
+    detonate,
+    gguf_values,
+    onnxload,
+    rebuild,
+    templates,
+    weightdiff,
+)
 
 QUARANTINE = Path("/quarantine")
 FILES_DIR = "files"
@@ -367,6 +377,8 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"download destination {dest!r} is not allowed")
         files = download(job["files"], job.get("proxy"), dest=dest)
         output = {"task": task, "ok": all(f.ok for f in files), "files": [asdict(f) for f in files]}
+    elif task == "gguf-headers":
+        output = {"task": task, **gguf_values.validate(QUARANTINE / FILES_DIR, job["files"])}
     elif task == "tensor-anomalies":
         output = {
             "task": task,

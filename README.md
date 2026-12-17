@@ -159,7 +159,7 @@ exactly one unknown piece. Any other data file fails: there is no check for it.
 
 | Check | Fails on | Warns on |
 | --- | --- | --- |
-| `headers` | any malformed safetensors header or shard index; a data file that breaks the rules above; for ONNX, see below | ONNX contrib ops and ops only onnxruntime defines, unused initializers or external bytes, unread external data; control characters or a byte order mark in a text file |
+| `headers` | malformed GGUF or safetensors headers, invalid shard indexes; a data file that breaks the rules above; for ONNX, see below | ONNX contrib ops and ops only onnxruntime defines, unused initializers or external bytes, unread external data; control characters or a byte order mark in a text file |
 | `architecture` | missing or duplicate tensors, inconsistent layer counts, wrong dimensions, out-of-range tokenizer IDs | unexpected tensors, mixed precision inconsistent with declared dtype, unverified weight tying, unsupported variants of a recognized layout |
 | `tensor-anomalies` | NaN, infinity, incomplete worker result | constant matrices, extreme peaks, repeated weights, unusual layer scale or precision |
 | `modelscan` | critical or high findings | medium findings |
@@ -192,22 +192,36 @@ PyTorch checkpoint calls it, and the pickle is rebuilt to safetensors anyway.
 
 The `tensor-anomalies` check runs automatically during `scan`, even without
 a base model or config. The read-only worker checks F16, BF16, F32 and F64
-values in kept safetensors and ONNX models. This adds a pass over those
+values in kept safetensors, GGUF and ONNX models. This adds a pass over those
 weights. NaN or infinity fails the scan, even in a small bias or a constant
-used as a mask. Empty tensors and other dtypes count as skipped. Checked
-and skipped totals must match each validated shard or ONNX model.
+used as a mask. Empty tensors and unsupported value types count as skipped.
+Checked and skipped totals must match the validated counts for each file.
+
+For GGUF v2 and v3, the worker validates the tensor table and reads weights
+at their declared offsets. It decodes the following block types in batches
+of up to 262,144 values and checks the resulting weights. This can increase
+scan time for large models.
+
+- Q4_0, Q4_1, Q5_0, Q5_1 and Q8_0
+- Q2_K, Q3_K, Q4_K, Q5_K and Q6_K
+- IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL and IQ4_XS
+- TQ1_0 and TQ2_0
+
+Integer GGUF tensors count as skipped. An unknown block layout fails header
+validation. Each GGUF file is compared separately, so duplicate layer checks
+do not span split GGUF files. Duplicate checks hash the original block bytes.
 
 For ONNX, the worker reads initializers, nested graphs and tensor-valued
 attributes, including unnamed constants. It streams raw and external data
 in chunks and decodes bounded typed fields. Only kept external data files
 are available to the reader. The scan does not execute the graph, inspect
-scalar operator attributes or unpack quantized weights.
+scalar operator attributes or unpack quantized ONNX weights.
 
 For tensors with at least two dimensions and 1,024 values, a constant value
 (including all zeros) or a peak absolute value at least 64 times the root
 mean square (RMS) triggers a warning. The worker also compares nonconstant
 tensors with matching shapes and names that differ by a layer number after
-`layers`, `layer`, `blocks`, `block` or `h`. Safetensors shards share a directory
+`layers`, `layer`, `blocks`, `block`, `blk` or `h`. Safetensors shards share a directory
 for this comparison. Each ONNX model has its own comparison group limited
 to named top-level initializers.
 

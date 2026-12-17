@@ -14,15 +14,15 @@ from typing import Any
 
 import numpy as np
 
-from lazaret_ml.formats import headers, onnx_file
+from lazaret_ml.formats import gguf_file, headers, onnx_file
 from lazaret_ml.formats.tensors import TensorError
-from lazaret_ml.worker import weightdiff
+from lazaret_ml.worker import gguf_values, weightdiff
 
 MIN_ELEMENTS = 1024
 MIN_LAYERS = 5
 MAX_EXAMPLES = 200
 MAX_MATRICES = 100_000
-LAYER = re.compile(r"\b(layers|layer|blocks|block|h)\.([0-9]+)\.")
+LAYER = re.compile(r"\b(layers|layer|blocks|block|blk|h)\.([0-9]+)\.")
 
 
 @dataclass(frozen=True)
@@ -36,12 +36,18 @@ class Matrix:
 def _inspect(
     entry: weightdiff.Entry, label: str, compare: bool, problems: list[str], warnings: list[str]
 ) -> Matrix | None:
-    count = entry.nbytes // weightdiff.FLOATS[entry.dtype]
+    count = math.prod(entry.shape)
     matrix = len(entry.shape) >= 2 and count >= MIN_ELEMENTS
     digest = hashlib.sha256()
     low, high = math.inf, -math.inf
     peak = squares = 0.0
-    for chunk in weightdiff.float_chunks(entry, update=digest.update if compare else None):
+    update = digest.update if compare and matrix else None
+    chunks = (
+        gguf_values.chunks(entry, update)
+        if entry.dtype in gguf_values.QUANTS
+        else weightdiff.float_chunks(entry, update=update)
+    )
+    for chunk in chunks:
         if not np.isfinite(chunk).all():
             problems.append(f"{label}: NaN or infinity")
             return None
@@ -95,7 +101,9 @@ def _entries(
     root: Path, path: str, external: list[str]
 ) -> Iterator[tuple[str, str, weightdiff.Entry | None]]:
     """Use graph positions for unnamed constants and repeated names in subgraphs."""
-    if path.endswith(".onnx"):
+    if path.endswith(".gguf"):
+        yield from gguf_values.entries(root, path)
+    elif path.endswith(".onnx"):
         for tensor in weightdiff.onnx_tensors(root, path, external):
             top = tensor.where.startswith("graph/initializer[")
             yield tensor.key, tensor.name if top else "", weightdiff.onnx_entry(root, path, tensor)
@@ -115,10 +123,17 @@ def scan(root: Path, files: list[str], external: list[str] | None = None) -> dic
     try:
         for path in sorted(files):
             checked = skipped = 0
-            # Shards share a namespace. Independent ONNX exports never do.
-            scope = Path(path) if path.endswith(".onnx") else Path(path).parent
+            # Shards share a namespace. Independent ONNX and GGUF exports never do.
+            scope = Path(path) if path.endswith((".onnx", ".gguf")) else Path(path).parent
             for label_name, name, entry in _entries(root, path, external or []):
-                if entry is None or entry.dtype not in weightdiff.FLOATS or not entry.nbytes:
+                if (
+                    entry is None
+                    or (
+                        entry.dtype not in weightdiff.FLOATS
+                        and entry.dtype not in gguf_values.QUANTS
+                    )
+                    or not entry.nbytes
+                ):
                     skipped += 1
                     continue
                 checked += 1
@@ -142,6 +157,13 @@ def scan(root: Path, files: list[str], external: list[str] | None = None) -> dic
             _compare(group, warnings)
             if len(problems) + len(warnings) > MAX_EXAMPLES:
                 raise TensorError("tensor finding limit exceeded")
-    except (OSError, ValueError, headers.HeaderError, onnx_file.OnnxError, TensorError) as exc:
+    except (
+        OSError,
+        ValueError,
+        gguf_file.GgufError,
+        headers.HeaderError,
+        onnx_file.OnnxError,
+        TensorError,
+    ) as exc:
         return {"ok": False, "error": str(exc)[:300]}
     return {"ok": True, "coverage": coverage, "problems": problems, "warnings": warnings}

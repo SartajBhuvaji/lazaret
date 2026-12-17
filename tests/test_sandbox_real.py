@@ -61,6 +61,20 @@ def test_selftest_passes_offline(sandbox: DockerSandbox, tmp_path: Path) -> None
     assert output.proxy_log == []
 
 
+def test_worker_decodes_gguf_values(sandbox: DockerSandbox, tmp_path: Path) -> None:
+    name = "model.gguf"
+    block = struct.pack("<e", float("nan")) + bytes(32)
+    gguf(tmp_path / "files" / name, [("blk.0.w", (32,), 8, block)])
+    output = sandbox.run_task(
+        {"task": "tensor-anomalies", "files": [name]}, tmp_path, egress=False, read_only=True
+    )
+    assert output.error is None
+    assert output.result and output.result["coverage"] == {name: [1, 0]}
+    assert "NaN" in output.result["problems"][0]
+    assert output.monitor is not None
+    assert blind_reason(output.monitor, output.monitor.for_container(output.container_id)) is None
+
+
 def test_worker_checks_modelopt_scales(sandbox: DockerSandbox, tmp_path: Path) -> None:
     files = tmp_path / "files"
     files.mkdir()
@@ -251,7 +265,7 @@ def test_scan_step_passes_clean_files(sandbox: DockerSandbox, tmp_path: Path) ->
     assert {name: status for name, (status, _) in results.items()} == dict.fromkeys(
         results, Status.PASSED
     ), results
-    assert "1 floating-point tensor(s) checked" in results["tensor-anomalies"][1]
+    assert "1 tensor(s) checked" in results["tensor-anomalies"][1]
     assert set(run.scanners) == {"modelscan", "modelaudit", "fickling"}
 
 
@@ -260,7 +274,10 @@ def test_scan_covers_tensor_rebuild_source(sandbox: DockerSandbox, tmp_path: Pat
     name = "pytorch_model.bin"
     run = scan_run(sandbox, tmp_path, {name: ("pytorch-pickle", control.files[name])})
     results = scan_results(run)
-    assert results["tensor-anomalies"] == (Status.PASSED, "no kept safetensors or ONNX models")
+    assert results["tensor-anomalies"] == (
+        Status.PASSED,
+        "no kept safetensors, GGUF or ONNX models",
+    )
     for check in ("modelaudit", "modelscan", "fickling", "coverage", "activity"):
         status, detail = results[check]
         assert status is Status.PASSED, f"{check}: {detail}"

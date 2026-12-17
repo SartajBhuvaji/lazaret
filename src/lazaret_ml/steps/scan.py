@@ -5,10 +5,10 @@ no network and quarantine mounted read-only. Checks:
 
 - ``sandbox``: the self-test passes with a read-only quarantine and no network, and the
   monitor sees its probes.
-- ``tensor-anomalies``: check floating-point values without a base model
+- ``tensor-anomalies``: check floating-point and quantized GGUF values without a base model
 - ``architecture``: check dense model dimensions against the config and tokenizer
   in the read-only worker. Unsupported model families are inapplicable.
-- ``headers``: Lazaret's own strict format checks: safetensors headers (and shard index),
+- ``headers``: Lazaret's own strict format checks: GGUF and safetensors headers (and shard index),
   ONNX models with their external data (see :mod:`lazaret_ml.formats.onnx_file`), and
   the data files promoted as they are: JSON, text and SentencePiece models (see
   :mod:`lazaret_ml.formats.data_files`). Contrib ops, initializers nothing reads,
@@ -19,7 +19,7 @@ no network and quarantine mounted read-only. Checks:
   times out or prints something unreadable fails.
 - ``coverage``: every kept weight file was read by the checks its format needs: pickle
   by ModelScan, ModelAudit and fickling, safetensors and ONNX by the header check and
-  ModelAudit, ONNX external data by the header check, GGUF by gguf-radar and ModelAudit,
+  ModelAudit, ONNX external data by the header check, kept GGUF by headers, gguf-radar and ModelAudit,
   and every kept data file by the header check. A gap fails. A file a scanner could only
   read in part is not counted as read; for a kept file that fails the scanner's check. Left-out files (other runtimes' copies) need
   ModelAudit; one that was not scanned is a warning, and a finding in one fails the run
@@ -77,7 +77,7 @@ CHECKS = (
 REQUIRED = {
     "pytorch-pickle": ("modelscan", "modelaudit", "fickling"),
     "safetensors": (HEADERS, "modelaudit"),
-    "gguf": ("gguf-radar", "modelaudit"),
+    "gguf": (HEADERS, "gguf-radar", "modelaudit"),
     ONNX_KIND: (HEADERS, "modelaudit"),
     ONNX_DATA_KIND: (HEADERS,),
     TRAINING_ARGS_KIND: ("modelscan", "fickling"),
@@ -290,9 +290,10 @@ def _headers(
     modelopt: str | None = None,
     expected: dict[str, tuple[int, int]] | None = None,
 ) -> _Outcome:
-    """Lazaret's own format checks: safetensors headers, ONNX models, then data files."""
+    """Lazaret's own format checks: safetensors, GGUF, ONNX models and data files."""
     parts = [
         _safetensors(files, sandbox, quarantine, activity, covered, modelopt, expected),
+        _gguf_headers(files, sandbox, quarantine, activity, covered, expected),
         _onnx(files, sandbox, quarantine, activity, covered, runtime_ops, expected),
         _data_files(files, sandbox, quarantine, activity, covered),
     ]
@@ -301,7 +302,7 @@ def _headers(
         # Passed with nothing to check: the reason says so, for whoever must tell that
         # apart from a check that did its work (rescan records leave it out).
         return _Outcome(
-            Status.PASSED, "no safetensors, ONNX or data files", reason=Reason.INAPPLICABLE
+            Status.PASSED, "no safetensors, GGUF, ONNX or data files", reason=Reason.INAPPLICABLE
         )
     for status in (Status.FAILED, Status.WARNING):
         bad = [p for p in found if p.status is status]
@@ -314,6 +315,51 @@ def _headers(
     return _Outcome(Status.PASSED, "; ".join(p.detail for p in found))
 
 
+def _gguf_headers(
+    files: list[PinnedFile],
+    sandbox: Sandbox,
+    quarantine: Path,
+    activity: _Activity,
+    covered: dict[str, set[str]],
+    expected: dict[str, tuple[int, int]] | None,
+) -> _Outcome | None:
+    paths = sorted(f.path for f in files if not f.left_out and f.kind == "gguf")
+    if not paths:
+        return None
+    task = "gguf-headers"
+    output = sandbox.run_task(
+        {"task": task, "files": paths}, quarantine, egress=False, read_only=True
+    )
+    activity.add(task, output.monitor, output.container_id)
+    result = output.result if isinstance(output.result, dict) else {}
+    if output.error or result.get("task") != task:
+        return _Outcome(
+            Status.FAILED, output.error or "missing GGUF header result", reason=Reason.ERROR
+        )
+    if result.get("ok") is False and isinstance(result.get("error"), str):
+        return _Outcome(Status.FAILED, result["error"][:350], reason=Reason.FINDING)
+    counts = result.get("coverage")
+    if result.get("ok") is not True or not isinstance(counts, dict) or set(counts) != set(paths):
+        return _Outcome(Status.FAILED, "incomplete GGUF header coverage", reason=Reason.COVERAGE)
+    total = 0
+    for path, pair in counts.items():
+        if not _valid_counts(pair):
+            return _Outcome(Status.FAILED, "invalid GGUF tensor counts", reason=Reason.ERROR)
+        if expected is not None:
+            expected[path] = (pair[0], pair[1])
+        covered[path].add(HEADERS)
+        total += sum(pair)
+    return _Outcome(Status.PASSED, f"{len(paths)} GGUF file(s), {total} tensors, all valid")
+
+
+def _valid_counts(pair: object) -> bool:
+    return (
+        isinstance(pair, list)
+        and len(pair) == 2
+        and all(type(n) is int and 0 <= n <= 2**63 - 1 for n in pair)
+    )
+
+
 def _anomalies(
     files: list[PinnedFile],
     sandbox: Sandbox,
@@ -322,11 +368,13 @@ def _anomalies(
     headers: _Outcome,
     expected: dict[str, tuple[int, int]],
 ) -> _Outcome:
-    paths = sorted(f.path for f in files if not f.left_out and f.kind in {"safetensors", ONNX_KIND})
+    paths = sorted(
+        f.path for f in files if not f.left_out and f.kind in {"safetensors", "gguf", ONNX_KIND}
+    )
     external = sorted(f.path for f in files if not f.left_out and f.kind == ONNX_DATA_KIND)
     if not paths:
         return _Outcome(
-            Status.PASSED, "no kept safetensors or ONNX models", reason=Reason.INAPPLICABLE
+            Status.PASSED, "no kept safetensors, GGUF or ONNX models", reason=Reason.INAPPLICABLE
         )
     if headers.status is Status.FAILED:
         return _Outcome(Status.FAILED, "header checks failed", reason=Reason.NOT_RUN)
@@ -348,11 +396,7 @@ def _anomalies(
         return _Outcome(Status.FAILED, "incomplete tensor scan", reason=Reason.COVERAGE)
     checked = skipped = 0
     for path, pair in coverage.items():
-        if (
-            not isinstance(pair, list)
-            or len(pair) != 2
-            or any(type(n) is not int or not 0 <= n <= 2**63 - 1 for n in pair)
-        ):
+        if not _valid_counts(pair):
             return _Outcome(Status.FAILED, "invalid tensor counts", reason=Reason.ERROR)
         if expected.get(path) != (pair[0], pair[1]):
             return _Outcome(
@@ -370,7 +414,7 @@ def _anomalies(
         )
     ):
         return _Outcome(Status.FAILED, "invalid tensor findings", reason=Reason.ERROR)
-    detail = f"{checked} floating-point tensor(s) checked, {skipped} empty or unsupported"
+    detail = f"{checked} tensor(s) checked, {skipped} empty or unsupported"
     items = problems + warnings
     if items:
         status = Status.FAILED if problems else Status.WARNING

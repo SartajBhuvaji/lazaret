@@ -326,6 +326,14 @@ class FakeSandbox:
                 monitor=MonitorReport(events=events),
                 container_id=cid,
             )
+        if job["task"] == "gguf-headers":
+            result = {
+                "task": "gguf-headers",
+                "ok": True,
+                "coverage": {p: [1, 0] for p in job["files"]},
+            }
+            events = [Event("start", "g" * 64, "python")]
+            return TaskOutput(result, monitor=MonitorReport(events=events), container_id="g" * 64)
         if job["task"] == "tensor-anomalies":
             result = (
                 self.anomalies_result
