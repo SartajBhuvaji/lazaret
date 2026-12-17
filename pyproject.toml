@@ -64,6 +64,7 @@ dev = [
     "types-PyYAML>=6.0",
     # Only the sandbox worker uses these; the tests run its checks directly.
     "jinja2>=3.1",
+    "gguf==0.19.0",
     "gguf-radar==0.2.0",
     "fickling==0.1.13",
     "numpy>=2.0",
