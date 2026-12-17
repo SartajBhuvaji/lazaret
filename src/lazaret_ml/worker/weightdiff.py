@@ -194,48 +194,61 @@ def top_share(a: Entry, b: Entry) -> float | None:
     return min(top / total, 1.0)
 
 
-def _onnx_index(root: Path, rel: str, external: list[str]) -> tuple[dict[str, Entry], int]:
-    """Index graph initializers only. Never infer a name or transpose by shape."""
+def onnx_tensors(root: Path, rel: str, external: list[str]) -> list[onnx_file.Tensor]:
+    """Validate references before reading any external data."""
     sizes = onnx_file._sizes(root, [rel, *external])
     model = onnx_file.parse(root / rel)
-    found: dict[str, Entry] = {}
-    omitted = 0
     try:
         report = onnx_file.inspect(model, rel, sizes)
         if report.errors:
             raise TensorError(f"{rel}: {report.errors[0]}")
         seen: set[str] = set()
         for tensor in report.tensors:
-            if not tensor.where.startswith("graph/initializer["):
-                omitted += 1
-                continue
-            if tensor.name in seen:
-                raise TensorError(f"{rel}: duplicate initializer")
-            seen.add(tensor.name)
-            dtype = {1: "F32", 10: "F16", 11: "F64", 16: "BF16"}.get(tensor.data_type)
-            if not dtype or not math.prod(tensor.dims):
-                omitted += 1
-                continue
-            path = root / rel
-            inline = None
-            if tensor.external:
-                data_path, offset, length = tensor.external
-                path = root / data_path
-            elif tensor.raw:
-                offset, length = tensor.raw.offset, tensor.raw.length
-            elif tensor.typed:
-                values = tensor.proto[tensor.typed]
-                if len(values) != math.prod(tensor.dims):
-                    raise TensorError(f"{rel}: typed initializer length mismatch")
-                raw_type = {"F32": "<f4", "F64": "<f8"}.get(dtype, "<u2")
-                inline = np.asarray(values, dtype=raw_type).tobytes()
-                offset, length = 0, len(inline)
-            else:
-                raise TensorError(f"{rel}: missing initializer data")
-            found[tensor.name] = Entry(path, dtype, tensor.dims, offset, length, inline)
+            if tensor.where.startswith("graph/initializer["):
+                if tensor.name in seen:
+                    raise TensorError(f"{rel}: duplicate initializer")
+                seen.add(tensor.name)
+        return report.tensors
     finally:
         model.close()
-    return found, omitted
+
+
+def onnx_entry(root: Path, rel: str, tensor: onnx_file.Tensor) -> Entry | None:
+    """Resolve one validated tensor. Only bounded typed fields need a copy."""
+    dtype = onnx_file.FLOAT_DTYPES.get(tensor.data_type)
+    if not dtype:
+        return None
+    count = math.prod(tensor.dims)
+    if tensor.typed:
+        values = tensor.proto[tensor.typed]
+        if len(values) != count:
+            raise TensorError(f"{rel}: typed tensor length mismatch")
+        raw_type = {"F32": "<f4", "F64": "<f8"}.get(dtype, "<u2")
+        if raw_type == "<u2" and any(not 0 <= v <= 65535 for v in values):
+            raise TensorError(f"{rel}: invalid 16-bit float encoding")
+        inline = np.asarray(values, dtype=raw_type).tobytes()
+        return Entry(root / rel, dtype, tensor.dims, 0, len(inline), inline)
+    if not count:
+        return None
+    if tensor.external:
+        data_path, offset, length = tensor.external
+        return Entry(root / data_path, dtype, tensor.dims, offset, length)
+    if tensor.raw:
+        return Entry(root / rel, dtype, tensor.dims, tensor.raw.offset, tensor.raw.length)
+    raise TensorError(f"{rel}: missing tensor data")
+
+
+def _onnx_index(root: Path, rel: str, external: list[str]) -> tuple[dict[str, Entry], int]:
+    """Compare only top-level initializers by name against a base."""
+    tensors = onnx_tensors(root, rel, external)
+    found: dict[str, Entry] = {}
+    for tensor in tensors:
+        if not tensor.where.startswith("graph/initializer["):
+            continue
+        entry = onnx_entry(root, rel, tensor)
+        if entry is not None:
+            found[tensor.name] = entry
+    return found, len(tensors) - len(found)
 
 
 def compare(

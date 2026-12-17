@@ -191,18 +191,25 @@ PyTorch checkpoint calls it, and the pickle is rebuilt to safetensors anyway.
 ### Standalone tensor checks
 
 The `tensor-anomalies` check runs automatically during `scan`, even without
-a base model or config. After header validation the read-only worker streams
-F16, BF16, F32 and F64 values from kept safetensors in chunks. This adds a
-pass over those weights. NaN or infinity fails the scan, even in a small bias.
-The report counts empty tensors and other dtypes as skipped. Checked and
-skipped totals must match each shard's validated header or the scan fails.
-Packed quantized weights stay packed. Other file formats are outside this check.
+a base model or config. The read-only worker checks F16, BF16, F32 and F64
+values in kept safetensors and ONNX models. This adds a pass over those
+weights. NaN or infinity fails the scan, even in a small bias or a constant
+used as a mask. Empty tensors and other dtypes count as skipped. Checked
+and skipped totals must match each validated shard or ONNX model.
+
+For ONNX, the worker reads initializers, nested graphs and tensor-valued
+attributes, including unnamed constants. It streams raw and external data
+in chunks and decodes bounded typed fields. Only kept external data files
+are available to the reader. The scan does not execute the graph, inspect
+scalar operator attributes or unpack quantized weights.
 
 For tensors with at least two dimensions and 1,024 values, a constant value
 (including all zeros) or a peak absolute value at least 64 times the root
 mean square (RMS) triggers a warning. The worker also compares nonconstant
 tensors with matching shapes and names that differ by a layer number after
-`layers`, `layer`, `blocks`, `block` or `h` in the same directory, across shards.
+`layers`, `layer`, `blocks`, `block` or `h`. Safetensors shards share a directory
+for this comparison. Each ONNX model has its own comparison group limited
+to named top-level initializers.
 
 - Identical bytes with the same dtype in different layers trigger a warning.
 - With at least five comparable layers, the worker flags RMS above 16 times

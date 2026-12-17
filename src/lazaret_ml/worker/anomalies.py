@@ -1,4 +1,4 @@
-"""Base-independent checks of kept safetensors in the read-only worker."""
+"""Base-independent checks of kept weights in the read-only worker."""
 
 from __future__ import annotations
 
@@ -7,13 +7,14 @@ import math
 import re
 import statistics
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from lazaret_ml.formats import headers
+from lazaret_ml.formats import headers, onnx_file
 from lazaret_ml.formats.tensors import TensorError
 from lazaret_ml.worker import weightdiff
 
@@ -90,7 +91,20 @@ def _compare(group: list[Matrix], warnings: list[str]) -> None:
             warnings.append(f"{item.label}: {item.dtype} differs from layer majority {dtype}")
 
 
-def scan(root: Path, files: list[str]) -> dict[str, Any]:
+def _entries(
+    root: Path, path: str, external: list[str]
+) -> Iterator[tuple[str, str, weightdiff.Entry | None]]:
+    """Use graph positions for unnamed constants and repeated names in subgraphs."""
+    if path.endswith(".onnx"):
+        for tensor in weightdiff.onnx_tensors(root, path, external):
+            top = tensor.where.startswith("graph/initializer[")
+            yield tensor.key, tensor.name if top else "", weightdiff.onnx_entry(root, path, tensor)
+    else:
+        for name, entry in weightdiff.index(root, [path]).items():
+            yield name, name, entry
+
+
+def scan(root: Path, files: list[str], external: list[str] | None = None) -> dict[str, Any]:
     """Scan each file separately so independent submodels may repeat tensor names."""
     problems: list[str] = []
     warnings: list[str] = []
@@ -101,24 +115,26 @@ def scan(root: Path, files: list[str]) -> dict[str, Any]:
     try:
         for path in sorted(files):
             checked = skipped = 0
-            for name, entry in weightdiff.index(root, [path]).items():
-                if entry.dtype not in weightdiff.FLOATS or not entry.nbytes:
+            # Shards share a namespace. Independent ONNX exports never do.
+            scope = Path(path) if path.endswith(".onnx") else Path(path).parent
+            for label_name, name, entry in _entries(root, path, external or []):
+                if entry is None or entry.dtype not in weightdiff.FLOATS or not entry.nbytes:
                     skipped += 1
                     continue
                 checked += 1
-                label = f"{path[:160]}: {name[:160]!r}"
+                label = f"{path[:160]}: {label_name[:160]!r}"
                 role, matched = LAYER.subn(r"\1.#.", name, count=1)
                 result = _inspect(entry, label, bool(matched), problems, warnings)
                 if result:
                     # Two exports of the same layer are not sibling layers.
-                    identity = Path(path).parent, name
+                    identity = scope, name
                     if identity in layers:
                         continue
                     layers.add(identity)
                     matrices += 1
                     if matrices > MAX_MATRICES:
                         raise TensorError("too many comparable matrices")
-                    groups[Path(path).parent, role, entry.shape].append(result)
+                    groups[scope, role, entry.shape].append(result)
                 if len(problems) + len(warnings) > MAX_EXAMPLES:
                     raise TensorError("tensor finding limit exceeded")
             coverage[path] = [checked, skipped]
@@ -126,6 +142,6 @@ def scan(root: Path, files: list[str]) -> dict[str, Any]:
             _compare(group, warnings)
             if len(problems) + len(warnings) > MAX_EXAMPLES:
                 raise TensorError("tensor finding limit exceeded")
-    except (OSError, ValueError, headers.HeaderError, TensorError) as exc:
+    except (OSError, ValueError, headers.HeaderError, onnx_file.OnnxError, TensorError) as exc:
         return {"ok": False, "error": str(exc)[:300]}
     return {"ok": True, "coverage": coverage, "problems": problems, "warnings": warnings}
