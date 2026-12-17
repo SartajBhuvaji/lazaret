@@ -442,7 +442,8 @@ def test_a_check_with_nothing_to_apply_to_is_left_out_of_the_record(tmp_path: Pa
 def test_the_scan_step_marks_checks_that_had_nothing_to_apply_to(tmp_path: Path) -> None:
     run = scan(tmp_path, make_run({"model.gguf": "gguf"}, left_out=()), FakeSandbox())
     reasons = {c.name: c.reason for c in run.step("scan").checks}
-    assert reasons["headers"] is Reason.INAPPLICABLE
+    assert reasons["headers"] is None
+    assert reasons["tensor-anomalies"] is None
     assert reasons["modelscan"] is Reason.INAPPLICABLE
     assert reasons["gguf-radar"] is None
     assert _detonate([], None, Path("q"), 60).reason is Reason.INAPPLICABLE  # type: ignore[arg-type]

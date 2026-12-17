@@ -112,7 +112,7 @@ def test_all_scanners_run_on_their_files(tmp_path: Path) -> None:
     by = {f.path: f.scanned_by for f in run.files}
     assert by == {
         "pytorch_model.bin": ["fickling", "modelaudit", "modelscan"],
-        "model.gguf": ["gguf-radar", "modelaudit"],
+        "model.gguf": ["gguf-radar", "headers", "modelaudit"],
     }
     assert run.scanners == {
         "modelscan": "0.8.8",
