@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.63.0] - 2026-12-17
+
 ### Added
 
 - Check GGUF tensor values during static scans, including 21 quantized block formats.
