@@ -45,6 +45,7 @@ from lazaret_ml.runs import (
     StepId,
     new_run,
 )
+from lazaret_ml.sandbox import recovery
 from lazaret_ml.sandbox.docker import DockerSandbox, Sandbox, SandboxSetupError
 from lazaret_ml.sandbox.remote import SESSIONS_FILE, RemoteSandbox
 from lazaret_ml.steps.download import files_to_download, run_download
@@ -336,6 +337,80 @@ def gpu_test(
     finally:
         store.save(run)
     _report(run, settings, json_out)
+
+
+def _sandbox_runs(settings: Settings) -> Path:
+    return settings.config_path.parent / settings.config.runs_dir
+
+
+def _show_rental(row: dict[str, object]) -> None:
+    typer.echo(
+        f"{row['name']}  {row['state']}  {row.get('provider', '')} {row.get('region', '')} "
+        f"{row.get('machine_id') or '-'} {row.get('cloud_state', '')} "
+        f"elapsed {row.get('elapsed_minutes', '?')} min  expires {row.get('expires', '?')}"
+    )
+
+
+@sandbox_app.command("list")
+def sandbox_list(ctx: typer.Context, json_out: JsonOption = False) -> None:
+    """List local cloud rental records without contacting a provider."""
+    settings = _settings(ctx, json_out)
+    try:
+        rows = recovery.rentals(_sandbox_runs(settings) / recovery.DIRECTORY)
+    except (OSError, recovery.RecoveryError):
+        _fail("cannot read sandbox rental records", json_out)
+    if json_out:
+        _print_json({"rentals": rows})
+    elif not rows:
+        typer.echo("No recorded cloud sandboxes.")
+    else:
+        for row in rows:
+            _show_rental(row)
+
+
+def _rental_action(
+    ctx: typer.Context, name: str, json_out: bool, execute: bool, preview: bool = False
+) -> None:
+    settings = _settings(ctx, json_out)
+    try:
+        row = recovery.inspect_rental(
+            _sandbox_runs(settings) / recovery.DIRECTORY,
+            name,
+            settings.config.sandbox,
+            settings.secrets,
+            execute=execute,
+        )
+    except recovery.RecoveryError as exc:
+        _fail(str(exc), json_out)
+    except OSError:
+        _fail("cannot update local sandbox records; check provider status", json_out)
+    if preview:
+        row["dry_run"] = True
+    if json_out:
+        _print_json(row)
+    else:
+        _show_rental(row)
+        if preview:
+            typer.echo("Preview only. Nothing deleted.")
+
+
+@sandbox_app.command("status")
+def sandbox_status(ctx: typer.Context, name: str, json_out: JsonOption = False) -> None:
+    """Show one rental and check the cloud machine if the local job has ended."""
+    _rental_action(ctx, name, json_out, False)
+
+
+@sandbox_app.command("cleanup")
+def sandbox_cleanup(
+    ctx: typer.Context,
+    name: str,
+    execute: Annotated[
+        bool, typer.Option("--execute", help="Request deletion of this verified, inactive rental.")
+    ] = False,
+    json_out: JsonOption = False,
+) -> None:
+    """Preview cleanup of one interrupted rental. Use --execute to delete it."""
+    _rental_action(ctx, name, json_out, execute, preview=not execute)
 
 
 @sandbox_app.command("build")
@@ -1408,10 +1483,7 @@ def _sandbox(settings: Settings) -> Sandbox:
     config = settings.config.sandbox
     if config.provider == "local":
         return DockerSandbox(config)
-    runs_dir = settings.config.runs_dir
-    if not runs_dir.is_absolute():
-        runs_dir = settings.config_path.parent / runs_dir
-    return RemoteSandbox(config, settings.secrets, log_path=runs_dir / SESSIONS_FILE)
+    return RemoteSandbox(config, settings.secrets, log_path=_sandbox_runs(settings) / SESSIONS_FILE)
 
 
 def _close_sandbox(sandbox: object) -> None:
