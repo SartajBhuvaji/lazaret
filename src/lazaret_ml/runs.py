@@ -55,6 +55,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 from lazaret_ml import __version__
 from lazaret_ml.hub.source import ModelRef
+from lazaret_ml.tensor_findings import TensorFinding
 
 SCHEMA_VERSION = 1
 RUN_FILE = "run.json"
@@ -216,6 +217,7 @@ class Check(_Model):
     detail: str = ""
     # Every line, when the detail shows only the first few.
     items: list[str] = Field(default_factory=list)
+    tensor_findings: list[TensorFinding] = Field(default_factory=list)
     # A warning that a check could not apply to this model ("not applicable"), as opposed
     # to something suspicious it found. Routine warnings can be signed off together.
     routine: bool = False
@@ -259,6 +261,8 @@ class Check(_Model):
         identities (runs from before them) keeps the key it always had."""
         data: list[Any] = [step_id, self.name, self.status.value, self.detail, self.items]
         data.append(self.routine)
+        if self.tensor_findings:
+            data.append([f.model_dump() for f in self.tensor_findings])
         if self.findings:
             data.append(self.identities())
         return hashlib.sha256(json.dumps(data).encode()).hexdigest()
