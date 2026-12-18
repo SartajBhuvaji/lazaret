@@ -218,5 +218,25 @@ class Droplets:
                 return str(network["ip_address"])
         return None
 
+    def find_sandbox(self, name: str) -> tuple[str, str] | None:
+        response = self.client.droplets.list(name=name, per_page=2)
+        rows = response["droplets"]
+        if response.get("links", {}).get("pages", {}).get("next") or len(rows) > 1:
+            raise ValueError("ambiguous Droplet name")
+        if not rows:
+            return None
+        row = rows[0]
+        if (
+            row["name"] != name
+            or row["region"]["slug"] != self.config.region
+            or not isinstance(row["tags"], list)
+            or "lazaret" not in row["tags"]
+            or type(row["id"]) is not int
+            or row["id"] <= 0
+            or row["status"] not in ("new", "active", "off", "archive")
+        ):
+            raise ValueError("unverified Droplet")
+        return str(row["id"]), row["status"]
+
     def destroy(self, machine_id: str) -> None:
         self.client.droplets.destroy(droplet_id=int(machine_id))

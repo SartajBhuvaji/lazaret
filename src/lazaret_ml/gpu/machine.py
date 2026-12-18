@@ -66,7 +66,8 @@ class GpuSetupError(Exception):
 class Machines(Protocol):
     """A provider's machines. ``create`` returns an id; ``address`` its public IPv4."""
 
-    ssh_user: str
+    @property
+    def ssh_user(self) -> str: ...
 
     def create(self, name: str, user_data: str) -> str: ...
 
