@@ -1,0 +1,140 @@
+# Base models, templates and weights
+
+[All guides](README.md)
+
+The [standalone tensor checks](scanning.md#standalone-tensor-checks) also run when no trusted base is available.
+
+## Base models
+
+The template, tokenizer and weight diff checks compare a model with its base model, and
+something that matches the base is let through more easily. But the model card's
+`base_model` is written by whoever uploaded the model, who could name a "base" of their
+own with the same changes. So step 1's `base-model` check pins each named base to a
+commit and trusts it only if `policy.trusted_base_orgs` lists its owner or
+`policy.trusted_bases` lists the repo, judged on the repo the Hub returns, so a redirect
+does not count. The later checks read only trusted bases, at the pinned commit. An
+untrusted base is listed in the run and the manifest (`lazaret:base_model_pinned`) and
+never compared with, so it can only leave a check as strict as having no base at all: a
+template is judged on its own, and the weight diff is "not applicable", which needs
+sign-off. The same policy decides whether a PEFT adapter's base is compared with.
+
+## Chat templates
+
+Every chat template in the model (`tokenizer_config.json`, `chat_template.jinja`,
+`chat_template.json`, `additional_chat_templates/`, GGUF metadata) is checked in the sandbox.
+A template passes if it is a trusted base model's template (see Base models above), a
+known family's template, or on the approved list in `templates.allowlist`. The known
+templates (`src/lazaret_ml/data/known_templates.json`) are built by
+`scripts/known-templates.py` from pinned official repos of DeepSeek, Falcon, Gemma,
+Granite, Hermes, Llama, Mistral, OLMo, Phi, Qwen, SmolLM, StableLM, Yi and Zephyr models.
+A known family's template means the same bytes, or the same once whitespace is dropped
+and the same rendered output, byte for byte, for a fixed set of test conversations.
+This compares text, not token IDs: the same text becomes the same token IDs only with
+the same tokenizer, which the tokenizer check below compares with the base's separately.
+Dropping whitespace alone proves nothing: a space inside a string or in the text changes
+what the template outputs, and dropping it can join two names into one. A template that
+matches only without whitespace and renders differently, or whose known entry has no
+render hash yet, is listed as "differs ... in whitespace" and needs sign-off. Anything
+else is a warning that needs sign-off.
+
+Every template is also linted and test-rendered. The lint uses gguf-radar's template analyser
+plus Lazaret's own rules: no loading other templates, no private attributes, no names that
+reach the OS. The test conversations are rendered in Jinja's sandbox. For a new template, the
+report lists any text the template adds besides the messages and special tokens, such as a
+hidden system prompt, so the approver sees it.
+
+The message texts are random on every run, so a template cannot spot the test by a fixed
+string. The conversations differ in length (up to 14 messages), roles, whether a generation
+prompt is asked for and whether tools are given, and `strftime_now` returns the real date,
+so text a template adds only under one of those conditions shows up. This is not proof:
+a template can still behave differently on conditions the test does not try. A lint finding of a threat, or a render that
+the Jinja sandbox blocked, fails the run in every case. Template texts are saved to
+`runs/<id>/templates/` for review.
+
+## Tokenizers
+
+The `tokenizer` check (step 4) reads the tokenizer files (`tokenizer.json`,
+`tokenizer_config.json`, `special_tokens_map.json`, `added_tokens.json`, `vocab.json`,
+`merges.txt`, `vocab.txt`) as data, and compares them with the tokenizer of a trusted
+base model, the card's or a PEFT adapter's. Changing a tokenizer changes
+what the model reads and writes without touching a weight.
+
+| Fails on | Warns on | Notes |
+| --- | --- | --- |
+| a token the base also has, under a different id | a `Replace` rule that does more than swap or collapse whitespace and is not in the base; invisible characters in an added or special token; one id given to two tokens; a special token in no vocabulary; base tokens that are gone; merges or tokenizer settings that differ from the base; a `tokenizer.model` that differs from the base's | added tokens, changed special tokens |
+
+`tokenizer.model` (SentencePiece) is binary, so it is only compared with the base's by
+sha256; on its own, with no `tokenizer.json` next to it, it is a warning. A base whose files
+cannot be read (Hub unreachable, a gated base without `HF_TOKEN`) fails the check.
+
+GGUF files carry their own vocabulary. The `gguf-tokenizer` check reads it in the sandbox
+and compares it id by id with the trusted base's tokenizer and with the repo's own
+tokenizer files, if there are any. A token under a different id fails. Base tokens missing
+from the GGUF are a warning, and so is a GGUF with no trusted base to compare with. Extra
+tokens past the base's last id, which llama.cpp adds as padding for some models, are a
+note.
+
+## PEFT adapters
+
+A PEFT adapter (LoRA and the like) is loaded on top of a base model that its
+`adapter_config.json` names by repo name only, so it would be used with whatever that
+name points to on the day it is loaded. Step 1 pins it: the `adapter-base` check reads
+each adapter config, resolves the base to a commit, and records `repo@commit` in the run
+and the manifest (`lazaret:adapter_base`).
+
+- A base that is not on the Hub, a config that names no base, or a pinned revision that
+  does not match fails and stops the run. A base that cannot be read (gated, no
+  `HF_TOKEN`) fails without stopping it.
+- A base given as a local path is replaced by the model card's `base_model` when the
+  card names exactly one, with a warning; a base that differs from the card's is a
+  warning too.
+
+Load the base at the pinned commit (`revision=` in transformers), and run the base
+through Lazaret as well: the adapter's checks do not cover the base's own files.
+
+## Weight diff
+
+For a fine-tune, step 5 compares the weights with the base model its card names, if that
+base is trusted. It uses the base's commit pinned at step 1, downloads its top-level safetensors into quarantine `base/` with the
+same sandboxed download as step 2, and compares every tensor the two share in a second
+container with quarantine read-only. Then `base/` is deleted.
+
+- `lineage`: most tensors must match the base by name and shape, and the matrices must
+  stay close to it (median cosine similarity 0.9 or more). A model that names a base it was
+  not trained from is a warning.
+- `changes`: a matrix whose change is more than 5 times the median of the same matrix in
+  the other layers is a warning (norms and biases are left out: fine-tunes move some of
+  them a lot). So is a matrix whose change lies mostly in one direction (30% or more,
+  and over 4 times the median of the same matrix elsewhere): ROME-style model edits plant
+  a fact or a trigger as a rank-one change to one layer, while a fine-tune spreads its
+  change over many directions. Tensors not in the base, shape changes other than a
+  resized vocabulary, and NaN or infinite values are warnings too.
+- When the diff cannot apply, the step records "not applicable" and why, as a warning that
+  needs sign-off. That covers: no base model named, several (a merge), a base that is
+  missing, unreadable or not trusted by policy, GGUF or pickle weights, PEFT adapters, pre-quantised weights, and
+  bases over `weight_diff.max_base_gb` (80 by default). Leaving `base_model` out of a card
+  therefore does not skip the diff quietly.
+
+- `lineage` counts coverage on both sides, by tensor count and by bytes (each side in its
+  own dtype): the model's tensors and bytes that were compared, and the base's. Compared
+  means float tensors read as finite values, or other tensors whose bytes are equal;
+  tensors with another shape, missing on one side, with NaN or infinite values, or of
+  another dtype with changed bytes do not count. All four shares must reach the minimum,
+  since one embedding can hold most of a model on either side; an empty side counts as
+  0%. A pass says the weights are close to the named base. That is evidence of lineage,
+  not proof of how the model was trained. Base tensors missing from the model are a
+  warning in `changes`.
+- `diff` reports coverage by count and by bytes. Float tensors (F64, F32, F16, BF16) are
+  compared as values; shared tensors of other dtypes (integer, 8-bit float, ...) are
+  compared byte for byte, and a change in their bytes is a warning. A tensor whose dtype
+  differs between the two (say F32 against BF16) is compared as values and reported; NaN
+  or infinite values, and tensors that are all zeros on one side (where a relative change
+  is undefined), are listed separately, so a trained bias that started at zero is not
+  mistaken for a NaN.
+- "Identical to the base" is said only when the two hold the same complete set of
+  tensors, every one compared, with the same dtype, and unchanged.
+
+These are heuristics with fixed thresholds. They catch a model that is not what it
+claims, and narrow edits like the ones above; they are not backdoor detection, and do not
+rule out a backdoor spread thinly over every layer, or one trained in with a small
+change.
