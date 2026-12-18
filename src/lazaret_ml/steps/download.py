@@ -34,7 +34,16 @@ from lazaret_ml.checkpoints import CheckpointError, Checkpoints
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import HubClient, HubError, resolve_url
 from lazaret_ml.paths import linked_part
-from lazaret_ml.runs import Check, Fact, PinnedFile, Reason, RunState, Status, reason_for
+from lazaret_ml.runs import (
+    Check,
+    Fact,
+    PinnedFile,
+    Reason,
+    RunState,
+    Status,
+    TensorCoverage,
+    reason_for,
+)
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError, TaskOutput
 from lazaret_ml.sandbox.monitor import MonitorReport, blind_reason, findings, summary
 from lazaret_ml.steps.resolve import TRAINING_LOG_KIND
@@ -65,6 +74,7 @@ class _Outcome:
     reason: Reason | None = None
     # Further independent facts with their own severity (runs.Fact).
     facts: list[Fact] = field(default_factory=list)
+    tensor_coverage: dict[str, TensorCoverage] = field(default_factory=dict)
 
     def check(self, name: str) -> Check:
         shortened = any(item not in self.detail for item in self.items)
@@ -77,6 +87,7 @@ class _Outcome:
             routine=self.routine,
             reason=self.reason or reason_for(name, self.status, self.detail, self.routine),
             facts=list(self.facts),
+            tensor_coverage=self.tensor_coverage,
         )
 
 

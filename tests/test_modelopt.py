@@ -66,6 +66,8 @@ def test_worker_scan_across_shards(
     worker.main([str(spec)])
     values = json.loads(capsys.readouterr().out)
     assert values["coverage"]["a.safetensors"] == [1, 0]
+    if profile == "nvfp4":
+        assert values["skip_reasons"] == {"b.safetensors": {"block_scale": 1}}
     values["coverage"]["a.safetensors"] = [0, 1]
     sandbox.anomalies_result = values
     run_scan(run, config, sandbox, q)

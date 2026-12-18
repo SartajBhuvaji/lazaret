@@ -105,17 +105,23 @@ def _compare(group: list[Matrix], warnings: list[str]) -> None:
 
 def _entries(
     root: Path, path: str, external: list[str]
-) -> Iterator[tuple[str, str, weightdiff.Entry | None]]:
+) -> Iterator[tuple[str, str, weightdiff.Entry | None, bool]]:
     """Use graph positions for unnamed constants and repeated names in subgraphs."""
     if path.endswith(".gguf"):
-        yield from gguf_values.entries(root, path)
+        for label, name, entry in gguf_values.entries(root, path):
+            yield label, name, entry, not entry.nbytes
     elif path.endswith(".onnx"):
         for tensor in weightdiff.onnx_tensors(root, path, external):
             top = tensor.where.startswith("graph/initializer[")
-            yield tensor.key, tensor.name if top else "", weightdiff.onnx_entry(root, path, tensor)
+            yield (
+                tensor.key,
+                tensor.name if top else "",
+                weightdiff.onnx_entry(root, path, tensor),
+                0 in tensor.dims,
+            )
     else:
         for name, entry in weightdiff.index(root, [path]).items():
-            yield name, name, entry
+            yield name, name, entry, not entry.nbytes
 
 
 def scan(
@@ -125,6 +131,7 @@ def scan(
     problems: list[str] = []
     warnings: list[str] = []
     coverage: dict[str, list[int]] = {}
+    skips: dict[str, Counter[str]] = {}
     groups: dict[tuple[Path, str, tuple[int, ...]], list[Matrix]] = defaultdict(list)
     layers: set[tuple[Path, str]] = set()
     matrices = 0
@@ -133,10 +140,11 @@ def scan(
         weights = modelopt.layers(root, shards, profile) if profile else {}
         for path in sorted(files):
             source = (root / path).resolve() if weights and path.endswith(".safetensors") else None
-            checked = skipped = 0
+            checked = 0
+            reasons: Counter[str] = Counter()
             # Shards share a namespace. Independent ONNX and GGUF exports never do.
             scope = Path(path) if path.endswith((".onnx", ".gguf")) else Path(path).parent
-            for label_name, name, entry in _entries(root, path, external or []):
+            for label_name, name, entry, empty in _entries(root, path, external or []):
                 layer = weights.get((source, name)) if source else None
                 if layer and entry is not None:
                     rows, width = entry.shape
@@ -153,7 +161,15 @@ def scan(
                     )
                     or not entry.nbytes
                 ):
-                    skipped += 1
+                    if empty:
+                        reasons["empty"] += 1
+                    elif (
+                        source and profile == "nvfp4" and name.rsplit(".", 1)[-1] == "weight_scale"
+                    ):
+                        # Every weight_scale in a validated NVFP4 selection belongs to a matrix.
+                        reasons["block_scale"] += 1
+                    else:
+                        reasons["unsupported_dtype"] += 1
                     continue
                 checked += 1
                 label = f"{path[:160]}: {label_name[:160]!r}"
@@ -171,7 +187,9 @@ def scan(
                     groups[scope, role, entry.shape].append(result)
                 if len(problems) + len(warnings) > MAX_EXAMPLES:
                     raise TensorError("tensor finding limit exceeded")
-            coverage[path] = [checked, skipped]
+            coverage[path] = [checked, reasons.total()]
+            if reasons:
+                skips[path] = reasons
         for group in groups.values():
             _compare(group, warnings)
             if len(problems) + len(warnings) > MAX_EXAMPLES:
@@ -185,4 +203,10 @@ def scan(
         TensorError,
     ) as exc:
         return {"ok": False, "error": str(exc)[:300]}
-    return {"ok": True, "coverage": coverage, "problems": problems, "warnings": warnings}
+    return {
+        "ok": True,
+        "coverage": coverage,
+        "skip_reasons": skips,
+        "problems": problems,
+        "warnings": warnings,
+    }

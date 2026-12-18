@@ -48,7 +48,7 @@ from typing import Any
 
 from lazaret_ml import findings as identities
 from lazaret_ml.config import Config
-from lazaret_ml.runs import Fact, PinnedFile, Reason, RunState, Status
+from lazaret_ml.runs import Fact, PinnedFile, Reason, RunState, Status, TensorCoverage
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.sandbox.monitor import MonitorReport, Programs, blind_reason, findings, summary
 from lazaret_ml.steps.download import _monitor_sees, _Outcome, _selftest_outcome, listed
@@ -408,6 +408,11 @@ def _anomalies(
     coverage = result.get("coverage")
     if not isinstance(coverage, dict) or set(coverage) != set(paths):
         return _Outcome(Status.FAILED, "incomplete tensor scan", reason=Reason.COVERAGE)
+    skips = result.get("skip_reasons", {})
+    if not isinstance(skips, dict) or not skips.keys() <= coverage.keys():
+        return _Outcome(Status.FAILED, "invalid tensor skip report", reason=Reason.COVERAGE)
+    totals: dict[str, TensorCoverage] = {}
+    formats = {f.path: f.kind for f in files if not f.left_out}
     checked = skipped = 0
     for path, pair in coverage.items():
         if not _valid_counts(pair):
@@ -416,6 +421,27 @@ def _anomalies(
             return _Outcome(
                 Status.FAILED, f"{path}: tensor counts disagree with header", reason=Reason.COVERAGE
             )
+        kind = formats[path]
+        allowed = {"empty", "unsupported_dtype"}
+        if kind == "safetensors" and modelopt == "nvfp4":
+            allowed.add("block_scale")
+        reasons = skips.get(path, {})
+        if (
+            not isinstance(reasons, dict)
+            or not reasons.keys() <= allowed
+            or any(type(n) is not int or not 0 < n <= pair[1] for n in reasons.values())
+            or sum(reasons.values()) != pair[1]
+        ):
+            return _Outcome(
+                Status.FAILED, f"{path}: incomplete tensor skip reasons", reason=Reason.COVERAGE
+            )
+        row = totals.setdefault(kind, TensorCoverage())
+        row.files += 1
+        row.checked += pair[0]
+        row.skipped += pair[1]
+        row.empty += reasons.get("empty", 0)
+        row.unsupported_dtype += reasons.get("unsupported_dtype", 0)
+        row.block_scale += reasons.get("block_scale", 0)
         checked += pair[0]
         skipped += pair[1]
     problems, warnings = result.get("problems"), result.get("warnings")
@@ -428,14 +454,23 @@ def _anomalies(
         )
     ):
         return _Outcome(Status.FAILED, "invalid tensor findings", reason=Reason.ERROR)
-    detail = f"{checked} tensor(s) checked, {skipped} empty or unsupported"
+    detail = f"{checked} tensor(s) checked, {skipped} skipped"
     items = problems + warnings
     if items:
         status = Status.FAILED if problems else Status.WARNING
-        return _Outcome(status, f"{detail}, {listed(items)}", items=items, reason=Reason.FINDING)
-    if not checked:
-        return _Outcome(Status.PASSED, detail, reason=Reason.INAPPLICABLE)
-    return _Outcome(Status.PASSED, detail)
+        return _Outcome(
+            status,
+            f"{detail}, {listed(items)}",
+            items=items,
+            reason=Reason.FINDING,
+            tensor_coverage=totals,
+        )
+    return _Outcome(
+        Status.PASSED,
+        detail,
+        reason=None if checked else Reason.INAPPLICABLE,
+        tensor_coverage=totals,
+    )
 
 
 def _architecture(
