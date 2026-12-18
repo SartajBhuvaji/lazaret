@@ -1,0 +1,240 @@
+# Static scans and format support
+
+[All guides](README.md)
+
+Use `lazaret checks <run-id> --step scan` to see the results. For a fine-tune, also see [model checks](model-checks.md).
+
+## Static scans
+
+Each scanner runs as its own container's program, with no network and quarantine mounted
+read-only, and the scanners are pinned by hash in the worker image. Lazaret also checks
+safetensors headers itself: sane header, known dtypes, sizes that match shapes, tensors packed
+end to end with nothing after them, and a shard index that matches the shards.
+
+The data files (JSON, text, chat templates and SentencePiece `tokenizer.model`) are
+promoted as they are, so Lazaret checks them strictly too: every reader must see the same
+thing in them. JSON must be UTF-8 with no byte order mark, no key twice in one object, no `NaN`
+or `Infinity`, no unpaired surrogates, and no deeper than 128 levels. Text must be UTF-8
+with no NUL. A SentencePiece model must be well-formed protobuf to the last byte, with only
+the fields that message has, every piece a UTF-8 string of a known type, no piece twice and
+exactly one unknown piece. Any other data file fails: there is no check for it.
+
+| Check | Fails on | Warns on |
+| --- | --- | --- |
+| `headers` | malformed GGUF or safetensors headers, invalid shard indexes; a data file that breaks the rules above; see [ONNX](#onnx) for graph checks | ONNX contrib ops and ops only onnxruntime defines, unused initializers or external bytes, unread external data; control characters or a byte order mark in a text file |
+| `architecture` | missing or duplicate tensors, inconsistent layer counts, wrong dimensions, out-of-range tokenizer IDs | unexpected tensors, mixed precision inconsistent with declared dtype, unverified weight tying, unsupported variants of a recognized layout |
+| `tensor-anomalies` | NaN, infinity, incomplete worker result | constant matrices, extreme peaks, repeated weights, unusual layer scale or precision |
+| `modelscan` | critical or high findings | medium findings |
+| `modelaudit` | critical findings | warnings |
+| `gguf-radar` | malicious verdicts | suspicious or incomplete verdicts |
+| `fickling` | overtly malicious code, an unsafe import, or a known gadget in an ML library (such as `numpy.f2py.crackfortran.myeval` or `torch.hub`) | another unsafe-listed import from an ML library, an import outside its ML allowlist, a malformed pickle |
+| `coverage` | a weight file not read by every check its format needs | a left-out file that was not scanned |
+
+Pickle files need ModelScan, ModelAudit and fickling, safetensors need the header check and ModelAudit,
+and GGUF needs gguf-radar and ModelAudit. ONNX models need the header check and ModelAudit,
+and their external data files the header check, like every kept data file. A scanner that errors, times out or prints
+something unreadable fails. Left-out files in other runtimes' formats are scanned by
+ModelAudit, and a finding in one fails the run. TensorBoard training logs
+(`events.out.tfevents.*`) are left out and listed too, but never downloaded or scanned,
+since nothing loads them as a model. The Trainer's `training_args.bin` is left out and
+never promoted, but it is a pickle, so it is downloaded and needs ModelScan, ModelAudit
+and fickling like any kept pickle. A threat in it fails the run; a warning on it (it
+pickles training library classes) is a note.
+
+fickling decompiles each pickle (every `.pkl` in a PyTorch zip, or the five pickles of a
+legacy PyTorch file) and runs its analyses with its ML allowlist. It flags an import as
+unsafe when any part of the module path is on its list, so a training file that pickles
+`accelerate.utils.dataclasses` would fail; when the top-level package is a known ML library
+(torch, transformers, accelerate and so on) that is a warning instead. fickling's notes on
+ordinary calls, which every PyTorch file has, are shown as notes only. So is ModelAudit's
+warning that it cannot prove `torch._utils._rebuild_tensor_v2` is safe to import: every
+PyTorch checkpoint calls it, and the pickle is rebuilt to safetensors anyway.
+
+### Standalone tensor checks
+
+The `tensor-anomalies` check runs automatically during `scan`, even without
+a base model or config. The read-only worker checks F16, BF16, F32 and F64
+values in kept safetensors, GGUF and ONNX models. This adds a pass over those
+weights. NaN or infinity fails the scan, even in a small bias or a constant
+used as a mask. Empty tensors and unsupported value types count as skipped.
+Checked and skipped totals must match the validated counts for each file.
+
+For GGUF v2 and v3, the worker validates the tensor table and reads weights
+at their declared offsets. It decodes the following block types in batches
+of up to 262,144 values and checks the resulting weights. This can increase
+scan time for large models.
+
+- Q4_0, Q4_1, Q5_0, Q5_1 and Q8_0
+- Q2_K, Q3_K, Q4_K, Q5_K and Q6_K
+- IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL and IQ4_XS
+- TQ1_0 and TQ2_0
+
+Integer GGUF tensors count as skipped. An unknown block layout fails header
+validation. Each GGUF file is compared separately, so duplicate layer checks
+do not span split GGUF files. Duplicate checks hash the original block bytes.
+
+For ONNX, the worker reads initializers, nested graphs and tensor-valued
+attributes, including unnamed constants. It streams raw and external data
+in chunks and decodes bounded typed fields. Only kept external data files
+are available to the reader. The scan does not execute the graph, inspect
+scalar operator attributes or unpack quantized ONNX weights.
+
+For tensors with at least two dimensions and 1,024 values, a constant value
+(including all zeros) or a peak absolute value at least 64 times the root
+mean square (RMS) triggers a warning. The worker also compares nonconstant
+tensors with matching shapes and names that differ by a layer number after
+`layers`, `layer`, `blocks`, `block`, `blk` or `h`. Safetensors shards share a directory
+for this comparison. Each ONNX model has its own comparison group limited
+to named top-level initializers.
+
+- Identical bytes with the same dtype in different layers trigger a warning.
+- With at least five comparable layers, the worker flags RMS above 16 times
+  or below 1/16 of the group median, and dtypes that differ from a strict majority.
+
+These thresholds are heuristics. Shared weights, sparsity and mixed precision
+can be intentional. Review warnings before promotion. A clean scan cannot
+rule out a backdoor. The check fails if it exceeds 100,000 comparable matrices
+or 200 findings. Upgrade the worker with the client to run this check.
+
+### Architecture consistency
+
+`lazaret checks <run-id> --step scan` shows the `architecture` result.
+The read-only worker compares the root `config.json` with the kept root
+safetensors headers across shards. It runs without network access or a GPU.
+Use a matching worker image when upgrading. A missing worker result blocks
+the scan.
+
+| Dense layout | Checks specific to the layout |
+| --- | --- |
+| Llama and Mistral | Grouped-query projection widths, head dimensions and gated feed-forward layers |
+| Qwen2 and Qwen3 | Qwen2 projection biases and Qwen3 query and key normalization |
+| Gemma and Gemma2 | Explicit attention head widths and Gemma2 feed-forward normalization |
+| BERT | Word, position and token type embeddings, encoder projections and masked language model heads |
+| GPT-2 | Position embeddings, fused attention and transposed Conv1D projection dimensions |
+
+The check compares vocabulary size with embedding rows. When a root
+`tokenizer.json` is present, vocabulary and added token IDs must fit those
+rows. A tied language model may omit a separate output matrix. The check
+reads metadata only and cannot establish that separately stored values are
+equal or that the model behaves as intended.
+
+The worker limits the config to 2 MiB, the tokenizer to 64 MiB and the
+layer count to 4,096. It reports an inapplicable check for other families,
+missing root config or weights, and explicit ModelOpt profiles. It excludes
+`adapter_model.safetensors`. For a supported model type, a declared
+quantization configuration, local experts or cross-attention requires
+review. Task-specific tensors outside the supported layout can also
+require review.
+
+### Pickle detonation
+
+With `scan.detonate_pickles: true`, every pickle file (`.bin`, `.pt`, `.pkl`, ...) is also
+loaded for real, each in its own container with no network and read-only files. Static
+scanners read a pickle's instructions; this runs them, so a payload that hides from them
+still shows itself. It runs untrusted code on purpose, so it is only allowed on a remote
+sandbox (`sandbox.provider`), never on this machine.
+
+Python's own unpickler loads the file. Globals from the standard library (`os`,
+`subprocess`, `builtins`, ...) are imported for real, which is where payloads live;
+anything else, such as PyTorch's tensor classes, is replaced by an inert stand-in, so a
+model loads to the end without PyTorch and a payload placed after the tensors still runs.
+Two witnesses watch: an audit hook inside the process (programs, sockets, writes, odd
+reads, `exec` and `compile`, `ctypes`), and gVisor's monitor outside it, which the payload
+cannot tamper with.
+
+| `detonation` | |
+| --- | --- |
+| Fails on | anything either witness saw, or a load that never reported back |
+| Warns on | a pickle that could not be loaded to the end (`scan.detonate_seconds`, 60 by default), with nothing seen |
+
+A payload can still wait, or check where it is before acting, so a pass here is evidence,
+not proof; the static scanners and the rebuild (which never runs a pickle) still apply.
+
+### ModelOpt linear weights
+
+For a run expected to contain ModelOpt linear weights, set `scan.modelopt`
+to `nvfp4` or `fp8`. Leave it unset for ordinary intake. The read-only
+worker checks kept safetensors and requires at least one matching matrix.
+Shards in one directory may supply each other's scales. Duplicate names,
+orphan weight scales and missing results from older workers fail the scan.
+
+- `nvfp4` expects packed U8 weights, one nonnegative finite E4M3
+  `weight_scale` per row and block of 16 values, and a positive finite
+  F32 `weight_scale_2` per matrix.
+- `fp8` expects E4M3 weights with a positive finite F32 `weight_scale`
+  per matrix. Both profiles check a matching F32 `input_scale` if present.
+
+These checks cover the named linear layouts in
+[vLLM's ModelOpt implementation](https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/layers/quantization/modelopt.py).
+They do not validate fused experts, block FP8, runtime kernels or predictions.
+Full-precision layers can coexist with the selected layout.
+
+## ONNX
+
+ONNX models are left out like other runtimes' copies unless `onnx` is in
+`policy.allowed_formats`. Then the ONNX models named by `policy.onnx_models` (file name
+patterns, `model.onnx` by default) and their external data (`.onnx_data`, `.onnx.data`)
+are kept and go through every step. Other ONNX copies, such as `model_fp16.onnx` or
+`model_q4.onnx`, are left out. Lazaret reads kept models with its own parser, against a
+fixed copy of the ONNX schema, in the sandbox. It fails unknown fields, custom op domains
+(they need a native op library), training and sparse features, tensors whose data does not
+match their shape, and external data that leaves the model folder, is not one of the pinned
+files, or overlaps other data. Every op in a standard domain must exist in the ONNX standard
+at the opset the model imports, from a table built from the pinned `onnx` package
+(`scripts/onnx-ops.py`). onnxruntime's `com.microsoft` contrib ops, and ops only
+onnxruntime defines in the standard domain (`SimplifiedLayerNormalization`, which its
+exporters write), are a warning that needs sign-off. Any other unknown op fails.
+
+ModelAudit cannot finish two kinds of real ONNX model, and these two gaps are a warning that
+needs sign-off instead of a failure: a model over its 512 MiB whole-file read limit (its
+byte and string detectors do not run), and a model the onnx checker refuses because it uses
+ops only onnxruntime defines, when Lazaret's parser found such ops in it. Any other
+incomplete ModelAudit scan of a kept model fails.
+
+Step 5 compares each kept ONNX graph separately against the pinned base's
+safetensors. It matches top-level F16, BF16, F32 and F64 initializers by name
+and shape, including typed fields and external data. It does not guess how an
+exporter renamed, fused or transposed weights. Missing matches, unsupported
+tensors, nested graph weights and tensor attributes can require sign-off.
+The comparison describes the weights only. Graph and load checks still run
+during rebuild.
+
+## Remote code and kernels
+
+Resolve treats `.py` files as remote code, a warning that needs sign-off. So is `auto_map`,
+`custom_pipelines` or a custom sentence-transformers module in any config file
+(`*config.json`, `modules.json`). These are read from the files themselves, because the Hub
+API's summary leaves keys out. A class reference into another repo (`org/repo--module.Class`)
+fails the run: transformers loads that code from the other repo's default branch, so it is
+never pinned or scanned. Resolve
+also reads the text of each `.py` file (never runs it) and names any code that loads custom
+kernels or native code: Hub kernel repos (`get_kernel`, `kernels-community/...`), compiled
+extensions (`cpp_extension`, `load_inline`, `torch.ops.load_library`), Triton or CuPy
+kernels, and `ctypes`. A `get_kernel` call that is not pinned with `revision="<commit>"`
+fails the run, since that kernel's code could change after sign-off. Other remote code stays
+a warning that needs sign-off. Compiled kernel files (`.so`, `.cu`, `.ptx`, `.cubin`, ...) fail
+resolve. Kernels that the serving stack itself ships are out of scope.
+
+### Code review
+
+When a repo has `.py` files, resolve also sends their text, from the pinned commit, to the
+model named by `review_model` for a security review. It is advice only: a malicious verdict
+fails the run and a suspicious one is a warning, but a benign verdict changes nothing, so the
+remote code still needs sign-off. The prompt tells the model the code is untrusted data, and
+text in the code addressed to a reviewer counts as suspicious. A review that cannot run fails
+the check (the run carries on, but cannot be promoted): no `review_model` or
+`REVIEW_MODEL_API_KEY`, an API error, the model declining, an answer that does not parse, or
+more code than the review takes.
+
+Set `review_model` to `<provider>/<model>`. See the [sample configuration](../lazaret.example.yaml)
+and [provider options](../src/lazaret_ml/review.py). The provider in the example
+uses `pip install "lazaret-ml[review]"` and can retry a declined review on a
+fallback model. The Chat Completions provider uses the base install.
+
+Both ask for a JSON verdict that must match a fixed schema. `REVIEW_MODEL_API_KEY` holds
+the key for whichever provider is set.
+
+The code of a private or gated model is not sent to the review model unless
+`review_private_source: true`. Without it nothing leaves this machine for the review,
+and the check is a warning that a person has to read the code. Set it only when the
+provider's terms allow that model's source to be sent.

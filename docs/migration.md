@@ -42,7 +42,7 @@ you; the ones below change behaviour you may rely on.
   promoted run (3: needs sign-off, 4: a step is still to run).
 - Their JSON has `decision` (`promoted`, `promotable`, `needs-review`, `waiting`,
   `failed`, `stopped`, `rejected`) and `review` (sign-off progress by the gate's rule).
-- `lazaret verify` takes `--policy FILE` for your own rules; see the README.
+- `lazaret verify` takes `--policy FILE` for your own rules; see [verification policies](verification.md#your-own-policy).
 - The web UI without `--by` no longer starts runs.
 
 ## Results and records

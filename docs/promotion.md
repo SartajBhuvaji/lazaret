@@ -1,0 +1,216 @@
+# Approvals and promotion
+
+[All guides](README.md)
+
+Review findings in the [web UI](getting-started.md#web-ui) or CLI. After promotion, [verify the model](verification.md) before using it.
+
+## Approving and rejecting
+
+`approve` signs off warnings as they are at that moment, and `reject` stops a run from
+ever being promoted; a rejection cannot be undone. Both need a reason, and the person
+deciding (`--by`, or `LAZARET_APPROVER`) must be listed in `approvals.approvers`. Each
+warning needs `approvals.required` sign-offs from different people, not necessarily the
+same people for every warning.
+
+There are two modes:
+
+- Single operator (no `approvals.keys`, the default): `--by` is a name you give, not a
+  login, and nothing checks it. So `approvals.required` must be 1; a config asking for
+  more without keys is refused.
+- Team: `approvals.keys` lists each approver's Ed25519 public key. Each person makes a
+  key pair with `lazaret approver-key --out FILE`, keeps the private key to themselves,
+  and gives it in `LAZARET_APPROVER_KEY` when they approve. Each approval is signed over
+  the run, its commit, the warnings it covers, the reason and the time, and counts only
+  if the signature checks against that person's listed key. The gate holds public keys
+  only, so the run state key alone cannot make another person's approval count.
+  Rejections are not signed: a rejection can only stop a run.
+
+- Warnings are of two kinds. A routine one is a check that could not apply to this model
+  (no base to diff, a GGUF model the GPU test cannot load, left-out files
+  too large to scan). `--routine` signs off all
+  of those at once. Anything else is a finding, and each one is named with
+  `--check step/check` (repeat it for several).
+- `lazaret checks` shows every line of a detail that `status` shortens, whether each
+  warning is routine, and who has signed it off. Every line also goes into the manifest.
+- An approval covers warnings only. It never clears a failure, a skipped check or
+  testing mode.
+- If a warning changes later, for example because a check is run again, earlier
+  approvals of it stop counting and `status` says so.
+- Both commands read the run back with its MAC checked, so `LAZARET_STATE_KEY` must be
+  set.
+- Decisions are kept apart from the pipeline's state, in `decisions.jsonl` in the run
+  folder: an append-only log where each entry names the hash of the one before and carries
+  its own MAC, with the last one recorded in `decisions.head`. A pipeline process saving
+  an older copy of the run cannot remove a decision, two people deciding at the same time
+  are both kept, and an entry that is changed or dropped makes the next read fail. A
+  running `request` stops at the next step once the run is rejected.
+- In single-operator mode anyone who can write the run folder and holds the state key
+  can approve under any listed name. Team mode closes that for approvals, as long as the
+  private keys stay off the gate machine.
+- Approvals and their reasons go into the manifest when the model is promoted, as
+  recorded. In team mode the signatures are in the run state with them.
+
+`request` and `status` exit 1 when the run failed, stopped or was rejected, and 0
+otherwise, with the run printed either way; errors in the command itself exit 2. With
+`--strict` they exit 0 only when the run is promotable or promoted: 3 when it needs
+sign-off, 4 when a step is still to run (the GPU test with no provider). The JSON output
+says the same in `decision`: `promoted`, `promotable`, `needs-review`, `waiting`,
+`failed`, `stopped` or `rejected`, and `review` gives the sign-off progress by the
+gate's own rule.
+
+## Promote
+
+The last step writes a CycloneDX 1.6 ML-BOM (`lazaret.cdx.json`) and SLSA provenance
+(`lazaret.intoto.json`, see [Provenance](#provenance)), signs the model folder
+with OpenSSF model-signing, and uploads it to the trusted bucket at
+`<trusted_bucket>/<org>/<model>/<commit>/model/`, with the signature at `.../<commit>/model.sig`
+and a marker, `.../<commit>/promoted.json`, written last. A commit folder without the
+marker is an unfinished promotion: do not use it.
+It is the only step with bucket credentials or the signing key, and it needs
+`pip install lazaret-ml[promote]`.
+
+- It refuses a run in testing mode, or with any failed or skipped check. A run still waiting
+  on a step or on approvals stays pending; run `lazaret promote <run-id>` later.
+- Each warning needs `approvals.required` distinct people from `approvals.approvers`. An
+  approval covers the warnings it names as they were when it was given, so a new or
+  changed warning needs a new sign-off.
+- With `LAZARET_STATE_KEY` set, every save of `run.json` writes an HMAC in the same file,
+  so the state and its MAC are replaced together and cannot disagree after a crash.
+  `lazaret promote` reads the run back and refuses it if the HMAC is missing or does not
+  match, so a run edited on disk cannot be promoted. Without the key it fails as a setup
+  problem. The key never enters a sandbox.
+- `run.json` carries a revision. A save names the revision it read, so a process holding
+  an older copy (a GPU retry next to a running request, say) is refused instead of
+  overwriting newer results.
+- Every read and write of a run's files (state, decision log, log head) happens under the
+  run's lock, held only for that one read-check-write. An approval or rejection is checked
+  and written inside one hold of the lock, against the state it is written against, so a
+  reviewer never acts on, or sees, a half-written decision. The log head is written at 0
+  before the first entry and moved after each entry is on disk, so a crash leaves the log
+  at most one entry ahead (read as made), and a removed head is reported, not read as
+  "no decisions".
+- Promotion first takes a publication reservation, under the run's lock: it reads the
+  decisions again, checks nothing blocks the run, and logs the reservation. That is the
+  one moment after which `approve` and `reject` are refused, so a rejection that was
+  accepted always stops the promotion, and one that comes too late is refused rather than
+  ignored. An attempt that fails before writing anything gives the reservation back; a
+  later attempt reuses it.
+- The promoted files are the kept files from the pinned commit that are not weights, plus
+  the rebuilt weights. Each is hashed again as it is staged and must match.
+- The manifest lists the source and commit, every promoted file with its SHA-256 and
+  role (and the original's hash, for rebuilt weights), files left out or dropped, scanner
+  versions, every check result, template verdicts, and every warning with its finding
+  identities and approvals. Promoted files are components `file:<path>`; pinned files
+  that are not promoted as they are (left out, dropped, or the input of a rebuilt file)
+  are `source:<path>`, so no two components share a ref. Its `dependencies` section maps
+  each rebuilt file to every input it was made from: an ONNX model and the external data
+  file written beside it both depend on the model and all of its old data. `verify`
+  refuses a manifest with a repeated ref or a dependency on an unknown component.
+- The signature is checked before anything is uploaded. Sigstore signing needs
+  `signing.identity` and `signing.oidc_issuer`; without them promotion fails as a setup
+  problem, since the signature could not be checked.
+- Every object is written once (`If-None-Match: *`) with the SHA-256 taken when it was
+  staged, so the bucket refuses bytes that changed after staging. Model files go first,
+  then the manifest, the provenance, the signature and the marker.
+- Before the first write, promotion fixes its upload plan: every object's key and SHA-256
+  and the order they go up in. The plan is saved in the run state, under its MAC, and the
+  signed files stay in the run's `promote` folder. If an upload stops partway, run
+  `lazaret promote` again: it uploads exactly those files, never newly signed ones, keeps
+  objects already there when their hashes match, and fails if any differs. A write whose
+  acknowledgement was lost is found on the next attempt; a marker from the same plan
+  counts as finished. If the `promote` folder is gone (a wiped disk, another machine),
+  the plan in run state is enough for whatever is already uploaded: those objects are
+  confirmed in the bucket by hash, model files are copied again from quarantine, and the
+  marker is written again from the plan, which fixes every byte of it. Only a manifest,
+  provenance or signature that was lost before it was uploaded cannot be recovered: it is
+  never rebuilt and passed off as the first attempt's. The retry then fails and names
+  them. Nothing in the bucket depends on those files, so `lazaret promote RUN
+  --new-attempt` signs again: it keeps every object the first attempt uploaded as it is
+  (an uploaded manifest or provenance is fetched and signed over again, not rebuilt),
+  records the abandoned attempt in run state, and refuses to run while the first attempt
+  can still be finished. An object in the bucket that differs from the plan stops both.
+- A plan is dropped, so the next attempt signs afresh, only by the attempt that made it
+  and only if none of its writes landed: no other attempt ever wrote those signed files.
+  A plan from an earlier attempt is never dropped, whatever went wrong: no bucket client,
+  a failed `describe`, repeated outages or a restart all leave it to be finished later.
+- Evidence and recovery: the run's evidence is out of date when it was checked under
+  another scan policy (the `scan` and `policy` config, by digest). Where a step ran (the
+  sandbox, GPU engine or review model) is recorded but does not make it out of date.
+  Finishing a signed plan is allowed with out-of-date evidence, because those exact
+  signed bytes may already be in the bucket. `--new-attempt` signs again, so it needs
+  current evidence and current sign-off, checked before anything changes: if it is
+  refused or fails, the first attempt stays the one on record and can be tried again.
+- A second promotion of the same run that read it before the plan was saved is refused
+  at the reservation, before it writes. Running `promote` on a run that is already
+  promoted changes nothing and leaves its result as it was.
+- S3 uploads need versioning. With `require_object_lock`, they also need object lock with a
+  default retention rule and a bucket policy that holds write-once for everyone, not only
+  for Lazaret. Lazaret checks the policy has these two statements (from AWS's guidance on
+  enforcing conditional writes), with your bucket and prefix in `Resource`:
+
+  ```json
+  {"Sid": "LazaretWriteOnce", "Effect": "Deny", "Principal": "*", "Action": "s3:PutObject",
+   "Resource": "arn:aws:s3:::your-bucket/models/*",
+   "Condition": {"Null": {"s3:if-none-match": "true"},
+                 "Bool": {"s3:ObjectCreationOperation": "true"}}},
+  {"Sid": "LazaretNoDeletes", "Effect": "Deny", "Principal": "*",
+   "Action": ["s3:DeleteObject", "s3:DeleteObjectVersion"],
+   "Resource": "arn:aws:s3:::your-bucket/models/*"}
+  ```
+
+### Provenance
+
+`model/lazaret.intoto.json` is an [in-toto v1 Statement](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md)
+with an [SLSA v1 provenance](https://slsa.dev/spec/v1.0/provenance) predicate:
+
+- `subject`: every promoted file, with its SHA-256. The manifest and the provenance itself
+  are not subjects.
+- `buildType` uses the stable [README provenance URL](../README.md#provenance), and `builder.id` is the Lazaret repository. Its
+  version names the Lazaret that took the run in and ran its checks, the Lazaret that
+  promoted it, and the `model-signing` version that signs it.
+- `externalParameters`: the repo, the revision asked for, and the run mode.
+- `internalParameters`: the pinned commit, every step and check result, the warnings
+  digest and each approval, scanner versions, the sandbox providers and policy digests the
+  steps recorded, the worker images the sandboxed steps ran (name and image id), and
+  `executions`. Nothing is read from the config at promotion: a setting is never shown
+  as something that was done.
+- `executions`: what the scan, rebuild and GPU test steps and the code review actually
+  ran, recorded when they ran: `executed`, `failed` (attempted, did not finish),
+  `inapplicable` (it could not apply, and ran nothing) or `not-run` (not attempted),
+  with the images and their digests, tool versions, the reviewer that answered, the
+  policy digest and the files read with their hashes. A step that finished before records were kept shows as
+  `unrecorded`. The GPU test's record says only `local` or `rented`, never which
+  provider. Promotion refuses a run whose GPU test loaded files other than the ones it
+  is about to upload, and `verify` checks that the recorded files match the subjects.
+- `resolvedDependencies`: the Hub repo at the pinned commit, every source file a promoted
+  file was made from with its SHA-256 (or git blob id), including an ONNX model's
+  external data, pinned PEFT base models, and the serving image the GPU test ran, taken
+  from its record. Nothing is claimed for a GPU test that did not apply.
+- `runDetails`: the run id, when the run started and finished, and the manifest's hash
+  as a byproduct.
+
+Changing the `scan` or `policy` settings after a run was checked makes its evidence out
+of date: promotion compares the policy digest each step recorded with the current one
+and refuses the run if they differ, so it has to be requested again. Changing where steps
+run (the sandbox provider, the GPU engine or provider) or the review model changes
+nothing that was checked; the statement keeps what was recorded.
+
+It sits in the model folder, so the model signature covers it. It is not a separate DSSE
+envelope.
+
+### Object stores
+
+`storage.provider` picks where the trusted bucket lives. Each provider has its own module
+in `src/lazaret_ml/providers/`.
+
+- `aws` (default): Amazon S3, as above. Credentials are `AWS_ACCESS_KEY_ID` and
+  `AWS_SECRET_ACCESS_KEY`, else the machine's own; `promote_role_arn` is assumed first.
+- `digitalocean`: DigitalOcean Spaces. Set `region` to a Spaces region such as `nyc3`,
+  and put a Spaces access key for the trusted bucket in `SPACES_ACCESS_KEY_ID` and
+  `SPACES_SECRET_ACCESS_KEY`. Turn versioning on with the API; Lazaret refuses the bucket
+  without it. Spaces has no object lock and no conditional writes, so
+  `require_object_lock` must be false and write-once is checked by Lazaret, not enforced
+  by the store: before each upload the key must not exist, and afterwards the ETag
+  Spaces returns must match the file's MD5. Someone else with write access could still
+  replace a file (versioning keeps the old one), so consumers should run `lazaret verify`,
+  which hashes every file against the signed manifest.
