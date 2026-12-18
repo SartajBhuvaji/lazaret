@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.63.2] - 2026-12-18
+
 ### Changed
 
 - Shorten the README and move setup, scanning and verification details into guides under `docs/`.
