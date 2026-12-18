@@ -59,6 +59,18 @@ weights. NaN or infinity fails the scan, even in a small bias or a constant
 used as a mask. Empty tensors and unsupported value types count as skipped.
 Checked and skipped totals must match the validated counts for each file.
 
+Run `lazaret checks RUN_ID --step scan` to see a row for each kept format.
+The `tensor-anomalies` check in `checks --json` and `status --json` includes
+`tensor_coverage`, keyed by `safetensors`, `gguf` or `onnx`. Each row counts
+files, checked tensors and skipped tensors. ONNX external data counts with
+its graph. Left-out exports are outside this report.
+
+The skipped total is the sum of `empty` (no elements), `unsupported_dtype`
+(no standalone decoder for the selected layout) and `block_scale` (NVFP4
+scales used to decode weights). A checked tensor may still have a finding.
+A missing shard, mismatched count or incomplete skip breakdown fails the
+check and blocks promotion. Older runs have no breakdown.
+
 For GGUF v2 and v3, the worker validates the tensor table and reads weights
 at their declared offsets. It decodes the following block types in batches
 of up to 262,144 values and checks the resulting weights. This can increase
