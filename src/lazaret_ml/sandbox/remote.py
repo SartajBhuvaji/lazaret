@@ -44,6 +44,7 @@ from lazaret_ml.gpu.machine import (
     Session,
     rented,
 )
+from lazaret_ml.sandbox import recovery
 from lazaret_ml.sandbox.agent import (
     CHUNK,
     MARKER,
@@ -184,10 +185,16 @@ class RemoteSandbox:
                 factory = sandbox_machines
             machines = factory(self.config, self.secrets)
             trace = (package_files("lazaret_ml") / "data" / TRACE_CONFIG).read_text("utf-8")
+            if self.log_path is not None:
+                machines, name = self._stack.enter_context(
+                    recovery.track(self.log_path.parent / recovery.DIRECTORY, machines, self.config)
+                )
+            else:
+                name = f"lazaret-sandbox-{secrets.token_hex(16)}"
             host = self._stack.enter_context(
                 self._renter(
                     machines,
-                    f"lazaret-sandbox-{secrets.token_hex(4)}",
+                    name,
                     self.config.max_minutes,
                     self.session,
                     script=boot_script(self.config.max_minutes, trace),

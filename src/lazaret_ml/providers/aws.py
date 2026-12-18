@@ -163,5 +163,28 @@ class Ec2Machines:
         address = instance.get("PublicIpAddress")
         return str(address) if address else None
 
+    def find_sandbox(self, name: str) -> tuple[str, str] | None:
+        pages = self.ec2.get_paginator("describe_instances").paginate(
+            Filters=[{"Name": "tag:Name", "Values": [name]}]
+        )
+        match = None
+        for page in pages:
+            for reservation in page["Reservations"]:
+                for instance in reservation["Instances"]:
+                    tags = {tag["Key"]: tag["Value"] for tag in instance["Tags"]}
+                    state = instance["State"]["Name"]
+                    if state == "terminated":
+                        continue
+                    if (
+                        match is not None
+                        or tags.get("Name") != name
+                        or tags.get("lazaret") != "sandbox"
+                        or state not in ("pending", "running", "stopping", "stopped")
+                        or not instance["InstanceId"].startswith("i-")
+                    ):
+                        raise ValueError("unverified EC2 sandbox")
+                    match = (str(instance["InstanceId"]), str(state))
+        return match
+
     def destroy(self, machine_id: str) -> None:
         self.ec2.terminate_instances(InstanceIds=[machine_id])

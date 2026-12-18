@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Literal
 if TYPE_CHECKING:
     from lazaret_ml.config import GpuTestConfig, SandboxConfig, Secrets, StorageConfig
     from lazaret_ml.gpu.machine import Machines
+    from lazaret_ml.sandbox.recovery import Cloud
     from lazaret_ml.trust.bucket import Bucket
 
 StoreProvider = Literal["aws", "digitalocean"]
@@ -63,7 +64,7 @@ def gpu_machines(config: GpuTestConfig, secrets: Secrets) -> Machines:
     raise ValueError(f"no machines for gpu_test.provider {config.provider}")
 
 
-def sandbox_machines(config: SandboxConfig, secrets: Secrets) -> Machines:
+def sandbox_machines(config: SandboxConfig, secrets: Secrets) -> Cloud:
     """CPU machines for a remote sandbox. Raises GpuSetupError on setup problems."""
     if config.provider == "digitalocean":
         from lazaret_ml.providers.digitalocean import Droplets
