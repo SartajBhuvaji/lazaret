@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.65.0] - 2026-12-18
+
 ### Added
 
 - List cloud sandbox rentals, check their status and clean up interrupted DigitalOcean and AWS jobs.
