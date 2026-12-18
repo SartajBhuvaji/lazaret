@@ -149,7 +149,7 @@ template side by side with the base model's, and approve the warnings you tick o
 the run. It uses the same code as `approve` and `reject`, so the same rules apply, and
 it shows sign-off progress as the server works it out. Without `--by` the page is read
 only: it cannot start runs, approve or reject. Nobody signs in to the page; it says who
-it decides as, and in team mode it signs approvals with `LAZARET_APPROVER_KEY` from the
+it decides as, and in team mode it signs approvals and rejections with `LAZARET_APPROVER_KEY` from the
 environment it was started in.
 
 - It listens on a loopback address only and checks the Host header. Anyone who can open

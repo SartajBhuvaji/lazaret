@@ -19,11 +19,23 @@ There are two modes:
   more without keys is refused.
 - Team: `approvals.keys` lists each approver's Ed25519 public key. Each person makes a
   key pair with `lazaret approver-key --out FILE`, keeps the private key to themselves,
-  and gives it in `LAZARET_APPROVER_KEY` when they approve. Each approval is signed over
+  and gives it in `LAZARET_APPROVER_KEY` when they approve or reject. Each approval is signed over
   the run, its commit, the warnings it covers, the reason and the time, and counts only
   if the signature checks against that person's listed key. The gate holds public keys
   only, so the run state key alone cannot make another person's approval count.
-  Rejections are not signed: a rejection can only stop a run.
+  A rejection signs the decision, reviewer, time, reason, run ID, repository,
+  requested revision, pinned commit if known, saved run revision and a digest of
+  all checks at decision time, including failures.
+
+The web UI and `lazaret status` show the rejection signature result. In JSON, look
+for `rejection_signature` on rejected runs. `verified` means the listed key verifies
+the signature and the checks still match. `findings-changed` means the signature
+verified but the checks have changed, for example when a running step finished.
+`unknown-key` means the reviewer has no configured key, and `invalid` means the
+signature failed verification. Single-operator and older unsigned decisions show
+`unsigned`. Every rejection remains final, even after a key change or upgrade.
+A signature establishes who rejected a run. Someone with the state key can still
+block a run by writing an unsigned rejection.
 
 - Warnings are of two kinds. A routine one is a check that could not apply to this model
   (no base to diff, a GGUF model the GPU test cannot load, left-out files
