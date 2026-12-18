@@ -201,6 +201,17 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
 
+class TensorCoverage(_Model):
+    """Standalone checks for one format, aggregated after per-file validation."""
+
+    files: int = 0
+    checked: int = 0
+    skipped: int = 0
+    empty: int = 0
+    unsupported_dtype: int = 0
+    block_scale: int = 0
+
+
 class Fact(_Model):
     """One more thing a check found, beside its own reason, with its own severity. A
     scanner that found something and also could not finish its scan has both: the
@@ -229,6 +240,7 @@ class Check(_Model):
     reason: Reason | None = None
     # Further independent facts, each with its own reason and severity (see Fact).
     facts: list[Fact] = Field(default_factory=list)
+    tensor_coverage: dict[str, TensorCoverage] = Field(default_factory=dict)
 
     def why(self) -> Reason | None:
         """The check's reason: the one recorded, else from its status and detail."""

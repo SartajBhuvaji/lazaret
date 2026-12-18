@@ -199,3 +199,11 @@ def test_nonzero_external_offset(tmp_path: Path) -> None:
     result = anomalies.scan(root, [MODEL], [data])
     assert result["coverage"] == {MODEL: [2, 0]}
     assert not result["problems"]
+
+
+@pytest.mark.parametrize("size,reason", [(0, "empty"), (2, "unsupported_dtype")])
+def test_skip_reason(tmp_path: Path, size: int, reason: str) -> None:
+    weight = helper.make_tensor("indices", onnx.TensorProto.INT32, [size], list(range(size)))
+    onnx.save(single(weight), str(tmp_path / "a.onnx"))
+    result = anomalies.scan(tmp_path, ["a.onnx"])
+    assert result["skip_reasons"] == {"a.onnx": {reason: 1}}

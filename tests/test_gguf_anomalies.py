@@ -54,6 +54,7 @@ def test_float_tensor_offsets(tmp_path: Path, kind: int, bad: bytes) -> None:
     gguf(tmp_path / FILE, [("ids", (1,), 24, b"x"), ("bias", (2,), kind, bytes(len(bad)) + bad)])
     result = anomalies.scan(tmp_path, [FILE])
     assert result["coverage"] == {FILE: [1, 1]}
+    assert result["skip_reasons"] == {FILE: {"unsupported_dtype": 1}}
     assert "bias" in result["problems"][0]
 
 

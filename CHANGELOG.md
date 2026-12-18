@@ -9,6 +9,12 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 - Explain tensor anomalies with stable codes, locations, measurements and thresholds.
 
+## [0.66.0] - 2026-12-18
+
+### Added
+
+- Report tensor checks and skip reasons by format in scan results.
+
 ## [0.65.0] - 2026-12-18
 
 ### Added
