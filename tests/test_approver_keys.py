@@ -174,12 +174,162 @@ def test_single_operator_mode_is_unchanged_and_says_so(config: Path) -> None:
     assert store(config).load(run.run_id).approvals[0].by == "ana@example.com"
 
 
-def test_rejection_needs_no_key(team: Path) -> None:
+@pytest.mark.parametrize("key", [None, BEN_PRIVATE, "ed25519-private:bad"])
+def test_team_rejection_requires_own_key(team: Path, key: str | None) -> None:
     run = saved(team)
-    rejected = decisions.reject(
-        store(team), load_config(team).approvals, run.run_id, "ana@example.com", "no"
+    result = cli(
+        team,
+        "reject",
+        run.run_id,
+        "--by",
+        "ana@example.com",
+        "--reason",
+        "no",
+        env={"LAZARET_APPROVER_KEY": key} if key else {},
     )
-    assert rejected.rejected is not None
+    assert result.exit_code != 0 and "LAZARET_APPROVER_KEY" in result.output
+    assert store(team).load(run.run_id, require_mac=True).rejected is None
+
+
+def test_signed_rejection_binds_the_reviewed_snapshot(team: Path) -> None:
+    run = saved(team)
+    config = load_config(team).approvals
+    run.step("scan").checks.append(Check(name="failed", status=Status.FAILED, detail="blocked"))
+    store(team).save(run)
+    result = cli(
+        team,
+        "reject",
+        run.run_id,
+        "--by",
+        "ANA@example.com",
+        "--reason",
+        "  unsafe  ",
+        "--json",
+        env={"LAZARET_APPROVER_KEY": ANA_PRIVATE},
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["rejection_signature"] == "verified"
+    assert ANA_PRIVATE not in result.stdout
+    loaded = store(team).load(run.run_id, require_mac=True)
+    rejection = loaded.rejected
+    assert rejection and rejection.reason == "unsafe" and rejection.revision == run.revision
+    assert approver_keys.verify(loaded, rejection, ANA_PUBLIC)
+    changes: list[dict[str, object]] = [
+        {"by": "ben@example.com"},
+        {"reason": "other"},
+        {"revision": 99},
+        {"findings_digest": "other"},
+        {"signature": "!"},
+    ]
+    for change in changes:
+        altered = rejection.model_copy(update=change)
+        assert not approver_keys.verify(loaded, altered, ANA_PUBLIC)
+        report = decisions.run_report(loaded.model_copy(update={"rejected": altered}), config)
+        assert report["rejection_signature"] == "invalid"
+        assert report["decision"] == "rejected" and not report["promotable"]
+    assert not approver_keys.verify(
+        loaded.model_copy(update={"run_id": "other"}), rejection, ANA_PUBLIC
+    )
+    assert (
+        decisions.rejection_signature(loaded, config.model_copy(update={"keys": {}}))
+        == "unknown-key"
+    )
+    for field in ("repo_id", "commit", "requested_revision"):
+        replay = loaded.model_copy(deep=True)
+        setattr(replay.source, field, "other")
+        assert decisions.rejection_signature(replay, config) == "invalid"
+    approval = Approval(
+        by=rejection.by, at=rejection.at, reason=rejection.reason, signature=rejection.signature
+    )
+    assert not approver_keys.verify(loaded, approval, ANA_PUBLIC)
+    for check in run.step("scan").checks[-2:]:
+        changed = loaded.model_copy(deep=True)
+        next(c for c in changed.step("scan").checks if c.name == check.name).findings.append("new")
+        assert decisions.rejection_signature(changed, config) == "findings-changed"
+    # A pipeline save can advance the revision after a reviewer rejects.
+    store(team).save(run)
+    assert decisions.rejection_signature(run, config) == "verified"
+
+
+def test_unsigned_rejection_remains_final_after_enabling_keys(config: Path) -> None:
+    run = saved(config, warn=False)
+    decisions.reject(
+        store(config), load_config(config).approvals, run.run_id, "ana@example.com", "old"
+    )
+    config.write_text(TEAM, encoding="utf8")
+    policy = load_config(config).approvals
+    loaded = store(config).load(run.run_id, require_mac=True)
+    assert decisions.rejection_signature(loaded, policy) == "unsigned"
+    store(config).save(loaded)
+    assert (
+        store(config).reserve_publication(
+            loaded, policy.required, policy.approvers, keys=policy.keys
+        )[0]
+        is None
+    )
+
+
+@pytest.mark.parametrize("publish_first", [True, False])
+def test_signed_rejection_and_publication_are_exclusive(team: Path, publish_first: bool) -> None:
+    publisher = saved(team, warn=False)
+    policy = load_config(team).approvals
+
+    def reject() -> None:
+        decisions.reject(
+            store(team),
+            policy,
+            publisher.run_id,
+            "ana@example.com",
+            "unsafe",
+            private_key=ANA_PRIVATE,
+        )
+
+    if not publish_first:
+        reject()
+    reservation, blockers = store(team).reserve_publication(
+        publisher, policy.required, policy.approvers, keys=policy.keys
+    )
+    if publish_first:
+        assert reservation and not blockers
+        with pytest.raises(decisions.DecisionError, match="publication"):
+            reject()
+        assert store(team).load(publisher.run_id).rejected is None
+    else:
+        assert reservation is None and blockers
+        assert decisions.rejection_signature(publisher, policy) == "verified"
+
+
+def test_simultaneous_rejection_and_promotion(team: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    run = saved(team, warn=False)
+    policy = load_config(team).approvals
+    start = Barrier(2, timeout=10)
+
+    def reject() -> bool:
+        start.wait()
+        try:
+            decisions.reject(
+                store(team), policy, run.run_id, "ana@example.com", "no", private_key=ANA_PRIVATE
+            )
+        except decisions.DecisionError as exc:
+            assert "publication" in str(exc)
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(reject)
+        start.wait()
+        reservation, _ = store(team).reserve_publication(
+            run, policy.required, policy.approvers, keys=policy.keys
+        )
+        rejected = result.result()
+    loaded = store(team).load(run.run_id, require_mac=True)
+    assert rejected == (reservation is None) == (loaded.rejected is not None)
+    assert loaded.reservation == reservation
+    if rejected:
+        assert decisions.rejection_signature(loaded, policy) == "verified"
 
 
 def test_approver_key_command(tmp_path: Path, config: Path) -> None:
