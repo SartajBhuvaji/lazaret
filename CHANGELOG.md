@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.67.1] - 2026-12-18
+
 ### Fixed
 
 - Keep partial checkpoint downloads out of quarantine and reclaim unfinished assembly files on retry.
