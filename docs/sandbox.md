@@ -39,9 +39,8 @@ the build tools and Lazaret's own dependencies by hash.
 
 With `sandbox.provider` set to `digitalocean` or `aws`, the sandbox runs on a fresh
 cloud machine instead of this one, so untrusted files never reach this machine's kernel.
-The first sandboxed task of a command creates the machine; it is destroyed when the
-command ends, whatever happens. If it cannot be destroyed, the command says so and names
-it.
+The first sandboxed task of a command creates the machine; the command requests deletion when
+it exits, including on handled errors. If deletion fails, the command reports the machine ID.
 
 - The machine's boot script installs Docker, gVisor and the monitored runtime, the same
   sandbox as `scripts/setup-wsl-sandbox.sh` with DirectFS off. gVisor is one pinned
@@ -63,6 +62,45 @@ it.
 These are ordinary VMs, each with its own kernel under the provider's hypervisor; size
 them for the model, since the weight diff downloads its base model too. The provider,
 size and minutes go to `runs/gpu_sessions.jsonl`, not to run state.
+
+## Recover an interrupted cloud sandbox
+
+If the controlling process is killed or its host loses power, the machine can
+outlive the command. The guest shutdown timer alone does not delete a Droplet.
+Use the original host, runs directory, cloud account and region. Copy the full
+name from the first command.
+
+```sh
+lazaret sandbox list
+lazaret sandbox status NAME
+lazaret sandbox cleanup NAME
+lazaret sandbox cleanup NAME --execute
+```
+
+All three commands accept `--json`. The list reads local records without cloud
+credentials. It only covers CPU cloud sandboxes created by this CLI since the
+recovery feature was installed. It excludes GPU tests, local Docker jobs and
+machines created elsewhere. Elapsed time and estimated expiry use the local
+start time and `sandbox.max_minutes`. Expiry never authorizes deletion.
+
+- **active** means the rental is locked. Leave the job running. Cleanup refuses
+  a locked record even after expiry.
+- **interrupted** means the lock is free. Check the provider, region, machine ID
+  and cloud state with `status`. Cleanup previews the same lookup. With
+  `--execute` it checks again under lock and requests deletion of that one machine.
+  Check the provider console to confirm deletion. The command removes the record
+  when the provider accepts the request. It leaves local run files intact.
+- **not-found** means no match is visible. Verify credentials and region, then
+  retry after the provider has updated. **invalid** means a damaged record or
+  missing lock. Inspect the provider console before removing stale records manually.
+
+Keep `runs/.sandbox-rentals/` private and on a local filesystem that supports
+file locking. Do not edit or copy live records. Lazaret saves a random name
+before provisioning and adds the machine ID when the provider responds. If the
+response is lost it can still locate a unique machine by exact name, region
+and provider tags. A mismatched ID, ambiguous lookup or failed delete leaves
+the record in place. Recovery needs permission to list Droplets or describe
+EC2 instances, and to delete or terminate them for `--execute`.
 
 ## Isolation and monitoring
 
