@@ -92,6 +92,31 @@ to named top-level initializers.
 - With at least five comparable layers, the worker flags RMS above 16 times
   or below 1/16 of the group median, and dtypes that differ from a strict majority.
 
+### Reading an anomaly finding
+
+Use `lazaret checks RUN_ID --step scan` for the full list. In `checks --json`
+and `status --json`, the `tensor-anomalies` check includes a `tensor_findings`
+array. Each entry gives a stable code, severity, file path, tensor name or
+graph position, observed value and threshold. Duplicate findings also identify
+the reference tensor in `peer`. The reference is chosen by path and tensor name
+so a rescan of tied weights gives the same result.
+
+| Code | Observed | Threshold or expected value |
+|---|---|---|
+| `nonfinite` | First NaN or signed infinity | Finite values only |
+| `all_zero` | Zero across the matrix | Minimum 1,024 elements |
+| `constant` | Single nonzero value across the matrix | Minimum 1,024 elements |
+| `peak_rms` | Peak magnitude divided by RMS | At least 64 |
+| `duplicate` | Identical weights in sibling layers | Exact match with the same dtype |
+| `layer_rms` | Signed log2 ratio to the layer median | Absolute value greater than 4 (16 times higher or lower) |
+| `minority_dtype` | Tensor dtype | Dtype of a strict majority of comparable layers |
+
+A nonfinite value fails the check. The other codes are warnings. For example,
+a sparse projection can exceed the peak threshold, and tied weights can
+explain a duplicate. Review the model design before signing off. The CLI
+rounds peak ratios for display. Approvals bind the full value in the JSON.
+Missing or inconsistent evidence for a finding fails the scan.
+
 These thresholds are heuristics. Shared weights, sparsity and mixed precision
 can be intentional. Review warnings before promotion. A clean scan cannot
 rule out a backdoor. The check fails if it exceeds 100,000 comparable matrices
