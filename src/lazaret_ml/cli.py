@@ -575,6 +575,11 @@ def checks(
             "detail": c.detail,
             "items": c.items,
             "routine": c.routine,
+            **(
+                {"tensor_coverage": {k: v.model_dump() for k, v in c.tensor_coverage.items()}}
+                if c.tensor_coverage
+                else {}
+            ),
             "approvers": (
                 run.approvers_of(s.id, c, approvers, keys) if c.status is Status.WARNING else []
             ),
@@ -598,8 +603,18 @@ def checks(
             kind = "routine" if row["routine"] else "finding"
             signed = ", ".join(row["approvers"]) or "nobody yet"
             typer.echo(f"{'':<36}{kind}; signed off by {signed}")
+        _show_coverage(row.get("tensor_coverage", {}))
         for item in row["items"]:
             typer.echo(f"{'':<36}- {item}")
+
+
+def _show_coverage(coverage: dict[str, dict[str, int]]) -> None:
+    for fmt, counts in sorted(coverage.items()):
+        typer.echo(
+            f"    {fmt} (files: {counts['files']})  {counts['checked']} checked, "
+            f"{counts['skipped']} skipped ({counts['empty']} empty, "
+            f"{counts['unsupported_dtype']} unsupported dtype, {counts['block_scale']} block scales)"
+        )
 
 
 ByOption = Annotated[
@@ -1554,6 +1569,7 @@ def _report(run: RunState, settings: Settings, json_out: bool) -> str:
             typer.secho(f"{check.status.value:<8}", fg=STATUS_COLORS.get(check.status), nl=False)
             routine = " (routine)" if check.routine and check.status is Status.WARNING else ""
             typer.echo(f" {check.detail}{routine}")
+            _show_coverage({k: v.model_dump() for k, v in check.tensor_coverage.items()})
     if run.excluded_files:
         typer.echo("Left out (other formats, training logs and arguments; never promoted):")
         _, not_scanned = files_to_download(run, settings.config)
