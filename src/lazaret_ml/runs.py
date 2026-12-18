@@ -333,6 +333,9 @@ class Rejection(_Model):
     by: str
     at: datetime
     reason: str
+    revision: int | None = None
+    findings_digest: str = ""
+    signature: str = ""
 
 
 class BaseRef(_Model):
@@ -1164,6 +1167,9 @@ class RunStore:
             log = self._read_log(run_id, require_mac=True)
             run = self._load_locked(run_id, require_mac=True, log=list(log))
             self._refuse_if_closed(run_id, log, run.promoted is not None)
+            # Older snapshots can contain a rejection outside the decision log.
+            if run.rejected is not None:
+                raise DecisionRefused(f"this run was rejected by {run.rejected.by}")
             data = make(run)
             self._append(run_id, log, kind, data)
             return self._load_locked(run_id, require_mac=True, log=list(log))

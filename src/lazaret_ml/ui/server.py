@@ -286,7 +286,14 @@ class UiApp:
                     private_key=os.environ.get(KEY_ENV),
                 )
             else:
-                decisions.reject(store, approvals, run_id, self.approver, reason)
+                decisions.reject(
+                    store,
+                    approvals,
+                    run_id,
+                    self.approver,
+                    reason,
+                    private_key=os.environ.get(KEY_ENV),
+                )
         except decisions.DecisionError as exc:
             raise UiError(HTTPStatus.CONFLICT, str(exc)) from exc
         return self.run(run_id)
