@@ -8,7 +8,8 @@ detail when it has none. Each finding gets an identity, a SHA-256 over:
 - the location: the file in the pinned commit the line is about, and that file's SHA-256.
   A rebuilt weight file is identified by the original it was rebuilt from, so a promoted
   ``model.safetensors`` and the file the intake scan read have the same location;
-- the evidence: the rest of the line;
+- the evidence: exact structured measurements for tensor findings, otherwise the rest
+  of the line;
 - the tool that judged it and its version (a scanner, or Lazaret itself for its own checks);
 - a digest of the policy the check ran under (the ``scan`` and ``policy`` config).
 
@@ -35,6 +36,7 @@ from lazaret_ml import __version__
 if TYPE_CHECKING:
     from lazaret_ml.config import Config
     from lazaret_ml.runs import Check, RunState
+    from lazaret_ml.tensor_findings import TensorFinding
 
 SCHEMA = 1
 
@@ -63,6 +65,34 @@ def tool_for(check_name: str, scanners: Mapping[str, str]) -> str:
     return f"lazaret-ml {__version__}"
 
 
+def _tensor_evidence(
+    finding: TensorFinding,
+    sources: Mapping[str, Source],
+) -> tuple[str, str, dict[str, object]]:
+    """Resolve both sides of a duplicate to their original files."""
+    source = sources.get(finding.path, Source(finding.path, ""))
+    evidence = finding.model_dump(mode="json", exclude={"path", "peer"})
+    if finding.peer is not None:
+        peer = finding.peer
+        reference = sources.get(peer.path, Source(peer.path, ""))
+        evidence["peer"] = [reference.path, reference.sha256, peer.tensor]
+    return source.path, source.sha256, evidence
+
+
+def _text_evidence(line: str, sources: Mapping[str, Source]) -> tuple[str, str, str]:
+    location, digest, evidence = "", "", line
+    head, sep, rest = line.partition(": ")
+    if sep:
+        # A scanner line names the file, sometimes with a part inside it ("a.bin:data.pkl").
+        path, inner_sep, inner = head.partition(":")
+        source = sources.get(path)
+        if source is not None:
+            location = source.path + (inner_sep + inner if inner_sep else "")
+            digest = source.sha256
+            evidence = rest
+    return location, digest, evidence
+
+
 def finding_ids(
     step_id: str,
     check: Check,
@@ -71,21 +101,21 @@ def finding_ids(
     policy: str,
 ) -> list[str]:
     """The identity of each finding of ``check``, in the order of its lines."""
+    lines = check.items or [check.detail]
+    if check.tensor_findings and len(check.tensor_findings) != len(lines):
+        return []  # Partial evidence cannot carry a sign-off into a rescan.
     ids = []
-    for line in check.items or [check.detail]:
-        location, digest, evidence = "", "", line
-        head, sep, rest = line.partition(": ")
-        if sep:
-            # A scanner line names the file, sometimes with a part inside it ("a.bin:data.pkl").
-            path, inner_sep, inner = head.partition(":")
-            source = sources.get(path)
-            if source is not None:
-                location = source.path + (inner_sep + inner if inner_sep else "")
-                digest = source.sha256
-                evidence = rest
+    for index, line in enumerate(lines):
+        # Keep the original string representation for other checks. Structured
+        # evidence cannot match an older ID based only on rounded text.
+        location, digest, evidence = (
+            _tensor_evidence(check.tensor_findings[index], sources)
+            if check.tensor_findings
+            else _text_evidence(line, sources)
+        )
         data = [SCHEMA, step_id, check.name, check.status.value]
         data += [location, digest, evidence, tool, policy]
-        encoded = json.dumps(data, ensure_ascii=False).encode()
+        encoded = json.dumps(data, sort_keys=True, allow_nan=False, ensure_ascii=False).encode()
         ids.append(hashlib.sha256(encoded).hexdigest())
     return ids
 

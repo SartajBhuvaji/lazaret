@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Compare exact tensor measurements during rescans so rounded values cannot hide a changed finding.
+
 ## [0.67.1] - 2026-12-18
 
 ### Fixed
