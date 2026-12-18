@@ -117,7 +117,28 @@ in addition to any existing cache and earlier run folders.
 Reuse requires the same repository, revision, path, length, digest and range
 size. Lazaret rehashes saved ranges and verifies the assembled file against
 the pinned digest. The download check reports bytes reused. Successful
-downloads clear their ranges. Treat abandoned ranges as untrusted bytes.
+downloads clear their ranges. Small lock files can remain after a run.
+
+### Recover a checkpoint download
+
+Run the same request again with the pinned revision, the same
+`--checkpoint-mib` value and the same runs directory. This starts a new
+run. The previous run keeps its original result.
+
+- If the worker disappears, the next run requests only missing or corrupt
+  ranges. If the combined SHA-256 fails, Lazaret discards the ranges for
+  that file. Check the revision before retrying.
+- If the disk fills, free space and retry. Assembly happens in a temporary
+  `.assembling` file in the host checkpoint cache. After a hard exit, the
+  next matching request removes that file before checking disk space.
+- If another download is using the same checkpoints, wait for it to finish.
+  A lock file on disk does not mean a process still holds the lock. The OS
+  releases it when the process exits.
+
+Lazaret publishes the completed file to quarantine only after checking its
+size and SHA-256. It refuses to overwrite an existing destination. Keep the
+cache and quarantine on the same local filesystem with file locking and,
+on Linux, hard link support. Treat abandoned ranges as untrusted bytes.
 You can delete the checkpoint directory when no downloads are running.
 
 ## Web UI
