@@ -38,6 +38,7 @@ import platform
 import re
 import socket
 import sys
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -382,7 +383,9 @@ def main(argv: list[str] | None = None) -> int:
     elif task == "tensor-anomalies":
         output = {
             "task": task,
-            **anomalies.scan(QUARANTINE / FILES_DIR, job["files"], job.get("external")),
+            **anomalies.scan(
+                QUARANTINE / FILES_DIR, job["files"], job.get("external"), job.get("modelopt")
+            ),
         }
     elif task == "architecture":
         output = {
@@ -395,8 +398,13 @@ def main(argv: list[str] | None = None) -> int:
         output = {"task": task, **headers.validate(QUARANTINE / FILES_DIR, job["files"])}
         if output["ok"] and job.get("modelopt"):
             try:
-                layers = modelopt.validate(QUARANTINE / FILES_DIR, job["weights"], job["modelopt"])
-                output.update(modelopt=job["modelopt"], layers=layers)
+                layers = modelopt.layers(QUARANTINE / FILES_DIR, job["weights"], job["modelopt"])
+                counts = Counter(path for path, _ in layers)
+                for item in output["files"]:
+                    item["modelopt_weights"] = counts[
+                        (QUARANTINE / FILES_DIR / item["path"]).resolve()
+                    ]
+                output.update(modelopt=job["modelopt"], layers=len(layers))
             except (headers.HeaderError, ValueError) as exc:
                 output.update(ok=False, index_errors=[f"ModelOpt: {str(exc)[:300]}"])
             except OSError:
