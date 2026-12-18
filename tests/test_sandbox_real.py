@@ -95,6 +95,7 @@ def test_worker_checks_modelopt_scales(sandbox: DockerSandbox, tmp_path: Path) -
     assert output.result and output.result["ok"]
     assert output.result["coverage"][name] == [2, 1]
     assert "all zero matrix" in output.result["warnings"][0]
+    assert output.result["tensor_findings"][0]["code"] == "all_zero"
 
 
 def test_monitor_sees_the_selftest_probes(sandbox: DockerSandbox, tmp_path: Path) -> None:
