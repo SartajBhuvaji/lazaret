@@ -83,13 +83,18 @@ def test_worker_checks_modelopt_scales(sandbox: DockerSandbox, tmp_path: Path) -
     safetensors(
         files / name,
         {
-            "proj.weight": ("U8", [1, 8], bytes(8)),
-            "proj.weight_scale": ("F8_E4M3", [1, 1], b"8"),
+            "proj.weight": ("U8", [1, 512], bytes(512)),
+            "proj.weight_scale": ("F8_E4M3", [1, 64], b"8" * 64),
             "proj.weight_scale_2": ("F32", [], struct.pack("<f", 1.0)),
         },
     )
     output = sandbox.run_task(job, tmp_path, egress=False, read_only=True)
     assert output.result and output.result["ok"] and output.result["layers"] == 1
+    job["task"] = "tensor-anomalies"
+    output = sandbox.run_task(job, tmp_path, egress=False, read_only=True)
+    assert output.result and output.result["ok"]
+    assert output.result["coverage"][name] == [2, 1]
+    assert "all zero matrix" in output.result["warnings"][0]
 
 
 def test_monitor_sees_the_selftest_probes(sandbox: DockerSandbox, tmp_path: Path) -> None:

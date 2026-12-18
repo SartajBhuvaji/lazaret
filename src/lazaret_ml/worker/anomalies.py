@@ -8,15 +8,15 @@ import re
 import statistics
 from collections import Counter, defaultdict
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from lazaret_ml.formats import gguf_file, headers, onnx_file
+from lazaret_ml.formats import gguf_file, headers, modelopt, onnx_file
 from lazaret_ml.formats.tensors import TensorError
-from lazaret_ml.worker import gguf_values, weightdiff
+from lazaret_ml.worker import gguf_values, modelopt_values, weightdiff
 
 MIN_ELEMENTS = 1024
 MIN_LAYERS = 5
@@ -34,7 +34,12 @@ class Matrix:
 
 
 def _inspect(
-    entry: weightdiff.Entry, label: str, compare: bool, problems: list[str], warnings: list[str]
+    entry: weightdiff.Entry,
+    label: str,
+    compare: bool,
+    problems: list[str],
+    warnings: list[str],
+    layer: modelopt.Linear | None = None,
 ) -> Matrix | None:
     count = math.prod(entry.shape)
     matrix = len(entry.shape) >= 2 and count >= MIN_ELEMENTS
@@ -42,11 +47,12 @@ def _inspect(
     low, high = math.inf, -math.inf
     peak = squares = 0.0
     update = digest.update if compare and matrix else None
-    chunks = (
-        gguf_values.chunks(entry, update)
-        if entry.dtype in gguf_values.QUANTS
-        else weightdiff.float_chunks(entry, update=update)
-    )
+    if layer is not None:
+        chunks = modelopt_values.chunks(layer, update)
+    elif entry.dtype in gguf_values.QUANTS:
+        chunks = gguf_values.chunks(entry, update)
+    else:
+        chunks = weightdiff.float_chunks(entry, update=update)
     for chunk in chunks:
         if not np.isfinite(chunk).all():
             problems.append(f"{label}: NaN or infinity")
@@ -112,7 +118,9 @@ def _entries(
             yield name, name, entry
 
 
-def scan(root: Path, files: list[str], external: list[str] | None = None) -> dict[str, Any]:
+def scan(
+    root: Path, files: list[str], external: list[str] | None = None, profile: str | None = None
+) -> dict[str, Any]:
     """Scan each file separately so independent submodels may repeat tensor names."""
     problems: list[str] = []
     warnings: list[str] = []
@@ -121,15 +129,26 @@ def scan(root: Path, files: list[str], external: list[str] | None = None) -> dic
     layers: set[tuple[Path, str]] = set()
     matrices = 0
     try:
+        shards = [p for p in files if p.endswith(".safetensors")]
+        weights = modelopt.layers(root, shards, profile) if profile else {}
         for path in sorted(files):
+            source = (root / path).resolve() if weights and path.endswith(".safetensors") else None
             checked = skipped = 0
             # Shards share a namespace. Independent ONNX and GGUF exports never do.
             scope = Path(path) if path.endswith((".onnx", ".gguf")) else Path(path).parent
             for label_name, name, entry in _entries(root, path, external or []):
+                layer = weights.get((source, name)) if source else None
+                if layer and entry is not None:
+                    rows, width = entry.shape
+                    if layer.global_scale is not None:
+                        entry = replace(entry, dtype="NVFP4", shape=(rows, 2 * width))
+                    else:
+                        entry = replace(entry, dtype="FP8")
                 if (
                     entry is None
                     or (
-                        entry.dtype not in weightdiff.FLOATS
+                        layer is None
+                        and entry.dtype not in weightdiff.FLOATS
                         and entry.dtype not in gguf_values.QUANTS
                     )
                     or not entry.nbytes
@@ -139,7 +158,7 @@ def scan(root: Path, files: list[str], external: list[str] | None = None) -> dic
                 checked += 1
                 label = f"{path[:160]}: {label_name[:160]!r}"
                 role, matched = LAYER.subn(r"\1.#.", name, count=1)
-                result = _inspect(entry, label, bool(matched), problems, warnings)
+                result = _inspect(entry, label, bool(matched), problems, warnings, layer)
                 if result:
                     # Two exports of the same layer are not sibling layers.
                     identity = scope, name

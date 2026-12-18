@@ -346,10 +346,14 @@ class FakeSandbox:
                     "warnings": [],
                 }
             )
-            if self.anomalies_result is None and any(p.endswith(".onnx") for p in job["files"]):
+            if self.anomalies_result is None and (
+                job.get("modelopt") or any(p.endswith(".onnx") for p in job["files"])
+            ):
                 result = {
                     "task": "tensor-anomalies",
-                    **anomalies.scan(quarantine / "files", job["files"], job.get("external")),
+                    **anomalies.scan(
+                        quarantine / "files", job["files"], job.get("external"), job.get("modelopt")
+                    ),
                 }
             events = [Event("start", "e" * 64, "python")]
             return TaskOutput(result, monitor=MonitorReport(events=events), container_id="e" * 64)

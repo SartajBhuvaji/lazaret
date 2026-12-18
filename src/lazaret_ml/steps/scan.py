@@ -230,7 +230,15 @@ def run_scan(
         )
         record(
             TENSOR_ANOMALIES,
-            _anomalies(files, sandbox, quarantine, activity, results[HEADERS], expected),
+            _anomalies(
+                files,
+                sandbox,
+                quarantine,
+                activity,
+                results[HEADERS],
+                expected,
+                config.scan.modelopt,
+            ),
         )
         # 3. The scanners, one container each.
         timeout = max(60, config.sandbox.timeout_minutes * 60 - 60)
@@ -367,6 +375,7 @@ def _anomalies(
     activity: _Activity,
     headers: _Outcome,
     expected: dict[str, tuple[int, int]],
+    modelopt: str | None = None,
 ) -> _Outcome:
     paths = sorted(
         f.path for f in files if not f.left_out and f.kind in {"safetensors", "gguf", ONNX_KIND}
@@ -379,7 +388,12 @@ def _anomalies(
     if headers.status is Status.FAILED:
         return _Outcome(Status.FAILED, "header checks failed", reason=Reason.NOT_RUN)
     output = sandbox.run_task(
-        {"task": TENSOR_ANOMALIES, "files": paths, "external": external},
+        {
+            "task": TENSOR_ANOMALIES,
+            "files": paths,
+            "external": external,
+            **({"modelopt": modelopt} if modelopt else {}),
+        },
         quarantine,
         egress=False,
         read_only=True,
@@ -501,6 +515,8 @@ def _safetensors(
         )
     problems: list[str] = []
     tensors = 0
+    quantized = 0
+    kept_paths = set(job.get("weights", []))
     remaining = {p for p in paths if p.endswith(".safetensors")}
     for item in result["files"]:
         if (
@@ -521,6 +537,18 @@ def _safetensors(
             return _Outcome(Status.FAILED, "invalid header tensor count", reason=Reason.ERROR)
         tensors += count
         floats = item.get("nonempty_floats")
+        if modelopt and result.get("ok") is True:
+            extra = item.get("modelopt_weights")
+            if (
+                type(extra) is not int
+                or type(floats) is not int
+                or floats < 0
+                or not 0 <= extra <= count - floats
+                or (extra and path not in kept_paths)
+            ):
+                return _Outcome(Status.FAILED, "invalid ModelOpt counts", reason=Reason.COVERAGE)
+            quantized += extra
+            floats += extra
         if expected is not None and type(floats) is int and 0 <= floats <= count:
             expected[path] = (floats, count - floats)
     if remaining:
@@ -536,7 +564,12 @@ def _safetensors(
     note = ""
     if modelopt:
         layers = result.get("layers")
-        if result.get("modelopt") != modelopt or type(layers) is not int or layers < 1:
+        if (
+            result.get("modelopt") != modelopt
+            or type(layers) is not int
+            or layers < 1
+            or layers != quantized
+        ):
             return _Outcome(Status.FAILED, "missing ModelOpt validation", reason=Reason.COVERAGE)
         note = f", {layers} ModelOpt {modelopt} linear weights validated"
     return _Outcome(

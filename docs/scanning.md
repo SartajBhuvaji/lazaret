@@ -88,6 +88,7 @@ for this comparison. Each ONNX model has its own comparison group limited
 to named top-level initializers.
 
 - Identical bytes with the same dtype in different layers trigger a warning.
+  For ModelOpt weights the comparison uses decoded values and treats both signs of zero as equal.
 - With at least five comparable layers, the worker flags RMS above 16 times
   or below 1/16 of the group median, and dtypes that differ from a strict majority.
 
@@ -163,6 +164,19 @@ orphan weight scales and missing results from older workers fail the scan.
   F32 `weight_scale_2` per matrix.
 - `fp8` expects E4M3 weights with a positive finite F32 `weight_scale`
   per matrix. Both profiles check a matching F32 `input_scale` if present.
+
+With a profile selected, `tensor-anomalies` checks the decoded weights in
+batches of up to 262,144 values. For NVFP4 it reads each E2M1 pair low
+nibble first and multiplies by the block scale and matrix scale. For FP8
+it multiplies each E4M3FN value by the matrix scale. A NaN or overflow
+during float32 decoding fails the scan. Matrix size, peaks, repeated
+weights and layer RMS comparisons use the decoded values. Identical
+packed bytes with different scales can represent different weights.
+
+Each linear weight counts once in its own shard. F32 scalars also count
+as checked. The worker validates and uses E4M3 block scales but counts
+them as skipped for standalone anomaly checks. Without a profile, the
+worker skips packed U8 and E4M3 tensors.
 
 These checks cover the named linear layouts in
 [vLLM's ModelOpt implementation](https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/layers/quantization/modelopt.py).
