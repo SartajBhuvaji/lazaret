@@ -16,10 +16,17 @@ import numpy as np
 
 from lazaret_ml.formats import gguf_file, headers, modelopt, onnx_file
 from lazaret_ml.formats.tensors import TensorError
+from lazaret_ml.tensor_findings import (
+    MIN_ELEMENTS,
+    MIN_LAYERS,
+    PEAK_LIMIT,
+    RMS_LIMIT,
+    Code,
+    Location,
+    TensorFinding,
+)
 from lazaret_ml.worker import gguf_values, modelopt_values, weightdiff
 
-MIN_ELEMENTS = 1024
-MIN_LAYERS = 5
 MAX_EXAMPLES = 200
 MAX_MATRICES = 100_000
 LAYER = re.compile(r"\b(layers|layer|blocks|block|blk|h)\.([0-9]+)\.")
@@ -27,18 +34,40 @@ LAYER = re.compile(r"\b(layers|layer|blocks|block|blk|h)\.([0-9]+)\.")
 
 @dataclass(frozen=True)
 class Matrix:
-    label: str
+    location: Location
     dtype: str
     digest: bytes
     log_rms: float
 
 
+def _add(
+    rows: list[TensorFinding],
+    location: Location,
+    code: Code,
+    observed: float | str,
+    threshold: float | str,
+    peer: Location | None = None,
+) -> None:
+    if len(rows) >= MAX_EXAMPLES:
+        raise TensorError("tensor finding limit exceeded")
+    rows.append(
+        TensorFinding(
+            path=location.path,
+            tensor=location.tensor,
+            code=code,
+            severity="failed" if code == "nonfinite" else "warning",
+            observed=observed,
+            threshold=threshold,
+            peer=peer,
+        )
+    )
+
+
 def _inspect(
     entry: weightdiff.Entry,
-    label: str,
+    location: Location,
     compare: bool,
-    problems: list[str],
-    warnings: list[str],
+    rows: list[TensorFinding],
     layer: modelopt.Linear | None = None,
 ) -> Matrix | None:
     count = math.prod(entry.shape)
@@ -54,8 +83,11 @@ def _inspect(
     else:
         chunks = weightdiff.float_chunks(entry, update=update)
     for chunk in chunks:
-        if not np.isfinite(chunk).all():
-            problems.append(f"{label}: NaN or infinity")
+        finite = np.isfinite(chunk)
+        if not finite.all():
+            bad = float(chunk[int(np.argmin(finite))])
+            value = "NaN" if math.isnan(bad) else ("+infinity" if bad > 0 else "-infinity")
+            _add(rows, location, "nonfinite", value, "finite")
             return None
         if not matrix:
             continue
@@ -72,35 +104,37 @@ def _inspect(
     if not matrix:
         return None
     if low == high:
-        kind = "all zero" if high == 0 else "constant"
-        warnings.append(f"{label}: {kind} matrix")
+        _add(rows, location, "all_zero" if high == 0 else "constant", high, MIN_ELEMENTS)
         return None
     ratio = math.sqrt(count / squares)
-    if ratio >= 64:
-        warnings.append(f"{label}: peak magnitude is {ratio:.1f} times RMS")
+    if ratio >= PEAK_LIMIT:
+        _add(rows, location, "peak_rms", ratio, PEAK_LIMIT)
     if not compare:
         return None
-    return Matrix(label, entry.dtype, digest.digest(), math.log(peak) - math.log(ratio))
+    return Matrix(location, entry.dtype, digest.digest(), math.log(peak) - math.log(ratio))
 
 
-def _compare(group: list[Matrix], warnings: list[str]) -> None:
-    seen: dict[tuple[str, bytes], str] = {}
+def _compare(group: list[Matrix], rows: list[TensorFinding]) -> None:
+    # Header validation returns a set. Pick the same reference on every rescan.
+    group.sort(key=lambda item: (item.location.path, item.location.tensor))
+    seen: dict[tuple[str, bytes], Location] = {}
     for item in group:
         key = item.dtype, item.digest
         if key in seen:
-            warnings.append(f"{item.label}: identical to {seen[key]}")
+            _add(rows, item.location, "duplicate", "identical", "exact match", seen[key])
         else:
-            seen[key] = item.label
+            seen[key] = item.location
     if len(group) < MIN_LAYERS:
         return
     median = statistics.median(m.log_rms for m in group)
     dtype, count = Counter(m.dtype for m in group).most_common(1)[0]
     for item in group:
-        if abs(item.log_rms - median) > math.log(16):
-            direction = "above" if item.log_rms > median else "below"
-            warnings.append(f"{item.label}: RMS more than 16 times {direction} layer median")
+        # Stay in log space even when the ratio exceeds float64 range.
+        distance = (item.log_rms - median) / math.log(2)
+        if abs(distance) > math.log2(RMS_LIMIT):
+            _add(rows, item.location, "layer_rms", distance, math.log2(RMS_LIMIT))
         if count > len(group) // 2 and item.dtype != dtype:
-            warnings.append(f"{item.label}: {item.dtype} differs from layer majority {dtype}")
+            _add(rows, item.location, "minority_dtype", item.dtype, dtype)
 
 
 def _entries(
@@ -128,8 +162,7 @@ def scan(
     root: Path, files: list[str], external: list[str] | None = None, profile: str | None = None
 ) -> dict[str, Any]:
     """Scan each file separately so independent submodels may repeat tensor names."""
-    problems: list[str] = []
-    warnings: list[str] = []
+    rows: list[TensorFinding] = []
     coverage: dict[str, list[int]] = {}
     skips: dict[str, Counter[str]] = {}
     groups: dict[tuple[Path, str, tuple[int, ...]], list[Matrix]] = defaultdict(list)
@@ -147,9 +180,9 @@ def scan(
             for label_name, name, entry, empty in _entries(root, path, external or []):
                 layer = weights.get((source, name)) if source else None
                 if layer and entry is not None:
-                    rows, width = entry.shape
+                    height, width = entry.shape
                     if layer.global_scale is not None:
-                        entry = replace(entry, dtype="NVFP4", shape=(rows, 2 * width))
+                        entry = replace(entry, dtype="NVFP4", shape=(height, 2 * width))
                     else:
                         entry = replace(entry, dtype="FP8")
                 if (
@@ -172,9 +205,9 @@ def scan(
                         reasons["unsupported_dtype"] += 1
                     continue
                 checked += 1
-                label = f"{path[:160]}: {label_name[:160]!r}"
+                location = Location(path=path, tensor=label_name)
                 role, matched = LAYER.subn(r"\1.#.", name, count=1)
-                result = _inspect(entry, label, bool(matched), problems, warnings, layer)
+                result = _inspect(entry, location, bool(matched), rows, layer)
                 if result:
                     # Two exports of the same layer are not sibling layers.
                     identity = scope, name
@@ -185,15 +218,15 @@ def scan(
                     if matrices > MAX_MATRICES:
                         raise TensorError("too many comparable matrices")
                     groups[scope, role, entry.shape].append(result)
-                if len(problems) + len(warnings) > MAX_EXAMPLES:
-                    raise TensorError("tensor finding limit exceeded")
             coverage[path] = [checked, reasons.total()]
             if reasons:
                 skips[path] = reasons
         for group in groups.values():
-            _compare(group, warnings)
-            if len(problems) + len(warnings) > MAX_EXAMPLES:
-                raise TensorError("tensor finding limit exceeded")
+            _compare(group, rows)
+        rows.sort(key=lambda r: (r.severity, r.path, r.tensor, r.code))
+        problems = [r.message() for r in rows if r.severity == "failed"]
+        warnings = [r.message() for r in rows if r.severity == "warning"]
+        evidence = [r.model_dump() for r in rows]
     except (
         OSError,
         ValueError,
@@ -209,4 +242,5 @@ def scan(
         "skip_reasons": skips,
         "problems": problems,
         "warnings": warnings,
+        "tensor_findings": evidence,
     }

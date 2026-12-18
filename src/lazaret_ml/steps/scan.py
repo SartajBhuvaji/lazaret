@@ -59,6 +59,7 @@ from lazaret_ml.steps.resolve import (
     TRAINING_LOG_KIND,
 )
 from lazaret_ml.steps.scanners import MAX_FINDINGS, SCANNERS, Finding, Scanner, ScanReport
+from lazaret_ml.tensor_findings import TensorFinding
 from lazaret_ml.trust import provenance
 
 HEADERS = "headers"
@@ -445,15 +446,32 @@ def _anomalies(
         checked += pair[0]
         skipped += pair[1]
     problems, warnings = result.get("problems"), result.get("warnings")
+    raw = result.get("tensor_findings", [])
     if (
         not isinstance(problems, list)
         or not isinstance(warnings, list)
+        or not isinstance(raw, list)
+        or len(raw) != len(problems) + len(warnings)
         or len(problems) + len(warnings) > MAX_FINDINGS
         or any(
             not isinstance(s, str) or not s.strip() or len(s) > 4096 for s in problems + warnings
         )
     ):
         return _Outcome(Status.FAILED, "invalid tensor findings", reason=Reason.ERROR)
+    try:
+        evidence = [TensorFinding.model_validate(row) for row in raw]
+    except ValueError:
+        return _Outcome(Status.FAILED, "invalid tensor evidence", reason=Reason.ERROR)
+    if (
+        any(
+            not coverage.get(f.path, [0])[0] or (f.peer and not coverage.get(f.peer.path, [0])[0])
+            for f in evidence
+        )
+        or [f.message() for f in evidence if f.severity == "failed"] != problems
+        or [f.message() for f in evidence if f.severity == "warning"] != warnings
+        or [f.message() for f in evidence] != problems + warnings
+    ):
+        return _Outcome(Status.FAILED, "inconsistent tensor evidence", reason=Reason.ERROR)
     detail = f"{checked} tensor(s) checked, {skipped} skipped"
     items = problems + warnings
     if items:
@@ -463,6 +481,7 @@ def _anomalies(
             f"{detail}, {listed(items)}",
             items=items,
             reason=Reason.FINDING,
+            tensor_findings=evidence,
             tensor_coverage=totals,
         )
     return _Outcome(

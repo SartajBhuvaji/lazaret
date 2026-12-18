@@ -31,7 +31,11 @@ def test_nonfinite_in_last_chunk(
         raw = values.astype(f"<f{weightdiff.FLOATS[dtype]}").tobytes()
     safetensors(tmp_path / FILE, {"bias": (dtype, [3], raw)})
     result = anomalies.scan(tmp_path, [FILE])
-    assert result["problems"] == [f"{FILE}: 'bias': NaN or infinity"]
+    assert len(result["problems"]) == 1
+    assert f"{FILE}: 'bias': [nonfinite] NaN or infinity" in result["problems"][0]
+    assert result["tensor_findings"][0]["observed"] == (
+        "NaN" if np.isnan(bad) else "+infinity" if bad > 0 else "-infinity"
+    )
 
 
 def test_matrix_checks_and_skips(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -88,7 +92,7 @@ def test_distinct_models(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("change", "expected"),
     [
-        ({"warnings": ["large peak"]}, Status.WARNING),
+        ({"warnings": ["large peak"]}, Status.FAILED),
         ({"problems": ["NaN"], "warnings": ["large peak"]}, Status.FAILED),
         ({"coverage": {}}, Status.FAILED),
         ({"coverage": {FILE: [True, 0]}}, Status.FAILED),

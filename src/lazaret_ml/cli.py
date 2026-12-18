@@ -570,6 +570,11 @@ def checks(
     rows: list[dict[str, Any]] = [
         {
             "step": s.id,
+            **(
+                {"tensor_findings": [f.model_dump() for f in c.tensor_findings]}
+                if c.tensor_findings
+                else {}
+            ),
             "name": c.name,
             "status": c.status.value,
             "detail": c.detail,

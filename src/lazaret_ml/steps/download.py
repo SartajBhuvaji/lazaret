@@ -47,6 +47,7 @@ from lazaret_ml.runs import (
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError, TaskOutput
 from lazaret_ml.sandbox.monitor import MonitorReport, blind_reason, findings, summary
 from lazaret_ml.steps.resolve import TRAINING_LOG_KIND
+from lazaret_ml.tensor_findings import TensorFinding
 
 FILES_DIR = "files"
 CHECKS = ("sandbox", "download", "hashes", "files", "egress", "activity")
@@ -70,6 +71,7 @@ class _Outcome:
     # for a warning: each line is one finding, which gets its own identity.
     items: list[str] = field(default_factory=list)
     routine: bool = False
+    tensor_findings: list[TensorFinding] = field(default_factory=list, kw_only=True)
     # Why it failed or warned, when the detail alone does not say (see runs.reason_for).
     reason: Reason | None = None
     # Further independent facts with their own severity (runs.Fact).
@@ -81,6 +83,7 @@ class _Outcome:
         items = list(self.items) if shortened or self.status is Status.WARNING else []
         return Check(
             name=name,
+            tensor_findings=self.tensor_findings,
             status=self.status,
             detail=self.detail,
             items=items,
