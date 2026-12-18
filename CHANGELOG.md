@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.68.0] - 2026-12-18
+
 ### Added
 
 - Require the reviewer's key for team rejections and show signature status in the CLI and web UI. Earlier unsigned rejections remain final.
