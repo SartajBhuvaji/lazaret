@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.63.1] - 2026-12-18
+
 ### Fixed
 
 - Match the ONNX test dependency to the version used to build the worker operator table.
