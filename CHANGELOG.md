@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.64.0] - 2026-12-18
+
 ### Added
 
 - Check decoded ModelOpt NVFP4 and FP8 linear weights for tensor anomalies when a profile is selected.
