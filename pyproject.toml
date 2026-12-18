@@ -51,8 +51,8 @@ dev = [
     "lazaret-ml[promote]",
     "lazaret-ml[review]",
     "cyclonedx-python-lib[json-validation]>=11",
-    # Builds sample ONNX files for the tests; Lazaret itself reads ONNX without it.
-    "onnx>=1.17",
+    # Match the worker version used to generate data/onnx_ops.json.
+    "onnx==1.23.2",
     # Runs the worker's ONNX load test in the tests; the worker image pins its own copy.
     "onnxruntime>=1.20",
     "ruff>=0.14",
