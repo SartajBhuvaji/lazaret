@@ -321,7 +321,7 @@ function blockersCard(data) {
 function decisionCard(data) {
   const card = el("section", { class: "decision" }, el("h2", { text: "Your decision" }));
   if (data.rejected) {
-    card.append(el("p", { text: `Rejected by ${data.rejected.by}: ${data.rejected.reason}` }));
+    card.append(el("p", { text: `Rejected by ${data.rejected.by}: ${data.rejected.reason} (signature: ${data.rejection_signature})` }));
     return card;
   }
   if (data.promoted) {
@@ -430,7 +430,7 @@ function manifestCard(data) {
 function whoText(data) {
   if (!data.approver) return "Read only: start lazaret ui with --by to request, approve or reject";
   return data.approval_mode === "team"
-    ? `Deciding as ${data.approver} (team mode: approvals are signed with this person's key)`
+    ? `Deciding as ${data.approver} (team mode: decisions are signed with this person's key)`
     : `Deciding as ${data.approver} (single operator: the name is not checked)`;
 }
 

@@ -689,7 +689,14 @@ def reject(
     if not (who or "").strip():
         _fail(f"say who you are with --by or {APPROVER_VARIABLE}", json_out)
     try:
-        run = decisions.reject(_store(settings), settings.config.approvals, run_id, who, reason)
+        run = decisions.reject(
+            _store(settings),
+            settings.config.approvals,
+            run_id,
+            who,
+            reason,
+            private_key=os.environ.get(APPROVER_KEY_VARIABLE),
+        )
     except (DecisionError, RunStateError) as exc:
         _fail(str(exc), json_out)
     _report(run, settings, json_out)
@@ -1609,6 +1616,7 @@ def _report(run: RunState, settings: Settings, json_out: bool) -> str:
             f"{run.rejected.reason}",
             fg=typer.colors.RED,
         )
+        typer.echo(f"Rejection signature: {decisions.rejection_signature(run, approvals)}")
     if run.stopped:
         typer.secho(f"Stopped: {run.stopped}", fg=typer.colors.RED)
     if blockers:

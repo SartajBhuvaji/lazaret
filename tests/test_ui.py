@@ -120,6 +120,27 @@ def test_secrets_never_reach_the_page(config: Path, served: Served) -> None:
         assert KEY not in served.client.get(path).text
 
 
+def test_team_rejection_uses_the_server_reviewer_key(
+    config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from test_approver_keys import ANA_PRIVATE, TEAM
+
+    config.write_text(TEAM, encoding="utf8")
+    run = saved(config)
+    app = Served(make_app(config))
+    try:
+        path = f"/api/runs/{run.run_id}/reject"
+        monkeypatch.delenv("LAZARET_APPROVER_KEY", raising=False)
+        assert app.post(path, {"reason": "no", "private_key": ANA_PRIVATE}).status_code == 409
+        monkeypatch.setenv("LAZARET_APPROVER_KEY", ANA_PRIVATE)
+        response = app.post(path, {"reason": "no"})
+        assert response.status_code == 200
+        assert response.json()["rejection_signature"] == "verified"
+        assert ANA_PRIVATE not in response.text
+    finally:
+        app.close()
+
+
 def test_approve_and_reject_go_through_the_cli_rules(config: Path, served: Served) -> None:
     run = saved(config)
     assert served.post(f"/api/runs/{run.run_id}/approve", {"reason": " "}).status_code == 409

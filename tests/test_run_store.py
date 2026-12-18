@@ -231,6 +231,8 @@ def test_state_saved_before_revisions_migrates(tmp_path: Path) -> None:
         hmac.new(KEY.encode(), data, hashlib.sha256).hexdigest() + "\n", encoding="utf-8"
     )
     loaded = RunStore(tmp_path, KEY).load(run.run_id, require_mac=True)
+    with pytest.raises(decisions.DecisionError, match="rejected by bob"):
+        decisions.reject(RunStore(tmp_path, KEY), REVIEWERS, run.run_id, "alice", "replace")
     assert loaded.revision == 0
     assert [a.by for a in loaded.approvals] == ["alice"] and loaded.rejected is not None
     RunStore(tmp_path, KEY).save(loaded)  # moves the decisions into the log

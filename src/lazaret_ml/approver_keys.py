@@ -1,4 +1,4 @@
-"""Approver keys: each reviewer signs their approvals with their own Ed25519 key.
+"""Approver keys: each reviewer signs their decisions with their own Ed25519 key.
 
 Without keys (single-operator mode) an approval's ``by`` is whatever the person running
 the command typed: anyone who can run ``lazaret approve`` can approve as anyone listed.
@@ -7,7 +7,7 @@ That is fine for one operator, so it is the only mode where ``approvals.required
 With ``approvals.keys`` (team mode), every listed approver has a public key in the
 config, and an approval counts only if it carries a valid signature by that person's
 key over what it approves (:func:`statement`). The private key stays with the reviewer:
-it is read from ``LAZARET_APPROVER_KEY`` when they approve, never from the config, never
+it is read from ``LAZARET_APPROVER_KEY`` when they approve or reject, never from the config, never
 written to run state. The gate holds public keys only, so holding the run state key is
 not enough to forge another reviewer's approval.
 
@@ -19,11 +19,12 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from lazaret_ml.runs import Approval, RunState
+    from lazaret_ml.runs import Approval, Rejection, RunState
 
 PUBLIC_PREFIX = "ed25519:"
 PRIVATE_PREFIX = "ed25519-private:"
@@ -84,10 +85,19 @@ def public_of(private: str) -> str:
     return PUBLIC_PREFIX + base64.b64encode(public).decode()
 
 
-def statement(run: RunState, approval: Approval) -> bytes:
-    """What an approval signature covers: the run, its pinned commit, who, when, why, and
+def findings_digest(run: RunState) -> str:
+    """Cover every check, including failures, using the same identities as approvals."""
+    keys = sorted(check.key(step.id) for step in run.steps for check in step.checks)
+    return hashlib.sha256(json.dumps(keys, separators=(",", ":")).encode()).hexdigest()
+
+
+def statement(run: RunState, approval: Approval | Rejection) -> bytes:
+    """A rejection binds the saved revision and all checks. An approval covers
+    the run, its pinned commit, who, when, why, and
     exactly which warnings (their keys, labels, finding identities and the digest of all
     warnings when it was given). Canonical JSON."""
+    from lazaret_ml.runs import Rejection
+
     body: dict[str, Any] = {
         "schema": STATEMENT_SCHEMA,
         "run_id": run.run_id,
@@ -96,23 +106,34 @@ def statement(run: RunState, approval: Approval) -> bytes:
         "by": approval.by.strip().lower(),
         "at": approval.at.isoformat(),
         "reason": approval.reason,
-        "covers": approval.covers,
-        "checks": approval.checks,
-        "warnings_digest": approval.warnings_digest,
-        "findings": approval.findings,
     }
+    if isinstance(approval, Rejection):
+        body.update(
+            decision="reject",
+            requested_revision=run.source.requested_revision,
+            revision=approval.revision,
+            findings_digest=approval.findings_digest,
+        )
+    else:
+        # Preserve the original approval statement byte for byte.
+        body.update(
+            covers=approval.covers,
+            checks=approval.checks,
+            warnings_digest=approval.warnings_digest,
+            findings=approval.findings,
+        )
     return json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
 
 
-def sign(run: RunState, approval: Approval, private: str) -> str:
+def sign(run: RunState, approval: Approval | Rejection, private: str) -> str:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
     key = Ed25519PrivateKey.from_private_bytes(_raw(private.strip(), PRIVATE_PREFIX))
     return base64.b64encode(key.sign(statement(run, approval))).decode()
 
 
-def verify(run: RunState, approval: Approval, public: str) -> bool:
-    """Whether the approval carries a valid signature by ``public``. Never raises."""
+def verify(run: RunState, approval: Approval | Rejection, public: str) -> bool:
+    """Whether the decision carries a valid signature by ``public``. Never raises."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 

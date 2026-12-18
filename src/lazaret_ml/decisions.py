@@ -89,6 +89,8 @@ def run_report(run: RunState, approvals: ApprovalsConfig) -> dict[str, Any]:
     data["promotable"] = not blockers
     data["blockers"] = blockers
     data["decision"] = decision(run, approvals)
+    if run.rejected is not None:
+        data["rejection_signature"] = rejection_signature(run, approvals)
     data["review"] = run.review_progress(approvals.required, approvals.approvers, approvals.keys)
     return data
 
@@ -124,6 +126,22 @@ def load_for_decision(store: RunStore, run_id: str) -> RunState:
     return run
 
 
+def _check_key(approvals: ApprovalsConfig, who: str, private_key: str | None, action: str) -> None:
+    if approvals.keys:
+        from lazaret_ml.approver_keys import KEY_ENV, ApproverKeyError, public_of
+
+        if not (private_key or "").strip():
+            raise DecisionError(
+                f"team mode: set {KEY_ENV} to your own approver key to {action} as {who}"
+            )
+        try:
+            mine = public_of(private_key or "")
+        except ApproverKeyError as exc:
+            raise DecisionError(f"{KEY_ENV}: {exc}") from None
+        if mine != approvals.keys.get(who.strip().lower()):
+            raise DecisionError(f"{KEY_ENV} is not the key listed for {who}")
+
+
 def approve(
     store: RunStore,
     approvals: ApprovalsConfig,
@@ -142,19 +160,7 @@ def approve(
     must be the approver's own (it must match their public key); without it the approval
     is refused, since it would not count."""
     who = decider(approvals, who, reason)
-    if approvals.keys:
-        from lazaret_ml.approver_keys import KEY_ENV, ApproverKeyError, public_of
-
-        if not (private_key or "").strip():
-            raise DecisionError(
-                f"team mode: set {KEY_ENV} to your own approver key to approve as {who}"
-            )
-        try:
-            mine = public_of(private_key or "")
-        except ApproverKeyError as exc:
-            raise DecisionError(f"{KEY_ENV}: {exc}") from None
-        if mine != approvals.keys.get(who.strip().lower()):
-            raise DecisionError(f"{KEY_ENV} is not the key listed for {who}")
+    _check_key(approvals, who, private_key, "approve")
     signed: list[tuple[StepId, Check]] = []
 
     def make(run: RunState) -> dict[str, Any]:
@@ -213,15 +219,44 @@ def _decide(
         raise DecisionError(str(exc)) from exc
 
 
+def rejection_signature(run: RunState, approvals: ApprovalsConfig) -> str:
+    """Report attribution separately from the permanent promotion block."""
+    from lazaret_ml.approver_keys import findings_digest, verify
+
+    rejected = run.rejected
+    if rejected is None or not rejected.signature:
+        return "unsigned"
+    public = approvals.keys.get(rejected.by.strip().lower())
+    if not public:
+        return "unknown-key"
+    if not verify(run, rejected, public):
+        return "invalid"
+    if rejected.findings_digest != findings_digest(run):
+        return "findings-changed"
+    return "verified"
+
+
 def reject(
-    store: RunStore, approvals: ApprovalsConfig, run_id: str, who: str | None, reason: str
+    store: RunStore,
+    approvals: ApprovalsConfig,
+    run_id: str,
+    who: str | None,
+    reason: str,
+    private_key: str | None = None,
 ) -> RunState:
     """Reject a run: it can never be promoted. This cannot be undone."""
     who = decider(approvals, who, reason)
 
+    _check_key(approvals, who, private_key, "reject")
+
     def make(run: RunState) -> dict[str, Any]:
-        return Rejection(by=who, at=datetime.now(UTC), reason=reason.strip()).model_dump(
-            mode="json"
-        )
+        rejection = Rejection(by=who, at=datetime.now(UTC), reason=reason.strip())
+        if approvals.keys:
+            from lazaret_ml.approver_keys import findings_digest, sign
+
+            rejection.revision = run.revision
+            rejection.findings_digest = findings_digest(run)
+            rejection.signature = sign(run, rejection, private_key or "")
+        return rejection.model_dump(mode="json", exclude_defaults=True)
 
     return _decide(store, run_id, "rejection", make)
