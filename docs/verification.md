@@ -206,6 +206,16 @@ goes back for review. Taking a failed model out of use is up to you; promoted fi
 never replaced. Run it from a schedule, for example after updating Lazaret or the
 worker image.
 
+Tensor findings use the full recorded measurement, rule, severity, tensor
+name and threshold. For example, peak ratios of `64.00` and `64.01` both
+display as `64.0`, but the second requires a new review. A duplicate finding
+also identifies the original file, hash and tensor of the matching weight.
+Rebuilding a file under a new name preserves its original identity.
+
+Older tensor approvals based only on display text cannot establish that
+the exact measurement is unchanged. A rescan reports those findings for
+review. Existing signed manifests stay intact.
+
 ### Offline verification summaries
 
 An independent verifier can supply a signed
