@@ -154,6 +154,16 @@ def run_download(
         record("download", _Outcome(Status.FAILED, "checkpoints require download.disk_factor >= 2"))
         not_run("nothing was fetched")
         return
+    if checkpoints:
+        try:
+            checkpoints.recover(run.source.repo_id, commit, wanted)
+        except (OSError, CheckpointError) as exc:
+            record(
+                "download",
+                _Outcome(Status.FAILED, f"checkpoint recovery: {exc}", reason=Reason.ERROR),
+            )
+            not_run("cannot recover checkpoints")
+            return
     refused = size_refusal(total, config, quarantine)
     if refused is not None:
         record("sandbox", _Outcome(Status.FAILED, f"not run: {refused.detail}"))
