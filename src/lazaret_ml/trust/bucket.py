@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import uuid
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote, unquote, urlsplit
@@ -171,18 +172,39 @@ class FileBucket:
         target = self.root / key
         if self.root.resolve() not in target.resolve().parents:
             raise BucketError(f"{key} leaves the bucket folder")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        digest = hashlib.sha256()
+        # A crash must not leave a partial object at its write-once name.
+        # Keep scratch files outside all commit folders: consumers reject extras.
+        scratch = self.root / f".lazaret-{uuid.uuid4().hex}.part"
         try:
-            with path.open("rb") as src, target.open("xb") as out:
-                while chunk := src.read(1024 * 1024):
-                    digest.update(chunk)
-                    out.write(chunk)
-        except FileExistsError:
-            raise BucketError(f"{key} already exists; promoted files are never replaced") from None
-        if digest.hexdigest() != sha256:
-            raise BucketError(f"{key} changed while it was being copied")
-        os.chmod(target, 0o444)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            digest = hashlib.sha256()
+            out = scratch.open("xb")
+            try:
+                with out, path.open("rb") as src:
+                    while chunk := src.read(1024 * 1024):
+                        if out.write(chunk) != len(chunk):
+                            raise BucketError(f"short write copying {key}")
+                        digest.update(chunk)
+                    out.flush()
+                    os.fsync(out.fileno())
+                if digest.hexdigest() != sha256:
+                    raise BucketError(f"{key} changed while it was being copied")
+                # Both operations fail if another writer got there first.
+                try:
+                    if os.name == "nt":
+                        scratch.rename(target)
+                        os.chmod(target, 0o444)
+                    else:
+                        os.chmod(scratch, 0o444)
+                        os.link(scratch, target)
+                except FileExistsError:
+                    raise BucketError(
+                        f"{key} already exists; promoted files are never replaced"
+                    ) from None
+            finally:
+                scratch.unlink(missing_ok=True)
+        except OSError as exc:
+            raise BucketError(f"cannot copy {key}: {exc}") from exc
 
     def matches(self, key: str, path: Path, sha256: str) -> bool | None:
         target = self.root / key
