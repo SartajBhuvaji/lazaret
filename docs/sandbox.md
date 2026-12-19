@@ -104,12 +104,16 @@ EC2 instances, and to delete or terminate them for `--execute`.
 
 ## Isolation and monitoring
 
+Malicious GGUF uploads have used embedded content and chat-template changes
+together. Use a disposable remote sandbox for models you have yet to review.
+[Malspark campaign report](https://malspark.com/blog/malicious-gguf-models-hugging-face/)
+
 The CPU worker runs in a Docker container under
 [gVisor](https://gvisor.dev): non-root, read-only root filesystem, no capabilities, no
 secrets, and write access to the run's quarantine folder only. Downloads go through a proxy
 that only reaches Hugging Face and uses the monitored gVisor runtime. Every other step
-has no network. Each sandboxed step starts
-with a self-test, and if Docker or gVisor is missing the check fails. Nothing falls back to
+has no network. Each sandboxed step starts with a self-test, and if Docker
+or gVisor is missing the check fails. Nothing falls back to
 running on the host.
 
 By default (`sandbox.provider: local`) the sandbox runs on this machine. gVisor keeps the

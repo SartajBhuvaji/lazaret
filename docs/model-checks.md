@@ -20,6 +20,11 @@ sign-off. The same policy decides whether a PEFT adapter's base is compared with
 
 ## Chat templates
 
+Chat templates can insert instructions into model output. A reported
+Hugging Face campaign used this behavior to target downstream agents.
+Review unexpected template text and special-token changes before promotion.
+[Malspark campaign report](https://malspark.com/blog/malicious-gguf-models-hugging-face/)
+
 Every chat template in the model (`tokenizer_config.json`, `chat_template.jinja`,
 `chat_template.json`, `additional_chat_templates/`, GGUF metadata) is checked in the sandbox.
 A template passes if it is a trusted base model's template (see Base models above), a
