@@ -21,12 +21,15 @@ class Uploads:
     run_id: str
     region: str
 
+    def checkpoint(self, key: str) -> Path:
+        name = hashlib.sha256(key.encode()).hexdigest()
+        return self.store.path(self.run_id).parent / f"s3-{name}.jsonl"
+
     @contextmanager
     def locked(self, bucket: str, key: str, sha256: str, part_size: int) -> Iterator[Journal]:
         # An upload may outlive the process. Never hold the decision lock over S3 calls.
         root = self.store.path(self.run_id).parent
-        name = hashlib.sha256(key.encode()).hexdigest()
-        path = root / f"s3-{name}.jsonl"
+        path = self.checkpoint(key)
         lock = root / "s3-upload.lock"
         if path.is_symlink() or lock.is_symlink():
             raise RunStateError("linked S3 checkpoint or lock")
@@ -59,10 +62,10 @@ class Journal:
             raise RunStateError("S3 checkpoint does not match this upload")
         return json.loads(data)
 
-    def load(self) -> None:
+    def load(self, *, repair: bool = True) -> None:
         if not self.path.exists():
             return
-        with self.path.open("r+b") as stream:
+        with self.path.open("r+b" if repair else "rb") as stream:
             upload_id = self._read(stream.readline())
             if not isinstance(upload_id, str) or not upload_id:
                 raise RunStateError("invalid S3 upload ID")
@@ -74,7 +77,8 @@ class Journal:
                     break
                 if not line.endswith(b"\n"):
                     # A crash during the last append costs at most that part.
-                    stream.truncate(offset)
+                    if repair:
+                        stream.truncate(offset)
                     break
                 part = self._read(line)
                 if not isinstance(part, dict):
