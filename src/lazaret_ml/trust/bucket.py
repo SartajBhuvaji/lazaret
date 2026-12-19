@@ -23,6 +23,7 @@ import os
 import re
 import tempfile
 import uuid
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 from typing import Any, BinaryIO, Protocol
@@ -31,11 +32,18 @@ from urllib.parse import quote, unquote, urlsplit
 from lazaret_ml.config import Secrets, StorageConfig
 from lazaret_ml.paths import linked_part
 from lazaret_ml.runs import RunStateError
-from lazaret_ml.trust.multipart import Journal, Uploads, remote_parts
+from lazaret_ml.trust.multipart import (
+    DEFAULT_PART_SIZE,
+    MAX_PART_SIZE,
+    MAX_PARTS,
+    Journal,
+    Uploads,
+    remote_parts,
+)
 
 # Larger files go up in parts; S3 takes at most 5 GiB in one request.
 SINGLE_PUT_MAX = 256 * 1024 * 1024
-PART_SIZE = 64 * 1024 * 1024
+PART_SIZE = DEFAULT_PART_SIZE
 
 
 class BucketError(Exception):
@@ -44,6 +52,10 @@ class BucketError(Exception):
 
 class PendingUpload(BucketError):
     """Keep the signed plan even if the first object is still in parts."""
+
+
+class _ChangedFile(BucketError):
+    """Abort this upload when its local input no longer matches the plan."""
 
 
 # The bucket policy statements that make write-once hold for every principal. A Deny is
@@ -245,6 +257,15 @@ class FileBucket:
 
 
 class S3Bucket:
+    @staticmethod
+    def _part_size(size: int) -> int:
+        # Round up in 64 MiB steps. The same size must give the same boundaries
+        # on retry and when verifying an object without the original local file.
+        if size > MAX_PART_SIZE * MAX_PARTS:
+            raise BucketError("file exceeds the S3 limit of 10,000 parts of 5 GiB each")
+        step = PART_SIZE * MAX_PARTS
+        return max(1, (size + step - 1) // step) * PART_SIZE
+
     def __init__(
         self,
         client: Any,  # noqa: ANN401 - a boto3 client, untyped
@@ -320,15 +341,17 @@ class S3Bucket:
         checksum = head.get("ChecksumSHA256")
         if not isinstance(checksum, str):
             raise BucketError(f"{key} is in the bucket without a SHA-256 checksum")
-        if head.get("ContentLength") != path.stat().st_size:
+        size = path.stat().st_size
+        if head.get("ContentLength") != size:
             return False
         if "-" in checksum:  # a multipart object: a checksum of its parts' checksums
-            matches = checksum == _parts_checksum(path)
+            part_size = self._part_size(size)
+            matches = checksum == _parts_checksum(path, size, part_size)
             if matches and self.uploads:
                 # Completion may have succeeded before its reply was lost.
                 try:
                     with self.uploads.locked(
-                        self.bucket, self.prefix + key, sha256, PART_SIZE
+                        self.bucket, self.prefix + key, sha256, part_size
                     ) as journal:
                         journal.load()
                         journal.clear()
@@ -357,7 +380,7 @@ class S3Bucket:
         if self.uploads:
             try:
                 with self.uploads.locked(
-                    self.bucket, self.prefix + key, sha256, PART_SIZE
+                    self.bucket, self.prefix + key, sha256, self._part_size(size)
                 ) as journal:
                     match = journal.confirms(size, checksum)
                     if match is not None:
@@ -411,7 +434,8 @@ class S3Bucket:
 
     def _upload(self, key: str, path: Path, sha256: str) -> str:
         """Upload with SHA-256 checksums; return the ETag the store gave the object."""
-        if path.stat().st_size <= SINGLE_PUT_MAX:
+        size = path.stat().st_size
+        if size <= SINGLE_PUT_MAX:
             with path.open("rb") as body:
                 done = self.client.put_object(
                     Bucket=self.bucket,
@@ -421,15 +445,16 @@ class S3Bucket:
                     **self._if_absent(),
                 )
             return str(done.get("ETag", ""))
-        return self._put_parts(key, path, sha256)
+        return self._put_parts(key, path, sha256, size)
 
-    def _put_parts(self, key: str, path: Path, sha256: str) -> str:
+    def _put_parts(self, key: str, path: Path, sha256: str, size: int) -> str:
+        part_size = self._part_size(size)
         if not self.uploads:
-            return self._transfer(key, path, sha256, None)
+            return self._transfer(key, path, sha256, None, size, part_size)
         try:
-            with self.uploads.locked(self.bucket, key, sha256, PART_SIZE) as journal:
+            with self.uploads.locked(self.bucket, key, sha256, part_size) as journal:
                 journal.load()
-                return self._transfer(key, path, sha256, journal)
+                return self._transfer(key, path, sha256, journal, size, part_size)
         except BucketError:
             raise
         except Exception as exc:
@@ -438,7 +463,9 @@ class S3Bucket:
                 f"multipart upload of {key} interrupted: {problem}; retry promote with the same run"
             ) from exc
 
-    def _transfer(self, key: str, path: Path, sha256: str, journal: Journal | None) -> str:
+    def _transfer(
+        self, key: str, path: Path, sha256: str, journal: Journal | None, size: int, part_size: int
+    ) -> str:
         remote = {}
         upload_id = journal.upload_id if journal else ""
         if upload_id:
@@ -471,47 +498,50 @@ class S3Bucket:
                     raise BucketError(f"cannot save S3 upload ID: {reason(exc)}") from None
         parts = []
         whole = hashlib.sha256()
-        size = 0
         try:
             with path.open("rb") as handle:
-                number = 1
-                while chunk := handle.read(PART_SIZE):
-                    whole.update(chunk)
-                    size += len(chunk)
-                    digest = base64.b64encode(hashlib.sha256(chunk).digest()).decode()
+                for number, offset in enumerate(range(0, size, part_size), 1):
+                    length = min(part_size, size - offset)
+                    part_hash, chunk = _hash_part(handle, length, whole.update)
+                    digest = base64.b64encode(part_hash).decode()
                     receipt = journal.parts.get(number) if journal else None
                     listed = remote.get(number)
                     if (
                         receipt
                         and listed
-                        and listed.get("Size") == len(chunk)
+                        and listed.get("Size") == length
                         and listed.get("ChecksumSHA256") == digest == receipt["ChecksumSHA256"]
                         and listed.get("ETag") == receipt["ETag"]
                     ):
                         parts.append(receipt)
-                        number += 1
                         continue
+                    # Reuse the buffer for ordinary parts. Stream large ones through
+                    # boto3's seekable file slice so SDK retries stay within this part.
+                    if chunk is None:
+                        from s3transfer.utils import ReadFileChunk  # type: ignore[import-untyped]
+
+                        handle.seek(offset)
+                        body = ReadFileChunk(handle, length, size)
+                    else:
+                        body = chunk
                     done = self.client.upload_part(
                         Bucket=self.bucket,
                         Key=key,
                         UploadId=upload_id,
                         PartNumber=number,
-                        Body=chunk,
+                        Body=body,
                         ChecksumSHA256=digest,
                     )
+                    if chunk is None:
+                        handle.seek(offset + length)
                     parts.append(
                         {"PartNumber": number, "ETag": done["ETag"], "ChecksumSHA256": digest}
                     )
                     if journal:
                         journal.save(parts[-1])
-                    number += 1
-            if whole.hexdigest() != sha256:
-                if journal:
-                    self.client.abort_multipart_upload(
-                        Bucket=self.bucket, Key=key, UploadId=upload_id
-                    )
-                    journal.clear()
-                raise BucketError(f"{key} changed after it was staged")
+                grew = bool(handle.read(1))
+            if grew or whole.hexdigest() != sha256:
+                raise _ChangedFile(f"{key} changed after it was staged")
             if journal:
                 # Persist before completion so a lost acknowledgement is recoverable.
                 digests = b"".join(base64.b64decode(part["ChecksumSHA256"]) for part in parts)
@@ -523,9 +553,11 @@ class S3Bucket:
                 MultipartUpload={"Parts": parts},
                 **self._if_absent(),
             )
-        except Exception:
-            if not journal:
+        except Exception as exc:
+            if not journal or isinstance(exc, _ChangedFile):
                 self.client.abort_multipart_upload(Bucket=self.bucket, Key=key, UploadId=upload_id)
+                if journal:
+                    journal.clear()
             raise
         if journal:
             journal.clear()
@@ -535,15 +567,35 @@ class S3Bucket:
         return f"s3://{self.bucket}/{self.prefix}{key}"
 
 
-def _parts_checksum(path: Path) -> str:
-    """The checksum S3 reports for a file uploaded in PART_SIZE parts with SHA-256."""
-    digests = b""
-    count = 0
+def _hash_part(
+    handle: BinaryIO, length: int, update: Callable[[bytes], None] | None = None
+) -> tuple[bytes, bytes | None]:
+    """Hash one logical part, keeping its bytes only if it fits in one read."""
+    digest = hashlib.sha256()
+    remaining = length
+    chunk = b""
+    while remaining:
+        chunk = handle.read(min(remaining, PART_SIZE))
+        if not chunk:
+            raise _ChangedFile("file was truncated after staging")
+        if update:
+            update(chunk)
+        digest.update(chunk)
+        remaining -= len(chunk)
+    return digest.digest(), chunk if len(chunk) == length else None
+
+
+def _parts_checksum(path: Path, size: int, part_size: int) -> str:
+    """The checksum S3 reports for a multipart file with SHA-256."""
+    digests = bytearray()
+    offsets = range(0, size, part_size)
     with path.open("rb") as handle:
-        while chunk := handle.read(PART_SIZE):
-            digests += hashlib.sha256(chunk).digest()
-            count += 1
-    return _composite(digests, count)
+        for offset in offsets:
+            digest, _ = _hash_part(handle, min(part_size, size - offset))
+            digests.extend(digest)
+        if handle.read(1):
+            raise BucketError("file grew after staging")
+    return _composite(bytes(digests), len(offsets))
 
 
 def _composite(digests: bytes, count: int) -> str:
