@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.74.0] - 2026-12-19
+
 ### Added
 
 - Export authenticated run evidence as Markdown or JSON with `lazaret report`.
