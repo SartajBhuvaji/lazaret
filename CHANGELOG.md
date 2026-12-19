@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.73.3] - 2026-12-19
+
 ### Fixed
 
 - Reject over-limit pickle archives, recognize legacy pickle streams, and report timeouts after partial loads.
