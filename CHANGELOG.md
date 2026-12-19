@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Size AWS S3 multipart uploads to fit the 10,000-part limit for individual files larger than 625 GiB.
+
 ## [0.72.0] - 2026-12-19
 
 ### Added
