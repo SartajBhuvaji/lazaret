@@ -175,8 +175,8 @@ It is the only step with bucket credentials or the signing key, and it needs
 Run `lazaret promote RUN` again with the original state key, run directory,
 bucket and region. For AWS S3 objects over 256 MiB, Lazaret saves the upload
 ID and receipts for acknowledged 64 MiB parts in `s3-*.jsonl` beside
-`run.json`. Keep those files with the run. Keep the staged files or the
-quarantine copy of the model too.
+`run.json`. Keep those files with the run. Keep a staged or quarantine
+copy of each model file until its upload completes.
 
 On retry Lazaret checks each recorded receipt against the local bytes and
 S3's part listing. Parts without a matching size, SHA-256 and ETag are sent
@@ -194,6 +194,29 @@ longest expected retry window. A crash before the upload ID reaches disk
 can leave an upload without a local record. Lazaret never searches for
 other uploads to adopt or abort. DigitalOcean Spaces keeps its existing
 upload behavior.
+
+### Recover completed S3 objects after losing both local copies
+
+Keep the authenticated run state, decision log, state key and bucket settings.
+Run `lazaret promote RUN` again. If S3 already holds all signed files,
+Lazaret checks each object against the original plan and can recreate
+`promoted.json` without a signing key. Only use the model after `verify` passes.
+
+For new multipart uploads, Lazaret saves an authenticated record in
+`s3-*.proof` beside `run.json` before asking S3 to complete the upload.
+The record binds the planned file hash to the destination, byte count and
+multipart checksum. A matching S3 response avoids downloading the object.
+A conflicting record stops promotion. For older uploads or a missing record,
+Lazaret streams the object through SHA-256 with a conditional read. This
+requires `s3:GetObject` and can transfer the entire model.
+
+If the model files reached S3 but signed metadata or the signature was lost
+before upload, use `--new-attempt` only after reviewing the failure. It needs
+the signing key and enough space to stage the model again. It downloads and
+checks missing model files before signing and keeps previously uploaded
+objects unchanged. If no complete copy of a model file remains, restore its
+original bytes from a backup before retrying. Incomplete parts alone cannot
+be used as a published file.
 
 ### Recover an interrupted local promotion
 

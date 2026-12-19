@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Recover a promotion from completed S3 objects when staging and quarantine are both gone. Check saved multipart checksums or stream older objects to verify their hashes.
+
 ## [0.70.0] - 2026-12-19
 
 ### Added
