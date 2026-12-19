@@ -144,6 +144,8 @@ files = [
     "scripts/ci_changes.py",
     "scripts/release_plan.py",
     "scripts/push_image.py",
+    "scripts/installation_fixture.py",
+    "scripts/validate_install.py",
 ]
 strict = true
 warn_unreachable = true

@@ -8,6 +8,7 @@ Lazaret would download. For a full run, set up a sandbox first.
 | Task | Guide |
 | --- | --- |
 | Install the CLI, configure a run or resume a download | [Getting started](getting-started.md) |
+| Test a released wheel, an upgrade and a rollback | [Installation validation](installation.md) |
 | Choose a local or remote sandbox and see what data leaves the machine | [Sandbox and data flow](sandbox.md) |
 | Understand file checks, code review, tensor anomalies and format support | [Static scans](scanning.md) |
 | Check a fine-tune, tokenizer, template or adapter against its base | [Model checks](model-checks.md) |
