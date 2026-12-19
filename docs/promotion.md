@@ -170,6 +170,29 @@ It is the only step with bucket credentials or the signing key, and it needs
    "Resource": "arn:aws:s3:::your-bucket/models/*"}
   ```
 
+### Recover an interrupted local promotion
+
+1. Keep the run directory, state key and bucket location. Run
+   `lazaret promote RUN` again. A missing `promoted.json` means the upload is
+   incomplete. If the publisher stopped just after writing that marker, a retry
+   checks the saved plan against the bucket and records completion.
+2. From the consumer environment, run
+   `lazaret verify LOCATION --public-key PUBLIC_KEY --to NEW_FOLDER` for a
+   key-signed model. Use the trusted public key and a fresh output folder.
+   Switch consumers only after verification succeeds.
+3. To roll back, point consumers to the previously verified revision and verify
+   it again under the current policy. Leave published objects intact. If a
+   conflicting object blocks recovery, keep the old destination for investigation
+   and use a fresh run and destination. Never create the marker by hand.
+
+For `file://` buckets, Lazaret copies each object to a temporary file in the
+bucket root, flushes it and checks the hash before publishing the final name.
+The root and destination must share a filesystem. On non-Windows systems the
+filesystem must support hard links. A killed process can leave a
+`.lazaret-<32 hex digits>.part` file in the root. After all publishers using
+that bucket have stopped, remove only those leftover temporary files.
+They are outside the model revision and are never used for recovery.
+
 ### Provenance
 
 `model/lazaret.intoto.json` is an [in-toto v1 Statement](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md)
