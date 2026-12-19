@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.73.4] - 2026-12-19
+
 ### Fixed
 
 - Report malformed verification manifests, refuse unreadable status records signed by the publisher, and reject decision heads more than one entry behind.
