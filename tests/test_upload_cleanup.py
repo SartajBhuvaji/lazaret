@@ -105,6 +105,22 @@ def case(tmp_path: Path) -> Case:
     return Case(tmp_path)
 
 
+@pytest.mark.parametrize("tamper", [False, True])
+def test_cleanup_reads_adaptive_size_without_local_file(case: Case, tamper: bool) -> None:
+    size = 2 * bucket.PART_SIZE
+    with case.uploads.locked("bucket", OBJECT, DIGEST, size) as journal:
+        journal.start("original")
+    if tamper:
+        case.path.write_bytes(case.path.read_bytes().replace(str(size).encode(), b"67108864"))
+    case.age()
+    if tamper:
+        assert case.clean() == "unverified"
+        assert not case.client.calls and case.path.exists()
+    else:
+        assert case.clean(False) == "would abort"
+        assert case.clean() == "aborted" and not case.path.exists()
+
+
 @pytest.mark.parametrize("fault", ["", "empty"])
 def test_preview_abort_verify_and_repeat(case: Case, fault: str) -> None:
     case.client.fault = fault
