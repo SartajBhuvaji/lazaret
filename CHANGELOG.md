@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.69.1] - 2026-12-19
+
 ### Added
 
 - Add a release rehearsal for clean installs, worker verification, upgrades and rollback with saved runs.
