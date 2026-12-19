@@ -55,7 +55,15 @@ from lazaret_ml.runs import (
 from lazaret_ml.steps.download import _Outcome
 from lazaret_ml.steps.rebuild import KINDS, REBUILT_DIR, REPLACED_KINDS
 from lazaret_ml.trust import manifest, provenance
-from lazaret_ml.trust.bucket import Bucket, BucketError, copy_file, make_bucket
+from lazaret_ml.trust.bucket import (
+    Bucket,
+    BucketError,
+    PendingUpload,
+    S3Bucket,
+    copy_file,
+    make_bucket,
+)
+from lazaret_ml.trust.multipart import Uploads
 from lazaret_ml.trust.verify import signing_hashes
 
 CHECKS = ("gate", "files", "manifest", "provenance", "signature", "upload")
@@ -263,6 +271,13 @@ def run_promote(
     attempting: str | None = None
     try:
         bucket = bucket or bucket_factory(config.storage, secrets)
+        if (
+            isinstance(bucket, S3Bucket)
+            and config.storage.provider == "aws"
+            and store
+            and store.keyed
+        ):
+            bucket.uploads = Uploads(store, run.run_id, config.storage.region)
         described = bucket.describe()
         # The marker is checked first: one from this very plan means an earlier attempt
         # finished but its acknowledgement was lost; any other means another promotion.
@@ -313,7 +328,7 @@ def run_promote(
         # files) of which no write landed. A plan from an earlier call is never dropped
         # here, however this call failed: that call may have written objects, and an
         # outage that hides them (no client, no describe) proves nothing.
-        if not retry and not written and not landed:
+        if not retry and not written and not landed and not isinstance(exc, PendingUpload):
             run.publication = None
             give_back("nothing was uploaded")
         return

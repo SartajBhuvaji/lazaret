@@ -28,6 +28,8 @@ from urllib.parse import quote, unquote, urlsplit
 
 from lazaret_ml.config import Secrets, StorageConfig
 from lazaret_ml.paths import linked_part
+from lazaret_ml.runs import RunStateError
+from lazaret_ml.trust.multipart import Journal, Uploads, remote_parts
 
 # Larger files go up in parts; S3 takes at most 5 GiB in one request.
 SINGLE_PUT_MAX = 256 * 1024 * 1024
@@ -36,6 +38,10 @@ PART_SIZE = 64 * 1024 * 1024
 
 class BucketError(Exception):
     """The bucket is unusable, refused a write, or already holds the target."""
+
+
+class PendingUpload(BucketError):
+    """Keep the signed plan even if the first object is still in parts."""
 
 
 # The bucket policy statements that make write-once hold for every principal. A Deny is
@@ -243,6 +249,7 @@ class S3Bucket:
         self.bucket = bucket
         self.prefix = prefix
         self.require_object_lock = require_object_lock
+        self.uploads: Uploads | None = None
 
     def describe(self) -> str:
         try:
@@ -309,7 +316,18 @@ class S3Bucket:
         if head.get("ContentLength") != path.stat().st_size:
             return False
         if "-" in checksum:  # a multipart object: a checksum of its parts' checksums
-            return checksum == _parts_checksum(path)
+            matches = checksum == _parts_checksum(path)
+            if matches and self.uploads:
+                # Completion may have succeeded before its reply was lost.
+                try:
+                    with self.uploads.locked(
+                        self.bucket, self.prefix + key, sha256, PART_SIZE
+                    ) as journal:
+                        journal.load()
+                        journal.clear()
+                except (RunStateError, OSError) as exc:
+                    raise PendingUpload(f"cannot reconcile S3 checkpoint: {exc}") from exc
+            return matches
         return checksum == _sha256_b64(sha256)
 
     def has(self, key: str, sha256: str) -> bool | None:
@@ -358,10 +376,51 @@ class S3Bucket:
         return self._put_parts(key, path, sha256)
 
     def _put_parts(self, key: str, path: Path, sha256: str) -> str:
-        upload = self.client.create_multipart_upload(
-            Bucket=self.bucket, Key=key, ChecksumAlgorithm="SHA256"
-        )
-        upload_id = upload["UploadId"]
+        if not self.uploads:
+            return self._transfer(key, path, sha256, None)
+        try:
+            with self.uploads.locked(self.bucket, key, sha256, PART_SIZE) as journal:
+                journal.load()
+                return self._transfer(key, path, sha256, journal)
+        except BucketError:
+            raise
+        except Exception as exc:
+            problem = str(exc) if isinstance(exc, RunStateError) else reason(exc)
+            raise PendingUpload(
+                f"multipart upload of {key} interrupted: {problem}; retry promote with the same run"
+            ) from exc
+
+    def _transfer(self, key: str, path: Path, sha256: str, journal: Journal | None) -> str:
+        remote = {}
+        upload_id = journal.upload_id if journal else ""
+        if upload_id:
+            try:
+                remote = remote_parts(self.client, self.bucket, key, upload_id)
+            except Exception as exc:
+                if reason(exc).split(":")[0] != "NoSuchUpload":
+                    raise
+                # Promotion already checked the destination. A concurrent completion
+                # still cannot be replaced thanks to IfNoneMatch on the final write.
+                upload_id = ""
+        if not upload_id:
+            try:
+                upload = self.client.create_multipart_upload(
+                    Bucket=self.bucket, Key=key, ChecksumAlgorithm="SHA256"
+                )
+            except Exception as exc:
+                # There are no parts yet. A failed first write can release its reservation.
+                raise BucketError(
+                    f"cannot start multipart upload of {key}: {reason(exc)}"
+                ) from None
+            upload_id = upload["UploadId"]
+            if journal:
+                try:
+                    journal.start(upload_id)
+                except Exception as exc:
+                    self.client.abort_multipart_upload(
+                        Bucket=self.bucket, Key=key, UploadId=upload_id
+                    )
+                    raise BucketError(f"cannot save S3 upload ID: {reason(exc)}") from None
         parts = []
         whole = hashlib.sha256()
         try:
@@ -370,6 +429,18 @@ class S3Bucket:
                 while chunk := handle.read(PART_SIZE):
                     whole.update(chunk)
                     digest = base64.b64encode(hashlib.sha256(chunk).digest()).decode()
+                    receipt = journal.parts.get(number) if journal else None
+                    listed = remote.get(number)
+                    if (
+                        receipt
+                        and listed
+                        and listed.get("Size") == len(chunk)
+                        and listed.get("ChecksumSHA256") == digest == receipt["ChecksumSHA256"]
+                        and listed.get("ETag") == receipt["ETag"]
+                    ):
+                        parts.append(receipt)
+                        number += 1
+                        continue
                     done = self.client.upload_part(
                         Bucket=self.bucket,
                         Key=key,
@@ -381,8 +452,15 @@ class S3Bucket:
                     parts.append(
                         {"PartNumber": number, "ETag": done["ETag"], "ChecksumSHA256": digest}
                     )
+                    if journal:
+                        journal.save(parts[-1])
                     number += 1
             if whole.hexdigest() != sha256:
+                if journal:
+                    self.client.abort_multipart_upload(
+                        Bucket=self.bucket, Key=key, UploadId=upload_id
+                    )
+                    journal.clear()
                 raise BucketError(f"{key} changed after it was staged")
             done = self.client.complete_multipart_upload(
                 Bucket=self.bucket,
@@ -392,8 +470,11 @@ class S3Bucket:
                 **self._if_absent(),
             )
         except Exception:
-            self.client.abort_multipart_upload(Bucket=self.bucket, Key=key, UploadId=upload_id)
+            if not journal:
+                self.client.abort_multipart_upload(Bucket=self.bucket, Key=key, UploadId=upload_id)
             raise
+        if journal:
+            journal.clear()
         return str(done.get("ETag", ""))
 
     def url(self, key: str) -> str:
