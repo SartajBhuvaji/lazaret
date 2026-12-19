@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.73.9] - 2026-12-19
+
 ### Changed
 
 - Document reported GGUF and chat-template risks in the scanning, sandbox, and model-check guides.
