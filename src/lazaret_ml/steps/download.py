@@ -80,7 +80,8 @@ class _Outcome:
 
     def check(self, name: str) -> Check:
         shortened = any(item not in self.detail for item in self.items)
-        items = list(self.items) if shortened or self.status is Status.WARNING else []
+        keep_items = shortened or self.status is Status.WARNING or self.reason is Reason.COVERAGE
+        items = list(self.items) if keep_items else []
         return Check(
             name=name,
             tensor_findings=self.tensor_findings,

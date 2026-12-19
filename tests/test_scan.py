@@ -11,7 +11,7 @@ from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
 from lazaret_ml.sandbox.docker import ProgramOutput
 from lazaret_ml.sandbox.monitor import Event, MonitorReport
-from lazaret_ml.steps.scan import CHECKS, run_scan
+from lazaret_ml.steps.scan import CHECKS, _coverage, run_scan
 
 DATA = Path(__file__).parent / "data" / "scanners"
 FILES = {
@@ -201,6 +201,18 @@ def test_coverage_gap_on_a_kept_weight_fails(tmp_path: Path) -> None:
     assert statuses(run)["modelaudit"] is Status.PASSED
     assert statuses(run)["coverage"] is Status.FAILED
     assert "model.safetensors (not read by modelaudit)" in details(run)["coverage"]
+    coverage = next(c for c in run.step("scan").checks if c.name == "coverage")
+    assert coverage.items == ["model.safetensors (not read by modelaudit)"]
+
+
+def test_coverage_keeps_gaps_past_the_summary_limit() -> None:
+    run = make_run({f"weights-{i}.safetensors": "safetensors" for i in range(6)}, left_out=())
+    covered: dict[str, set[str]] = {file.path: set() for file in run.files}
+    check = _coverage(run, run.files, covered).check("coverage")
+    assert check.status is Status.FAILED
+    assert len(check.items) == 6
+    assert check.items[-1].startswith("weights-5.safetensors (not read by ")
+    assert "weights-5.safetensors" not in check.detail
 
 
 def test_unknown_type_does_not_count_as_scanned(tmp_path: Path) -> None:

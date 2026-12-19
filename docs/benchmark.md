@@ -12,12 +12,23 @@ The [evaluation roadmap](evaluation-roadmap.md) describes the research questions
 | `bench matrix` | Generated structural cases in three splits | Header lengths, layouts, shard indices and packed types |
 | `bench quantization` | 20 generated development fixtures | Safetensors headers and explicit scale contracts |
 | `bench formats` | 68 generated GGUF and ONNX cases | Block and tensor sizes, including separate ONNX data files |
-| `bench corpus` and `bench run` | 19 synthetic defect cases and 3 controls | Whether the expected defence held through resolution, scan, template checks and rebuild |
+| `bench corpus` and `bench run` | 20 synthetic defect cases and 3 controls | Whether the expected defence held through resolution, scan, template checks and rebuild |
 | `bench clean` | Real Hub repositories | Findings, warnings, time and tensor preservation through rebuild |
 | `bench report` | Existing corpus and clean JSON | Markdown tables derived from the recorded runs |
 | `bench compare` | Schema 3 corpus JSON | Per-family detection, coverage and worst recall |
 | `bench behaviour` | Paired correctness observations | Accuracy under a changed input condition |
 | `bench calibrate` | Precomputed lineage scores | Effect of a median cosine threshold |
+
+The local corpus resolves fixture metadata, copies fixture files into quarantine,
+and runs static scanning, tokenizer and template checks, and rebuild. Its download
+step is simulated. It does not exercise remote pickle detonation, comparative weight
+diff, GPU testing, or publication. The pickle member limit is covered by separate
+detonation tests and has no detection score in the local corpus.
+Corpus v2 adds a benign phrase declared as a special token. The tokenizer
+check should flag it for review.
+
+Per-scanner skip counts use individual coverage gaps recorded by the scan. Earlier
+results may have used only the abbreviated coverage summary.
 
 ### Structural matrix
 

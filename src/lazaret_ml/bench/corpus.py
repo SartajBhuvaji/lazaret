@@ -34,7 +34,7 @@ Defence = Literal["block", "flag", "neutralise", "pass"]
 SAMPLE_FILE = "sample.json"
 FILES_DIR = "files"
 MARKER = b"LAZARET-BENCH-PAYLOAD"
-CORPUS_VERSION = 1
+CORPUS_VERSION = 2
 
 # -- pickle opcodes (protocol 2), written by hand so no torch is needed -------------------
 
@@ -520,6 +520,20 @@ def _other_samples() -> list[Sample]:
                 }
             ),
             config=auto_map,
+        ),
+        Sample(
+            "special-token-phrase",
+            "unusual tokenizer configuration",
+            "flag",
+            "A declared special token contains an ordinary greeting phrase.",
+            _base(
+                **{
+                    "model.safetensors": _safetensors(SMALL_WEIGHTS),
+                    "tokenizer_config.json": json.dumps(
+                        {"chat_template": CHATML, "bos_token": {"content": "a harmless greeting"}}
+                    ).encode(),
+                }
+            ),
         ),
         Sample(
             "namespace-new-account",
