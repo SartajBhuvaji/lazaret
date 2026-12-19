@@ -344,7 +344,8 @@ in `src/lazaret_ml/providers/`.
   `SPACES_SECRET_ACCESS_KEY`. Turn versioning on with the API; Lazaret refuses the bucket
   without it. Spaces has no object lock and no conditional writes, so
   `require_object_lock` must be false and write-once is checked by Lazaret, not enforced
-  by the store: before each upload the key must not exist, and afterwards the ETag
-  Spaces returns must match the file's MD5. Someone else with write access could still
-  replace a file (versioning keeps the old one), so consumers should run `lazaret verify`,
-  which hashes every file against the signed manifest.
+  by the store. Before upload Lazaret checks that the key is absent. Afterward it
+  compares the upload ETag and checks the stored object's size and ETag again.
+  These checks can detect a concurrent replacement visible at the final check.
+  Use a single publisher for a Spaces status prefix. Consumers should run
+  `lazaret verify` to hash every file against the signed manifest.

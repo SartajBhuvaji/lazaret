@@ -125,6 +125,20 @@ def test_spaces_refuses_an_upload_it_stored_differently(tmp_path: Path) -> None:
         bucket.put("k", source, sha(b"weights"))
 
 
+def test_spaces_detects_an_object_change_after_upload(tmp_path: Path) -> None:
+    class ChangedAfterPut(FakeSpaces):
+        def put_object(self, **kw: Any) -> dict[str, str]:
+            done = super().put_object(**kw)
+            self.etags[kw["Key"]] = f'"{md5(b"other bytes")}"'
+            return done
+
+    source = tmp_path / "f"
+    source.write_bytes(b"weights")
+    bucket = SpacesBucket(ChangedAfterPut(), "b", "", "nyc3")
+    with pytest.raises(BucketError, match="changed after upload"):
+        bucket.put("k", source, sha(b"weights"))
+
+
 def test_spaces_large_files_go_up_in_parts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(bucket_module, "SINGLE_PUT_MAX", 4)
     monkeypatch.setattr(bucket_module, "PART_SIZE", 3)

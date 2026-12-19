@@ -153,6 +153,13 @@ class SpacesBucket(S3Bucket):
             raise BucketError(f"upload of {key} failed: {reason(exc)}") from None
         if stored.strip('"') != expected:
             raise BucketError(f"{key}: Spaces stored different bytes (ETag {stored})")
+        head = self._head(key)
+        if (
+            head is None
+            or head.get("ContentLength") != path.stat().st_size
+            or str(head.get("ETag", "")).strip('"') != expected
+        ):
+            raise BucketError(f"{key}: Spaces object changed after upload")
 
     def matches(self, key: str, path: Path, sha256: str) -> bool | None:
         head = self._head(key)
