@@ -33,7 +33,7 @@ def _expire(
     cutoff: datetime,
     execute: bool,
 ) -> str:
-    with uploads.locked(target.bucket, key, digest, bucket.PART_SIZE) as journal:
+    with uploads.locked(target.bucket, key, digest, part_size=None) as journal:
         if not journal.path.is_file() or journal.path.stat().st_mtime > cutoff.timestamp():
             return "skipped"
         journal.load(repair=False)

@@ -174,9 +174,25 @@ It is the only step with bucket credentials or the signing key, and it needs
 
 Run `lazaret promote RUN` again with the original state key, run directory,
 bucket and region. For AWS S3 objects over 256 MiB, Lazaret saves the upload
-ID and receipts for acknowledged 64 MiB parts in `s3-*.jsonl` beside
+ID and receipts for acknowledged parts in `s3-*.jsonl` beside
 `run.json`. Keep those files with the run. Keep a staged or quarantine
 copy of each model file until its upload completes.
+
+Lazaret chooses the part size for each file independently. Files up to
+625 GiB keep the original 64 MiB parts and checkpoint format. For larger
+files, Lazaret chooses the smallest multiple of 64 MiB that fits within
+[S3's 10,000-part limit](https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html).
+A 1 TiB file uses 8,192 parts of 128 MiB. Files above 10,000 times 5 GiB
+are rejected before starting a multipart upload.
+
+Lazaret hashes each part in reads of at most 64 MiB. When a larger part
+needs uploading, it reads that range again to stream the bytes to S3.
+The checkpoint authenticates the part size so cleanup can still verify
+the upload after the local file is gone. A retry cannot reuse parts from
+a different layout. If an older version started a file above 625 GiB
+with fixed parts, use [upload cleanup](#clean-up-abandoned-aws-s3-uploads)
+once it is idle, then retry the promotion from the original file.
+DigitalOcean Spaces keeps its fixed part sizes.
 
 On retry Lazaret checks each recorded receipt against the local bytes and
 S3's part listing. Parts without a matching size, SHA-256 and ETag are sent

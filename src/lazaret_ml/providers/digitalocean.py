@@ -115,6 +115,11 @@ def md5_etag(path: Path) -> str:
 
 
 class SpacesBucket(S3Bucket):
+    @staticmethod
+    def _part_size(size: int) -> int:
+        # Spaces uses the fixed part boundaries in md5_etag.
+        return store.PART_SIZE
+
     def __init__(self, client: Any, bucket: str, prefix: str, region: str) -> None:  # noqa: ANN401
         super().__init__(client, bucket, prefix, require_object_lock=False)
         self.region = region

@@ -14,6 +14,27 @@ from typing import Any
 
 from lazaret_ml.runs import RunStateError, RunStore, _FileLock, _write_atomic
 
+DEFAULT_PART_SIZE = 64 * 1024 * 1024
+MAX_PART_SIZE = 5 * 1024**3
+MAX_PARTS = 10_000
+
+
+def _recorded_size(path: Path) -> int:
+    """Read a hint for cleanup without a local file. Journal.load authenticates it."""
+    if not path.is_file():
+        return DEFAULT_PART_SIZE
+    with path.open("rb") as stream:
+        header = stream.readline(8192)
+    if not header.endswith(b"\n"):
+        raise RunStateError("invalid S3 checkpoint header")
+    data = json.loads(header.partition(b" ")[2])
+    if isinstance(data, str):  # original fixed-size upload ID
+        return DEFAULT_PART_SIZE
+    size = data.get("part_size") if isinstance(data, dict) else None
+    if type(size) is not int or not 0 < size <= MAX_PART_SIZE:
+        raise RunStateError("invalid S3 checkpoint part size")
+    return size
+
 
 @dataclass(frozen=True)
 class Uploads:
@@ -26,7 +47,9 @@ class Uploads:
         return self.store.path(self.run_id).parent / f"s3-{name}.jsonl"
 
     @contextmanager
-    def locked(self, bucket: str, key: str, sha256: str, part_size: int) -> Iterator[Journal]:
+    def locked(
+        self, bucket: str, key: str, sha256: str, part_size: int | None
+    ) -> Iterator[Journal]:
         # An upload may outlive the process. Never hold the decision lock over S3 calls.
         root = self.store.path(self.run_id).parent
         path = self.checkpoint(key)
@@ -34,6 +57,8 @@ class Uploads:
         if path.is_symlink() or lock.is_symlink():
             raise RunStateError("linked S3 checkpoint or lock")
         with _FileLock(lock, timeout=0):
+            if part_size is None:
+                part_size = _recorded_size(path)
             yield Journal(self, path, bucket, key, sha256, part_size)
 
 
@@ -43,6 +68,7 @@ class Journal:
     ) -> None:
         self.store = uploads.store
         self.path = path
+        self.part_size = part_size
         self.scope = json.dumps(
             ["lazaret-s3-v1", uploads.run_id, uploads.region, bucket, key, sha256, part_size]
         ).encode()
@@ -67,6 +93,10 @@ class Journal:
             return
         with self.path.open("r+b" if repair else "rb") as stream:
             upload_id = self._read(stream.readline())
+            if isinstance(upload_id, dict):
+                if upload_id.get("part_size") != self.part_size:
+                    raise RunStateError("S3 checkpoint part size changed")
+                upload_id = upload_id.get("upload_id")
             if not isinstance(upload_id, str) or not upload_id:
                 raise RunStateError("invalid S3 upload ID")
             self.upload_id = upload_id
@@ -87,7 +117,11 @@ class Journal:
 
     def start(self, upload_id: str) -> None:
         self.upload_id = ""
-        _write_atomic(self.path, self._record(upload_id))
+        # Keep the original on-disk format for uploads that fit in 64 MiB parts.
+        header: object = upload_id
+        if self.part_size != DEFAULT_PART_SIZE:
+            header = {"upload_id": upload_id, "part_size": self.part_size}
+        _write_atomic(self.path, self._record(header))
         self.upload_id = upload_id
         self.parts.clear()
 
@@ -130,12 +164,12 @@ def remote_parts(client: Any, bucket: str, key: str, upload_id: str) -> dict[int
         page = client.list_parts(Bucket=bucket, Key=key, UploadId=upload_id, **extra)
         for part in page.get("Parts", []):
             number = part["PartNumber"]
-            if not marker < number <= 10000 or number in parts:
+            if not marker < number <= MAX_PARTS or number in parts:
                 raise RunStateError("invalid S3 part listing")
             parts[number] = part
         if not page.get("IsTruncated"):
             return parts
         following = page["NextPartNumberMarker"]
-        if not marker < following <= 10000:
+        if not marker < following <= MAX_PARTS:
             raise RunStateError("invalid S3 part marker")
         marker = following
