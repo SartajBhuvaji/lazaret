@@ -166,23 +166,21 @@ require review.
 
 ### Pickle detonation
 
-With `scan.detonate_pickles: true`, every pickle file (`.bin`, `.pt`, `.pkl`, ...) is also
-loaded for real, each in its own container with no network and read-only files. Static
-scanners read a pickle's instructions; this runs them, so a payload that hides from them
-still shows itself. It runs untrusted code on purpose, so it is only allowed on a remote
-sandbox (`sandbox.provider`), never on this machine.
+With `scan.detonate_pickles: true`, Lazaret attempts bounded loads of recognized
+raw pickle streams and `.pkl` members in ZIP files. It uses one container per
+file in a remote sandbox with no network and read-only files. ZIPs with
+more than eight pickle members fail the check. Raw streams are marked
+unfinished if bytes remain after eight consecutive loads. Legacy files
+may end in raw tensor bytes.
 
-Python's own unpickler loads the file. Globals from the standard library (`os`,
-`subprocess`, `builtins`, ...) are imported for real, which is where payloads live;
-anything else, such as PyTorch's tensor classes, is replaced by an inert stand-in, so a
-model loads to the end without PyTorch and a payload placed after the tensors still runs.
-Two witnesses watch: an audit hook inside the process (programs, sockets, writes, odd
-reads, `exec` and `compile`, `ctypes`), and gVisor's monitor outside it, which the payload
-cannot tamper with.
+The unpickler resolves standard-library globals and stubs third-party globals
+such as PyTorch's tensor classes. An in-process audit hook and the external
+gVisor monitor report observed behavior. This check covers the loads exercised
+in that environment. The time limit applies per ZIP member or raw file.
 
 | `detonation` | |
 | --- | --- |
-| Fails on | anything either witness saw, or a load that never reported back |
+| Fails on | suspicious behavior seen by either monitor, archives over the member limit, or a worker that never reported back |
 | Warns on | a pickle that could not be loaded to the end (`scan.detonate_seconds`, 60 by default), with nothing seen |
 
 A payload can still wait, or check where it is before acting, so a pass here is evidence,

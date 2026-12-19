@@ -116,6 +116,62 @@ def test_not_a_pickle(tmp_path: Path) -> None:
     assert detonate.detonate(path, 30)["note"] == "not a pickle"
 
 
+@pytest.mark.parametrize("count", [detonate.MAX_PICKLES, detonate.MAX_PICKLES + 1])
+def test_zip_pickle_member_limit(tmp_path: Path, count: int) -> None:
+    path = tmp_path / "model.bin"
+    with zipfile.ZipFile(path, "w") as archive:
+        for i in range(count):
+            archive.writestr(f"{i}/data.pkl", b"I17\n.")
+    report = detonate.detonate(path, 30)
+    if count > detonate.MAX_PICKLES:
+        assert report["ok"] is False
+        assert "pickle members" in report["error"]
+    else:
+        assert report["ok"] is True
+        assert [item["loaded"] for item in report["pickles"]] == [1] * count
+
+
+@pytest.mark.parametrize("data", [b"I17\n.", b"K\x11."])
+def test_legacy_scalar_pickle_is_recognized(tmp_path: Path, data: bytes) -> None:
+    path = tmp_path / "value.pkl"
+    path.write_bytes(data)
+    report = detonate.detonate(path, 30)
+    assert report["pickles"][0]["loaded"] == 1
+    assert report["pickles"][0]["error"] is None
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_raw_stream_load_limit(tmp_path: Path, extra: int) -> None:
+    path = tmp_path / "values.pkl"
+    path.write_bytes(b"I17\n." * (detonate.MAX_PICKLES + extra))
+    report = detonate.detonate(path, 30)
+    [item] = report["pickles"]
+    assert item["loaded"] == detonate.MAX_PICKLES
+    expected = f"stopped at the {detonate.MAX_PICKLES}-load limit" if extra else None
+    assert item["error"] == expected
+
+
+def test_timeout_after_completed_load_is_unfinished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "values.pkl"
+    path.write_bytes(b"I17\n.I23\n.")
+    original_load = detonate.Loader.load
+    calls = 0
+
+    def load(loader: detonate.Loader) -> object:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise TimeoutError("test deadline")
+        return original_load(loader)
+
+    monkeypatch.setattr(detonate.Loader, "load", load)
+    report = detonate.detonate(path, 30)
+    assert report["pickles"][0]["loaded"] == 1
+    assert report["pickles"][0]["error"] == "TimeoutError: test deadline"
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGALRM is Unix only")
 def test_a_pickle_that_hangs_is_stopped(tmp_path: Path) -> None:
     path = tmp_path / "model.pkl"
