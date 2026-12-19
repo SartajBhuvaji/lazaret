@@ -36,7 +36,7 @@ from importlib.resources import files as package_files
 from pathlib import Path
 from typing import Any
 
-from lazaret_ml import decisions
+from lazaret_ml import decisions, run_report
 from lazaret_ml.approver_keys import KEY_ENV
 from lazaret_ml.config import Settings
 from lazaret_ml.hub.source import SourceError, parse_model_ref
@@ -191,6 +191,13 @@ class UiApp:
             "headline": headline,
             "steps": {step.id: step.status.value for step in run.steps},
         }
+
+    def export_report(self, run_id: str) -> str:
+        try:
+            run = self.store().load(run_id, require_mac=True)
+        except RunStateError as exc:
+            raise UiError(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc)) from exc
+        return run_report.markdown(run_report.evidence(run, self.settings.config))
 
     def run(self, run_id: str) -> dict[str, Any]:
         store = self.store()
@@ -446,6 +453,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(HTTPStatus.OK, data, kind)
             elif path == "/api/runs":
                 self._json(HTTPStatus.OK, self.app.runs())
+            elif match := re.fullmatch(r"/api/runs/([^/]+)/report", path):
+                report = self.app.export_report(match[1])
+                self._send(HTTPStatus.OK, report.encode(), "text/plain; charset=utf-8")
             elif path.startswith("/api/runs/"):
                 self._json(HTTPStatus.OK, self.app.run(path.removeprefix("/api/runs/")))
             else:

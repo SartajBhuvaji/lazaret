@@ -320,6 +320,11 @@ function blockersCard(data) {
 
 function decisionCard(data) {
   const card = el("section", { class: "decision" }, el("h2", { text: "Your decision" }));
+  card.append(el("a", {
+    href: `/api/runs/${encodeURIComponent(data.run_id)}/report`,
+    download: "report.md",
+    text: "Export report",
+  }));
   if (data.rejected) {
     card.append(el("p", { text: `Rejected by ${data.rejected.by}: ${data.rejected.reason} (signature: ${data.rejection_signature})` }));
     return card;

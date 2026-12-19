@@ -80,6 +80,21 @@ The run used 16 MiB of synthetic weights and a lowered part-count threshold.
 Multi-terabyte transfers and production Object Lock policies were outside
 the scope of this run. Estimated S3 charges were under one cent.
 
+## Export run evidence
+
+Use the state key that authenticated the saved run.
+
+```sh
+lazaret report RUN_ID > report.md
+lazaret report RUN_ID --json > report.json
+```
+
+The local UI's **Export report** action downloads the same Markdown view.
+The report uses the saved run state and decisions. It identifies the
+currently configured review policy and shows which steps did not run.
+Publication digests are copied from the saved run. An unavailable GPU
+chamber report appears explicitly in its own section.
+
 ## Layout
 
 | Path | Contents |
