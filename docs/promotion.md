@@ -170,6 +170,31 @@ It is the only step with bucket credentials or the signing key, and it needs
    "Resource": "arn:aws:s3:::your-bucket/models/*"}
   ```
 
+### Resume an AWS S3 upload
+
+Run `lazaret promote RUN` again with the original state key, run directory,
+bucket and region. For AWS S3 objects over 256 MiB, Lazaret saves the upload
+ID and receipts for acknowledged 64 MiB parts in `s3-*.jsonl` beside
+`run.json`. Keep those files with the run. Keep the staged files or the
+quarantine copy of the model too.
+
+On retry Lazaret checks each recorded receipt against the local bytes and
+S3's part listing. Parts without a matching size, SHA-256 and ETag are sent
+again. This saves network traffic but still reads the entire file to verify
+the signed plan. Completion retains the write-once condition. If the reply
+was lost, the next promotion checks the existing object before uploading.
+An expired upload starts over. A listing outage, invalid checkpoint or busy
+publisher stops the retry without discarding the signed plan.
+
+The publishing role needs `s3:ListMultipartUploadParts` and
+`s3:AbortMultipartUpload` in addition to the normal bucket permissions.
+See [AWS multipart upload permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html).
+Choose an S3 lifecycle rule to abort abandoned multipart uploads after your
+longest expected retry window. A crash before the upload ID reaches disk
+can leave an upload without a local record. Lazaret never searches for
+other uploads to adopt or abort. DigitalOcean Spaces keeps its existing
+upload behavior.
+
 ### Recover an interrupted local promotion
 
 1. Keep the run directory, state key and bucket location. Run
