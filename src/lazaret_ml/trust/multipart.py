@@ -96,6 +96,26 @@ class Journal:
     def clear(self) -> None:
         self.path.unlink(missing_ok=True)
 
+    def _proof(self, size: int, checksum: str) -> bytes:
+        # The scope includes the planned whole-file SHA-256. This record survives
+        # completion and does not depend on the temporary upload ID.
+        data = json.dumps([size, checksum]).encode()
+        return self.store._mac(b"s3-object-v1\0" + self.scope + b"\0" + data).encode()
+
+    def remember(self, size: int, checksum: str) -> None:
+        _write_atomic(self.path.with_suffix(".proof"), self._proof(size, checksum))
+
+    def confirms(self, size: int, checksum: str) -> bool | None:
+        path = self.path.with_suffix(".proof")
+        if path.is_symlink():
+            raise RunStateError("linked S3 object proof")
+        expected = self._proof(size, checksum)
+        try:
+            with path.open("rb") as stream:
+                return hmac.compare_digest(stream.read(len(expected) + 1), expected)
+        except FileNotFoundError:
+            return None
+
 
 def remote_parts(client: Any, bucket: str, key: str, upload_id: str) -> dict[int, dict[str, Any]]:  # noqa: ANN401
     """List only for comparison. Completion uses the publisher's own receipts."""

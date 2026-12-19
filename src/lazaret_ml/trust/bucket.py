@@ -21,9 +21,11 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import uuid
+from contextlib import closing
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, BinaryIO, Protocol
 from urllib.parse import quote, unquote, urlsplit
 
 from lazaret_ml.config import Secrets, StorageConfig
@@ -228,10 +230,15 @@ class FileBucket:
         return self.matches(key, Path(), sha256)
 
     def get(self, key: str, dest: Path, sha256: str) -> None:
-        if self.has(key, sha256) is not True:
-            raise BucketError(f"{key} is not in the bucket with the expected hash")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes((self.root / key).read_bytes())
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=dest.parent) as folder:
+                tmp = Path(folder) / "object"
+                if copy_file(self.root, key, tmp) != sha256:
+                    raise BucketError(f"{key} is not in the bucket with the expected hash")
+                tmp.replace(dest)
+        except OSError as exc:
+            raise BucketError(f"cannot restore {key}: {exc}") from exc
 
     def url(self, key: str) -> str:
         return self.root.resolve().as_uri().rstrip("/") + "/" + quote(key)
@@ -342,20 +349,61 @@ class S3Bucket:
         checksum = head.get("ChecksumSHA256")
         if not isinstance(checksum, str):
             raise BucketError(f"{key} is in the bucket without a SHA-256 checksum")
-        if "-" in checksum:
-            raise BucketError(f"{key} was uploaded in parts; it needs the file to compare")
-        return checksum == _sha256_b64(sha256)
+        if "-" not in checksum:
+            return checksum == _sha256_b64(sha256)
+        size = head.get("ContentLength")
+        if type(size) is not int or size < 0:
+            raise BucketError(f"missing or invalid size for {key}")
+        if self.uploads:
+            try:
+                with self.uploads.locked(
+                    self.bucket, self.prefix + key, sha256, PART_SIZE
+                ) as journal:
+                    match = journal.confirms(size, checksum)
+                    if match is not None:
+                        if match:
+                            journal.load()
+                            journal.clear()
+                        return match
+            except (RunStateError, OSError) as exc:
+                raise BucketError(f"cannot verify S3 object proof: {exc}") from exc
+        # Older plans predate the proof. Bind the read to the object we inspected.
+        etag = head.get("ETag")
+        if not isinstance(etag, str) or not etag:
+            raise BucketError(f"missing ETag for {key}")
+        digest, length = self._stream(key, etag=etag)
+        return length == size and digest == sha256
+
+    def _stream(
+        self, key: str, *, etag: str | None = None, dest: BinaryIO | None = None
+    ) -> tuple[str, int]:
+        digest = hashlib.sha256()
+        length = 0
+        extra = {"IfMatch": etag} if etag else {}
+        try:
+            response = self.client.get_object(Bucket=self.bucket, Key=self.prefix + key, **extra)
+            with closing(response["Body"]) as body:
+                while chunk := body.read(1024 * 1024):
+                    digest.update(chunk)
+                    length += len(chunk)
+                    if dest is not None:
+                        dest.write(chunk)
+        except Exception as exc:
+            raise BucketError(f"cannot read {key}: {reason(exc)}") from None
+        return digest.hexdigest(), length
 
     def get(self, key: str, dest: Path, sha256: str) -> None:
         try:
-            body = self.client.get_object(Bucket=self.bucket, Key=self.prefix + key)["Body"]
-            data = body.read()
-        except Exception as exc:
-            raise BucketError(f"cannot read {key}: {reason(exc)}") from None
-        if hashlib.sha256(data).hexdigest() != sha256:
-            raise BucketError(f"{key} in the bucket is not the planned file")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(data)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=dest.parent) as folder:
+                tmp = Path(folder) / "object"
+                with tmp.open("xb") as out:
+                    digest, _ = self._stream(key, dest=out)
+                    if digest != sha256:
+                        raise BucketError(f"{key} in the bucket is not the planned file")
+                tmp.replace(dest)
+        except OSError as exc:
+            raise BucketError(f"cannot restore {key}: {exc}") from exc
 
     def _if_absent(self) -> dict[str, str]:
         """Write only if no object has the key."""
@@ -423,11 +471,13 @@ class S3Bucket:
                     raise BucketError(f"cannot save S3 upload ID: {reason(exc)}") from None
         parts = []
         whole = hashlib.sha256()
+        size = 0
         try:
             with path.open("rb") as handle:
                 number = 1
                 while chunk := handle.read(PART_SIZE):
                     whole.update(chunk)
+                    size += len(chunk)
                     digest = base64.b64encode(hashlib.sha256(chunk).digest()).decode()
                     receipt = journal.parts.get(number) if journal else None
                     listed = remote.get(number)
@@ -462,6 +512,10 @@ class S3Bucket:
                     )
                     journal.clear()
                 raise BucketError(f"{key} changed after it was staged")
+            if journal:
+                # Persist before completion so a lost acknowledgement is recoverable.
+                digests = b"".join(base64.b64decode(part["ChecksumSHA256"]) for part in parts)
+                journal.remember(size, _composite(digests, len(parts)))
             done = self.client.complete_multipart_upload(
                 Bucket=self.bucket,
                 Key=key,
@@ -489,6 +543,10 @@ def _parts_checksum(path: Path) -> str:
         while chunk := handle.read(PART_SIZE):
             digests += hashlib.sha256(chunk).digest()
             count += 1
+    return _composite(digests, count)
+
+
+def _composite(digests: bytes, count: int) -> str:
     return f"{base64.b64encode(hashlib.sha256(digests).digest()).decode()}-{count}"
 
 
