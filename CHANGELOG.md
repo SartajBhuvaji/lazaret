@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.73.5] - 2026-12-19
+
 ### Fixed
 
 - Score scanner skips using the complete coverage items and document which steps the local benchmark measures.
