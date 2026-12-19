@@ -114,6 +114,15 @@ def test_lists_runs_and_shows_one(config: Path, served: Served) -> None:
     assert served.client.get("/api/runs/not-a-run").status_code == 404
 
 
+def test_exports_run_evidence_as_plain_text(config: Path, served: Served) -> None:
+    run = saved(config)
+    reply = served.client.get(f"/api/runs/{run.run_id}/report")
+    assert reply.status_code == 200
+    assert reply.headers["content-type"].startswith("text/plain")
+    assert "# Run evidence report" in reply.text
+    assert "odd global" in reply.text
+
+
 def test_secrets_never_reach_the_page(config: Path, served: Served) -> None:
     run = saved(config)
     for path in ("/", "/api/runs", f"/api/runs/{run.run_id}"):

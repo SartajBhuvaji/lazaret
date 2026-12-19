@@ -11,6 +11,7 @@ from lazaret_ml import __version__, cli
 from lazaret_ml.cli import TESTING_WARNING, app
 from lazaret_ml.config import SECRET_NAMES, load_settings
 from lazaret_ml.hub.client import HubError
+from lazaret_ml.runs import STEP_IDS
 
 CONFIG = """
 storage:
@@ -196,6 +197,46 @@ def test_status_text(config: Path) -> None:
     assert "org/model @ main" in result.stdout
     assert "Promotion blocked:" in result.stdout
     assert TESTING_WARNING in result.stderr
+
+
+def test_report_renders_authenticated_evidence(config: Path) -> None:
+    env = {"LAZARET_STATE_KEY": STATE_KEY}
+    created = json.loads(run(config, "request", "org/model", "--testing", "--json", env=env).stdout)
+    run_id = created["run_id"]
+    result = run(config, "report", run_id, "--json", env=env)
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    assert data["run_id"] == run_id
+    assert [step["id"] for step in data["steps"]] == list(STEP_IDS)
+    assert data["steps"][-1]["recorded_status"] == created["steps"][-1]["status"]
+    assert data["warnings_digest"]
+    assert data["chamber"]["status"] == "not-run"
+    markdown = run(config, "report", run_id, env=env)
+    assert markdown.exit_code == 0
+    assert "## Files" in markdown.stdout
+    assert "## GPU chamber" in markdown.stdout
+
+
+def test_report_lists_steps_with_no_saved_checks(config: Path) -> None:
+    from lazaret_ml.hub.source import parse_model_ref
+    from lazaret_ml.runs import Mode, RunStore, new_run
+
+    record = new_run(parse_model_ref("org/model"), Mode.NORMAL)
+    record.steps.pop()
+    RunStore(config.parent / "runs", STATE_KEY).save(record)
+    result = run(config, "report", record.run_id, "--json", env={"LAZARET_STATE_KEY": STATE_KEY})
+    assert result.exit_code == 0, result.output
+    step = json.loads(result.stdout)["steps"][-1]
+    assert step["id"] == "promote"
+    assert step["status"] == "not-run"
+    assert step["not_run_reason"] == "no completed step recorded"
+
+
+def test_report_refuses_unsigned_run(config: Path) -> None:
+    created = json.loads(run(config, "request", "org/model", "--json").stdout)
+    result = run(config, "report", created["run_id"], "--json")
+    assert result.exit_code == 2
+    assert "LAZARET_STATE_KEY" in json.loads(result.stdout)["error"]
 
 
 def test_status_unknown_run(config: Path) -> None:

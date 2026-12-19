@@ -573,6 +573,27 @@ def promote(
 
 
 @app.command()
+def report(
+    ctx: typer.Context,
+    run_id: Annotated[str, typer.Argument(help="Run id from `lazaret request`.")],
+    json_out: JsonOption = False,
+) -> None:
+    """Render a report from authenticated run evidence."""
+    from lazaret_ml import run_report
+
+    settings = _settings(ctx, json_out)
+    try:
+        run = _store(settings).load(run_id, require_mac=True)
+    except RunStateError as exc:
+        _fail(str(exc), json_out)
+    data = run_report.evidence(run, settings.config)
+    if json_out:
+        _print_json(data)
+    else:
+        typer.echo(run_report.markdown(data), nl=False)
+
+
+@app.command()
 def status(
     ctx: typer.Context,
     run_id: Annotated[str, typer.Argument(help="Run id from `lazaret request`.")],
