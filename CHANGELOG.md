@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.69.0] - 2026-12-19
+
 ### Added
 
 - Rehearse offline verification and signing of a promoted model file with a disposable key using `lazaret rehearse-vsa`.
