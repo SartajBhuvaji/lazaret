@@ -67,6 +67,9 @@ The template comparison only omits declared special tokens of up to 64
 printable characters without whitespace. Longer strings and phrases stay
 visible to the output comparison. GGUF vocabulary comparison also flags
 unusual appended tokens relative to the reference vocabulary.
+Template matching checks the template itself. The tokenizer check records
+changes to special-token variables and shows unusual values in the review.
+Those warnings require sign-off even when the template matches a trusted base.
 
 `tokenizer.model` (SentencePiece) is binary, so it is only compared with the base's by
 sha256; on its own, with no `tokenizer.json` next to it, it is a warning. A base whose files

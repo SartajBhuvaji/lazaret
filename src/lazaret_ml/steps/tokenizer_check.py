@@ -275,7 +275,7 @@ def judge(tok: Tokenizer, base: Tokenizer | None, base_name: str = "") -> Findin
         out.warns.append(f"{where}{component} rewrites {kind} {pattern!r} to {content!r}")
     hidden = [repr(t) for t in tok.added if _invisible(t)]
     hidden += [f"{k} {v!r}" for k, v in tok.specials.items() if _invisible(v)]
-    unusual = [k for k, v in tok.specials.items() if not token_like(v)]
+    unusual = [f"{k}={v!r}" for k, v in tok.specials.items() if not token_like(v)]
     if unusual:
         out.warns.append(f"{where}unusual special token text: {_examples(unusual)}")
     if hidden:
