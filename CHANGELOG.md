@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.68.1] - 2026-12-19
+
 ### Fixed
 
 - Prevent interrupted local promotions from leaving partial files at write-once destinations. Retry with the original signed upload plan.
