@@ -364,6 +364,7 @@ def _judge(
 
 def _lint_outcome(templates: list[_Template]) -> _Outcome:
     fails, warns = [], []
+    notes = []
     for template in templates:
         for finding in template.lint:
             line = f"{template.name}: {finding.get('message', '')}"
@@ -371,11 +372,15 @@ def _lint_outcome(templates: list[_Template]) -> _Outcome:
                 fails.append(line)
             elif finding.get("level") == "warn" and template.verdict == "new":
                 warns.append(line)
+            elif finding.get("level") == "warn":
+                notes.append(f"{line} (review waived, {template.detail})")
     if fails:
         return _Outcome(Status.FAILED, _listed(fails), reason=Reason.FINDING)
     if warns:
-        return _Outcome(Status.WARNING, _listed(warns), items=warns, reason=Reason.FINDING)
-    return _Outcome(Status.PASSED, f"{len(templates)} template(s), nothing found")
+        return _Outcome(Status.WARNING, _listed(warns + notes), items=warns, reason=Reason.FINDING)
+    return _Outcome(
+        Status.PASSED, _listed(notes) if notes else f"{len(templates)} template(s), nothing found"
+    )
 
 
 def _render_outcome(templates: list[_Template]) -> _Outcome:
@@ -397,11 +402,12 @@ def _render_outcome(templates: list[_Template]) -> _Outcome:
     if fails:
         return _Outcome(Status.FAILED, _listed(fails), reason=Reason.FINDING)
     if warns:
-        return _Outcome(Status.WARNING, _listed(warns), items=warns, reason=Reason.FINDING)
+        return _Outcome(Status.WARNING, _listed(warns + notes), items=warns, reason=Reason.FINDING)
     if notes and len(notes) == len(templates):
         return _Outcome(Status.PASSED, _listed(notes))
     return _Outcome(
-        Status.PASSED, "test conversations render with only the messages and special tokens"
+        Status.PASSED,
+        _listed(["test conversations render with only the messages and special tokens", *notes]),
     )
 
 

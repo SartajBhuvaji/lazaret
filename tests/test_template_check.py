@@ -217,6 +217,34 @@ def test_same_as_base_model_passes(tmp_path: Path) -> None:
     assert ("fetch_small", "sub/tokenizer_config.json") not in hub.calls
 
 
+def test_trusted_template_keeps_waived_lint_visible() -> None:
+    template = template_check._Template(
+        name="default",
+        sources=[],
+        sha256="",
+        normalized="",
+        lint=[{"level": "warn", "message": "uses a default greeting"}],
+        render={},
+        verdict="base",
+        detail="trusted base",
+    )
+    outcome = template_check._lint_outcome([template])
+    assert outcome.status is Status.PASSED
+    assert "uses a default greeting" in outcome.detail
+    assert "trusted base" in outcome.detail
+
+
+def test_trusted_template_still_reviews_special_token_text(tmp_path: Path) -> None:
+    template = "{{ bos_token }}" + CHATML
+    config = json.loads(tokenizer_config(template))
+    config["bos_token"] = {"content": "a harmless greeting"}
+    files = {"tokenizer_config.json": json.dumps(config).encode()}
+    run = check(tmp_path, files, run=make_run(files, ["base/model"]), hub=base_hub(template))
+    assert run.templates[0].verdict == "base"
+    assert statuses(run)["tokenizer"] is Status.WARNING
+    assert "unusual special token text" in details(run)["tokenizer"]
+
+
 def test_base_model_differs(tmp_path: Path) -> None:
     files = {"tokenizer_config.json": tokenizer_config(ALWAYS)}
     run = check(tmp_path, files, run=make_run(files, ["base/model"]), hub=base_hub(CHATML))

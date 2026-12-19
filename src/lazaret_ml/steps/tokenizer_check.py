@@ -42,6 +42,7 @@ from typing import Any
 from lazaret_ml.hub.client import HubClient, HubError, RepoFile
 from lazaret_ml.runs import Reason, RunState, Status
 from lazaret_ml.steps.download import _Outcome
+from lazaret_ml.worker.templates import token_like
 
 JSON_FILES = ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json")
 OTHER_FILES = ("added_tokens.json", "vocab.json", "merges.txt", "vocab.txt", "tokenizer.model")
@@ -274,6 +275,9 @@ def judge(tok: Tokenizer, base: Tokenizer | None, base_name: str = "") -> Findin
         out.warns.append(f"{where}{component} rewrites {kind} {pattern!r} to {content!r}")
     hidden = [repr(t) for t in tok.added if _invisible(t)]
     hidden += [f"{k} {v!r}" for k, v in tok.specials.items() if _invisible(v)]
+    unusual = [f"{k}={v!r}" for k, v in tok.specials.items() if not token_like(v)]
+    if unusual:
+        out.warns.append(f"{where}unusual special token text: {_examples(unusual)}")
     if hidden:
         out.warns.append(f"{where}invisible characters in token(s): {_examples(hidden)}")
     clashes = [
@@ -314,12 +318,12 @@ def judge(tok: Tokenizer, base: Tokenizer | None, base_name: str = "") -> Findin
     if new:
         out.notes.append(f"{where}{len(new)} token(s) added: {_examples(new)}")
     specials = [
-        f"{k} {base.specials[k]!r}->{v!r}"
-        for k, v in tok.specials.items()
-        if k in base.specials and base.specials[k] != v
+        f"{k} {base.specials.get(k)!r}->{tok.specials.get(k)!r}"
+        for k in sorted(base.specials.keys() | tok.specials.keys())
+        if base.specials.get(k) != tok.specials.get(k)
     ]
     if specials:
-        out.notes.append(f"{where}special tokens changed: {_examples(specials)}")
+        out.warns.append(f"{where}special tokens changed: {_examples(specials)}")
     return out
 
 
@@ -458,6 +462,7 @@ class VocabularyDiff:
     moved: list[str] = field(default_factory=list)  # "id N: 'gguf' is 'ref'"
     missing: int = 0  # reference tokens past the GGUF's end
     extra: int = 0  # GGUF tokens past the reference's last id
+    unusual_extra: int = 0
 
 
 def compare_vocabulary(tokens: list[str], reference: Tokenizer) -> VocabularyDiff:
@@ -469,6 +474,11 @@ def compare_vocabulary(tokens: list[str], reference: Tokenizer) -> VocabularyDif
         elif tokens[token_id] != token:
             diff.moved.append(f"id {token_id} is {tokens[token_id]!r}, not {token!r}")
     diff.extra = max(0, len(tokens) - (max(reference.ids.values(), default=-1) + 1))
+    if diff.extra:
+        diff.unusual_extra = sum(
+            bool(token) and not token_like(token) and token.strip("\0") != ""
+            for token in tokens[-diff.extra :]
+        )
     return diff
 
 
@@ -536,6 +546,10 @@ def check_gguf_vocabulary(
         def judge_against(
             name: str, diff: VocabularyDiff, label: str = label, tokens: list[str] = tokens
         ) -> None:
+            if diff.unusual_extra:
+                warns.append(
+                    f"{label}: {diff.unusual_extra} unusual extra token(s) relative to {name}"
+                )
             if diff.moved:
                 fails.append(
                     f"{label}: {len(diff.moved)} token(s) differ from {name}: "

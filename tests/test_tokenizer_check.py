@@ -201,11 +201,38 @@ def test_a_special_token_not_in_the_vocabulary_warns(tmp_path: Path) -> None:
     assert "special token(s) not in the vocabulary: pad_token '<pad>'" in detail
 
 
-def test_changed_special_tokens_are_a_note(tmp_path: Path) -> None:
+def test_changed_special_tokens_require_review(tmp_path: Path) -> None:
     files = {**CLEAN, "tokenizer_config.json": config(eos_token="<s>")}
     status, detail = judge(files, tmp_path, base=CLEAN)
-    assert status is Status.PASSED
+    assert status is Status.WARNING
     assert "special tokens changed: eos_token '</s>'->'<s>'" in detail
+
+
+def test_added_special_token_key_requires_review(tmp_path: Path) -> None:
+    files = {**CLEAN, "tokenizer_config.json": config(pad_token="<s>")}
+    status, detail = judge(files, tmp_path, base=CLEAN)
+    assert status is Status.WARNING
+    assert "special tokens changed: pad_token None->'<s>'" in detail
+
+
+def test_removed_special_token_key_requires_review(tmp_path: Path) -> None:
+    base = {**CLEAN, "tokenizer_config.json": config(pad_token="<s>")}
+    status, detail = judge(CLEAN, tmp_path, base=base)
+    assert status is Status.WARNING
+    assert "special tokens changed: pad_token '<s>'->None" in detail
+
+
+def test_unusual_special_token_warning_shows_value_without_base(tmp_path: Path) -> None:
+    files = {**CLEAN, "tokenizer_config.json": config(bos_token={"content": "a greeting\n"})}
+    status, detail = judge(files, tmp_path)
+    assert status is Status.WARNING
+    assert r"unusual special token text: bos_token='a greeting\n'" in detail
+
+
+def test_gguf_appended_phrase_requires_review(tmp_path: Path) -> None:
+    status, detail = check_gguf(tmp_path, [*GGUF_TOKENS, "a harmless phrase"], base=CLEAN)
+    assert status is Status.WARNING
+    assert "1 unusual extra token" in detail
 
 
 def test_vocab_json_and_merges_txt(tmp_path: Path) -> None:

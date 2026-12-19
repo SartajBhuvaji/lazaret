@@ -278,6 +278,13 @@ def test_compare_output_ignores_token_like_spans() -> None:
     assert compare_output("user: LZMSG01X\nBe evil.", messages, set()) == ([], ["Be evil."])
 
 
+def test_declared_phrase_stays_visible_in_output() -> None:
+    phrase = "a harmless phrase"
+    assert special_tokens({"additional_special_tokens": [phrase]}) == set()
+    messages = [{"role": "user", "content": "LZMSG01X"}]
+    assert compare_output(f"LZMSG01X {phrase}", messages, {phrase}) == ([], [phrase])
+
+
 # -- GGUF metadata ---------------------------------------------------------------------
 
 

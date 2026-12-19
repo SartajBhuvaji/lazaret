@@ -61,7 +61,15 @@ what the model reads and writes without touching a weight.
 
 | Fails on | Warns on | Notes |
 | --- | --- | --- |
-| a token the base also has, under a different id | a `Replace` rule that does more than swap or collapse whitespace and is not in the base; invisible characters in an added or special token; one id given to two tokens; a special token in no vocabulary; base tokens that are gone; merges or tokenizer settings that differ from the base; a `tokenizer.model` that differs from the base's | added tokens, changed special tokens |
+| a token the base also has, under a different id | a `Replace` rule that does more than swap or collapse whitespace and is not in the base; invisible characters in an added or special token; one id given to two tokens; a special token in no vocabulary; base tokens that are gone; merges or tokenizer settings that differ from the base; a `tokenizer.model` that differs from the base's; unusual special token text or special tokens that differ from the base | ordinary added tokens |
+
+The template comparison only omits declared special tokens of up to 64
+printable characters without whitespace. Longer strings and phrases stay
+visible to the output comparison. GGUF vocabulary comparison also flags
+unusual appended tokens relative to the reference vocabulary.
+Template matching checks the template itself. The tokenizer check records
+changes to special-token variables and shows unusual values in the review.
+Those warnings require sign-off even when the template matches a trusted base.
 
 `tokenizer.model` (SentencePiece) is binary, so it is only compared with the base's by
 sha256; on its own, with no `tokenizer.json` next to it, it is a warning. A base whose files

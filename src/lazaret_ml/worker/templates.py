@@ -119,6 +119,11 @@ def templates_from_file(path: str, data: bytes) -> dict[str, str]:
     return _from_value(parsed["chat_template"], path)
 
 
+def token_like(value: str) -> bool:
+    """Limit which declared tokens can be omitted from output comparisons."""
+    return 0 < len(value) <= 64 and all(c.isprintable() and not c.isspace() for c in value)
+
+
 def special_tokens(config: dict[str, Any]) -> set[str]:
     """Special token strings named in a tokenizer config or tokenizer.json."""
     found: set[str] = set()
@@ -143,7 +148,7 @@ def special_tokens(config: dict[str, Any]) -> set[str]:
     if isinstance(added, list):
         for item in added:
             add(item)
-    return found
+    return {value for value in found if token_like(value)}
 
 
 def render_variables(config: dict[str, Any]) -> dict[str, str]:
@@ -532,7 +537,7 @@ def compare_output(
     for value in sorted(given or [], key=len, reverse=True):
         if value:
             rest = rest.replace(value, "\x00")
-    for token in sorted(tokens, key=len, reverse=True):
+    for token in sorted((token for token in tokens if token_like(token)), key=len, reverse=True):
         rest = rest.replace(token, "\x00")
     rest = TOKEN_LIKE.sub("\x00", rest)
     extra: list[str] = []
