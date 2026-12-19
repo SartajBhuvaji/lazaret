@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.73.8] - 2026-12-19
+
 ### Fixed
 
 - Check Spaces uploads again after writing, bound safetensors rank, and recheck PyTorch archive storage lengths during rebuild.
