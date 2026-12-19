@@ -6,6 +6,10 @@ Use `lazaret checks <run-id> --step scan` to see the results. For a fine-tune, a
 
 ## Static scans
 
+A reported Hugging Face campaign placed malicious content after the final
+GGUF tensor. Inspect trailing bytes and review the canonical rebuild result
+before using a GGUF model. [Malspark campaign report](https://malspark.com/blog/malicious-gguf-models-hugging-face/)
+
 Each scanner runs as its own container's program, with no network and quarantine mounted
 read-only, and the scanners are pinned by hash in the worker image. Lazaret also checks
 safetensors headers itself: sane header, known dtypes, sizes that match shapes, tensors packed
