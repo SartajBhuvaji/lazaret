@@ -243,3 +243,42 @@ Success means the supplied key signed that claim. The command does not
 contact a service, establish signer independence, check revocation or
 freshness, or verify other files. Run `lazaret verify` separately for the
 promoted folder. No signer is configured and promotion issues no summary.
+
+### Rehearse independent signing
+
+Use `rehearse-vsa` to test the full exchange with a local, key-signed promotion.
+Run it in a separate environment with `lazaret-ml[promote]` installed. Give it
+read-only access to the promoted folder, a trusted publisher public key and a
+consumer policy obtained separately. Keep the publisher's private key, run
+state and service credentials out of that environment. The command uses a
+temporary copy of the whole promotion, so allow enough free disk space.
+
+Supply the consumer policy as a JSON object, for example
+`{"warnings":"none"}`. If it requires signed status records, copy the
+adjacent `<commit>.status` directory too. Select a file named in the provenance,
+relative to `model/`. Use a fresh output directory outside the promotion.
+
+```bash
+revision='/srv/models/org/model/<commit>'
+python -I -m lazaret_ml rehearse-vsa "$revision" \
+  --artifact model.safetensors --publisher-key publisher.pub.pem \
+  --policy consumer.json --out rehearsal --json
+
+python -I -m lazaret_ml verify-vsa "$revision/model/model.safetensors" \
+  --envelope rehearsal/summary.dsse.json --public-key rehearsal/verifier.pub.pem \
+  --policy consumer.json --verifier-id https://example.invalid/lazaret/offline-test \
+  --resource-uri "file://$revision/model/model.safetensors" --minimum-build-level 1
+```
+
+Replace `<commit>` with the full commit hash. The example assumes an absolute
+Unix path without spaces. For other paths use the resolved artifact's file URI,
+including percent escapes. The first command reports it in `resource`.
+
+The verifier checks the marker, files, publisher signature, manifest, provenance,
+builder ID and policy before generating a one-use Ed25519 key. The summary binds
+one file's verified digest and the exact policy bytes. The rehearsal is limited
+to Build L1. It does not assess a hosted builder or build isolation.
+
+Only the envelope and disposable public key are saved. Anyone can generate such
+a pair. Never trust a key delivered alongside a summary for production decisions.
+The command does not create a sandbox or configure a production signer.
