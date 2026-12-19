@@ -30,7 +30,9 @@ blocks on and Object Lock off. Never use the trusted model bucket. For a
 new bucket, [allow 15 minutes for versioning to propagate](https://docs.aws.amazon.com/AmazonS3/latest/userguide/manage-versioning-examples.html).
 Use temporary credentials with permission to inspect these settings, list
 objects, versions, uploads and parts, upload and read files, abort multipart
-uploads and delete individual object versions in the test prefix.
+uploads and delete individual object versions in the test prefix. The
+dedicated bucket must start without a bucket policy. The test role also
+needs permission to read, install and remove the temporary bucket policy.
 
 For profiles created by `aws login`, install the [AWS CRT dependency for
 Boto3](https://docs.aws.amazon.com/sdkref/latest/guide/feature-login-credentials.html)
@@ -57,8 +59,9 @@ Expect about 26 MiB of uploads and 16 MiB of downloads plus metadata
 without retries. The test prints a random `lazaret-acceptance/` prefix.
 It removes test versions and unfinished uploads under that prefix and
 checks that it is empty. If the parent process is killed, inspect the
-printed prefix for leftovers. The test leaves the bucket and its settings
-unchanged.
+printed prefix and temporary policy for leftovers. The test removes its
+prefix-scoped write-once policy before deleting the test object versions.
+It refuses to replace or remove a preexisting policy.
 
 ### Live acceptance result
 

@@ -488,6 +488,9 @@ GADGETS = frozenset(
 _NOISY = frozenset({"OvertlyBadEval", "UnusedVariables"})
 _FROM_IMPORT = re.compile(r"from ([A-Za-z_][\w.]*) import ([A-Za-z_][\w.]*)")
 _PLAIN_IMPORT = re.compile(r"import ([A-Za-z_][\w.]*)")
+_ML_LOADER_NAMES = frozenset(
+    {"from_pretrained", "load", "load_checkpoint", "load_file", "load_model", "load_state_dict"}
+)
 
 
 def is_gadget(trigger: str) -> bool:
@@ -499,6 +502,9 @@ def is_gadget(trigger: str) -> bool:
         if not found:
             return False
         name = found.group(1)
+    package = name.partition(".")[0]
+    if package in ML_PACKAGES and name.rpartition(".")[2] in _ML_LOADER_NAMES:
+        return True
     return name in GADGETS or any(
         g.endswith(".") and (name == g[:-1] or name.startswith(g)) for g in GADGETS
     )

@@ -155,10 +155,10 @@ It is the only step with bucket credentials or the signing key, and it needs
 - A second promotion of the same run that read it before the plan was saved is refused
   at the reservation, before it writes. Running `promote` on a run that is already
   promoted changes nothing and leaves its result as it was.
-- S3 uploads need versioning. With `require_object_lock`, they also need object lock with a
-  default retention rule and a bucket policy that holds write-once for everyone, not only
-  for Lazaret. Lazaret checks the policy has these two statements (from AWS's guidance on
-  enforcing conditional writes), with your bucket and prefix in `Resource`:
+- AWS S3 uploads need versioning and a write-once bucket policy. The policy is checked
+  even when `require_object_lock` is false. With `require_object_lock` enabled, the bucket
+  also needs Object Lock with default retention. Use the following statements with your
+  bucket and prefix in `Resource`. [AWS conditional-write guidance](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html)
 
   ```json
   {"Sid": "LazaretWriteOnce", "Effect": "Deny", "Principal": "*", "Action": "s3:PutObject",

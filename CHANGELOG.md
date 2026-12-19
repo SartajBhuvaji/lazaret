@@ -5,6 +5,11 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Require an AWS S3 write-once bucket policy even when Object Lock is disabled.
+- Block recognized model and checkpoint loader imports in pickle scans, and test GGUF rebuild output against explicit expected bytes.
+
 ## [0.73.9] - 2026-12-19
 
 ### Changed
