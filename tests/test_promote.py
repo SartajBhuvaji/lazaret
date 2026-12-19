@@ -545,15 +545,18 @@ def test_s3_bucket_needs_versioning_and_object_lock() -> None:
     no_rule = {"ObjectLockEnabled": "Enabled"}
     with pytest.raises(BucketError, match="default retention"):
         S3Bucket(FakeS3(lock=no_rule), "b", "", True).describe()
-    assert "not required" in S3Bucket(FakeS3(), "b", "", False).describe()
+    assert "not required" in S3Bucket(FakeS3(), "b", "models/", False).describe()
 
 
-def test_s3_bucket_needs_a_write_once_policy() -> None:
-    assert "write-once policy" in S3Bucket(FakeS3(lock=LOCK), "b", "models/", True).describe()
+@pytest.mark.parametrize("require_lock", [True, False])
+def test_s3_bucket_needs_a_write_once_policy(require_lock: bool) -> None:
+    assert (
+        "write-once policy" in S3Bucket(FakeS3(lock=LOCK), "b", "models/", require_lock).describe()
+    )
     with pytest.raises(BucketError, match="no write-once bucket policy: NoSuchBucketPolicy"):
-        S3Bucket(FakeS3(lock=LOCK, policy=""), "b", "models/", True).describe()
+        S3Bucket(FakeS3(lock=LOCK, policy=""), "b", "models/", require_lock).describe()
     with pytest.raises(BucketError, match="does not make other/ write-once"):
-        S3Bucket(FakeS3(lock=LOCK), "b", "other/", True).describe()
+        S3Bucket(FakeS3(lock=LOCK), "b", "other/", require_lock).describe()
 
 
 def test_write_once_policy_rules() -> None:
@@ -562,6 +565,14 @@ def test_write_once_policy_rules() -> None:
     assert write_once_problems(json.dumps(good), "b", "any/prefix/") == []
     assert write_once_problems(json.dumps(good), "other", "") != []
     assert write_once_problems("not json", "b", "") == ["the bucket policy is not valid JSON"]
+    assert write_once_problems('{"Statement":null}', "b", "") == [
+        "the bucket policy has invalid statements"
+    ]
+    scoped = json.loads(policy_for("b", "models/"))
+    scoped["Statement"][0]["Resource"] = "arn:aws:s3:::b/models/"
+    assert write_once_problems(json.dumps(scoped), "b", "models/") == [
+        "no Deny on writes without If-None-Match for everyone"
+    ]
 
     def without(sid: str) -> str:
         kept = [st for st in good["Statement"] if st["Sid"] != sid]

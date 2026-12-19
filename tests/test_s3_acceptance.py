@@ -23,7 +23,7 @@ from lazaret_ml.trust.bucket import BucketError, PendingUpload, S3Bucket
 from lazaret_ml.trust.multipart import Uploads, remote_parts
 from lazaret_ml.trust.upload_cleanup import cleanup_uploads
 from lazaret_ml.trust.verify import S3Reader, Signer, verify_promoted
-from test_promote import config_for, key, passed_run, sha
+from test_promote import config_for, key, passed_run, policy_for, sha
 from test_s3_recovery import Remote
 
 __all__ = ["key"]
@@ -251,4 +251,6 @@ def test_offline_s3_rehearsal(tmp_path: Path, key: Path) -> None:
         require_object_lock=False,
         multipart_cleanup_days=1,
     )
-    exercise(tmp_path, storage, LocalS3())
+    s3 = LocalS3()
+    s3.policy = policy_for("test", "rehearsal/")
+    exercise(tmp_path, storage, s3)

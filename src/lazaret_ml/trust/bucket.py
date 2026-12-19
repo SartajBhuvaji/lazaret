@@ -4,9 +4,9 @@ Two kinds:
 
 - ``s3://bucket/prefix/`` on the provider in ``storage.provider`` (see
   :mod:`lazaret_ml.providers`). On AWS, every object is written once. Before uploading, the bucket
-  must have versioning on and, when ``storage.require_object_lock`` is set, object lock
-  with a default retention rule and a bucket policy that makes write-once hold for
-  everyone, not only for Lazaret (see :data:`WRITE_ONCE_POLICY`). Each object is written
+  must have versioning and a write-once bucket policy (see :data:`WRITE_ONCE_POLICY`).
+  When ``storage.require_object_lock`` is set, object lock with a default retention
+  rule is also required. Each object is written
   with ``If-None-Match: *``, so an existing object is never replaced, and with the
   SHA-256 taken when it was staged, which S3 checks against the bytes it receives.
   Other providers do what their store allows; see their modules.
@@ -103,7 +103,7 @@ def _covers(statement: dict[str, object], action: str, arn: str) -> bool:
     if not any(a in {action.lower(), "s3:*", "*"} for a in actions):
         return False
     resources = _listed(statement.get("Resource"))
-    return any(r == arn or (r.endswith("*") and arn.startswith(r[:-1])) for r in resources)
+    return any(r.endswith("*") and arn.startswith(r[:-1]) for r in resources)
 
 
 def _condition(statement: dict[str, object], operator: str, key: str) -> str | None:
@@ -111,10 +111,14 @@ def _condition(statement: dict[str, object], operator: str, key: str) -> str | N
     if not isinstance(condition, dict):
         return None
     for op, values in condition.items():
-        if op.lower() == operator.lower() and isinstance(values, dict):
+        if op.lower() == operator.lower() and isinstance(values, dict) and len(values) == 1:
             for k, v in values.items():
                 if k.lower() == key.lower():
-                    return str(_listed(v)[0] if isinstance(v, list) and v else v).lower()
+                    if isinstance(v, list):
+                        if len(v) != 1:
+                            return None
+                        v = v[0]
+                    return str(v).lower()
     return None
 
 
@@ -126,6 +130,8 @@ def write_once_problems(policy_text: str, bucket: str, prefix: str) -> list[str]
         return ["the bucket policy is not valid JSON"]
     statements = policy.get("Statement", []) if isinstance(policy, dict) else []
     statements = [statements] if isinstance(statements, dict) else statements
+    if not isinstance(statements, list):
+        return ["the bucket policy has invalid statements"]
     denies = [
         st
         for st in statements
@@ -286,8 +292,13 @@ class S3Bucket:
             raise BucketError(f"cannot read bucket {self.bucket}: {reason(exc)}") from None
         if versioning.get("Status") != "Enabled":
             raise BucketError(f"bucket {self.bucket} does not have versioning on")
-        if not self.require_object_lock:
-            return f"s3://{self.bucket}, versioned, object lock not required"
+        retention_detail = (
+            self._object_lock_detail() if self.require_object_lock else "object lock not required"
+        )
+        self._check_write_once_policy()
+        return f"s3://{self.bucket}, versioned, {retention_detail}, write-once policy"
+
+    def _object_lock_detail(self) -> str:
         try:
             lock = self.client.get_object_lock_configuration(Bucket=self.bucket)
         except Exception as exc:  # no configuration is an error response too
@@ -300,6 +311,9 @@ class S3Bucket:
             )
         period = retention.get("Days") or retention.get("Years")
         unit = "days" if retention.get("Days") else "years"
+        return f"object lock {retention['Mode']} {period} {unit}"
+
+    def _check_write_once_policy(self) -> None:
         try:
             policy = self.client.get_bucket_policy(Bucket=self.bucket)["Policy"]
         except Exception as exc:  # NoSuchBucketPolicy is an error response
@@ -312,10 +326,6 @@ class S3Bucket:
                 f"bucket {self.bucket} policy does not make {self.prefix or '/'} write-once: "
                 + "; ".join(problems)
             )
-        return (
-            f"s3://{self.bucket}, versioned, object lock {retention['Mode']} {period} {unit}, "
-            "write-once policy"
-        )
 
     def put(self, key: str, path: Path, sha256: str) -> None:
         try:

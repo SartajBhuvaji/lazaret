@@ -19,7 +19,7 @@ from lazaret_ml.trust.multipart import Uploads
 from lazaret_ml.trust.upload_cleanup import cleanup_uploads
 from test_cli import CONFIG, run
 from test_multipart import KEY
-from test_promote import FakeS3, config_for, error, key, passed_run, sha
+from test_promote import FakeS3, config_for, error, key, passed_run, policy_for, sha
 
 __all__ = ["key"]
 OLD = datetime.now(UTC) - timedelta(days=10)
@@ -75,7 +75,7 @@ class Storage(FakeS3):
 
 class Case:
     def __init__(self, tmp: Path) -> None:
-        self.client = Storage()
+        self.client = Storage(policy=policy_for("bucket"))
         self.target = bucket.S3Bucket(self.client, "bucket", "models/", False)
         self.store = RunStore(tmp / "runs", KEY)
         initial = passed_run(tmp / "old")

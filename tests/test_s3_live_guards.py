@@ -1,12 +1,15 @@
 """Check the live runner's bucket guards and exact cleanup requests offline."""
 
-from unittest.mock import Mock
+import json
+from unittest.mock import Mock, call
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from botocore.stub import Stubber
 
-from s3_live import preflight, teardown
+from s3_live import preflight, teardown, temporary_policy
+from test_promote import policy_for
 
 PREFIX = "lazaret-acceptance/" + "a" * 32 + "/"
 BUCKET = "test-bucket"
@@ -62,6 +65,55 @@ def test_bucket_safeguards() -> None:
     }
     with pytest.raises(RuntimeError, match="object lock"):
         preflight(client, BUCKET)
+
+
+def test_live_policy_removal_precedes_object_cleanup() -> None:
+    client = Mock()
+    request = {"Bucket": BUCKET}
+    policy = policy_for(BUCKET, PREFIX)
+    client.get_bucket_policy.side_effect = [
+        ClientError({"Error": {"Code": "NoSuchBucketPolicy"}}, "GetBucketPolicy"),
+        {"Policy": policy},
+    ]
+    client.list_object_versions.side_effect = [
+        {"Versions": [{"Key": PREFIX + "item", "VersionId": "v"}]},
+        {},
+    ]
+    client.list_multipart_uploads.return_value = {}
+    with temporary_policy(client, BUCKET, PREFIX):
+        client.put_bucket_policy.assert_called_once_with(**request, Policy=policy)
+    removal = client.mock_calls.index(call.delete_bucket_policy(**request))
+    deletion = client.mock_calls.index(
+        call.delete_object(**request, Key=PREFIX + "item", VersionId="v")
+    )
+    assert removal < deletion
+
+
+def test_live_policy_refuses_to_replace_an_existing_policy() -> None:
+    client = Mock()
+    client.get_bucket_policy.return_value = {"Policy": json.dumps({"Statement": []})}
+    with (
+        pytest.raises(RuntimeError, match="without a bucket policy"),
+        temporary_policy(client, BUCKET, PREFIX),
+    ):
+        pytest.fail("existing policy was accepted")
+    client.put_bucket_policy.assert_not_called()
+    client.delete_bucket_policy.assert_not_called()
+
+
+def test_live_policy_leaves_an_unexpected_replacement_alone() -> None:
+    client = Mock()
+    client.get_bucket_policy.side_effect = [
+        ClientError({"Error": {"Code": "NoSuchBucketPolicy"}}, "GetBucketPolicy"),
+        {"Policy": json.dumps({"Statement": []})},
+    ]
+    with (
+        pytest.raises(RuntimeError, match="changed during the run"),
+        temporary_policy(client, BUCKET, PREFIX),
+    ):
+        pass
+    client.delete_bucket_policy.assert_not_called()
+    client.delete_object.assert_not_called()
 
 
 @pytest.mark.parametrize(

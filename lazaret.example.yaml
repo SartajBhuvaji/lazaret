@@ -4,9 +4,9 @@
 
 storage:
   # Where promoted models go: s3://, or file:///path for local use (then set
-  # require_object_lock: false). An S3 bucket needs versioning, and when
-  # require_object_lock is true, object lock with a default retention rule and the
-  # write-once bucket policy in docs/promotion.md.
+  # require_object_lock: false). An AWS S3 bucket needs versioning and the
+  # write-once policy in docs/promotion.md. If require_object_lock is true,
+  # the bucket also needs object lock with a default retention rule.
   trusted_bucket: s3://your-bucket/models/
   # quarantine_bucket is no longer used: quarantine is a folder under runs_dir. Older
   # configs that set it still load.

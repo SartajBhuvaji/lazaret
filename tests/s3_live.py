@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import multiprocessing
 import os
 import re
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +19,7 @@ from botocore.exceptions import ClientError
 
 from lazaret_ml.config import StorageConfig
 from lazaret_ml.runs import RunStore
-from test_promote import key
+from test_promote import key, policy_for
 from test_s3_acceptance import Transfer, exercise, promote
 
 __all__ = ["key"]
@@ -96,6 +99,37 @@ def teardown(s3: Any, name: str, prefix: str) -> None:
         raise RuntimeError("test resources remain in the test prefix")
 
 
+def read_policy(s3: Any, name: str) -> dict[str, Any] | None:
+    try:
+        policy = json.loads(s3.get_bucket_policy(Bucket=name)["Policy"])
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] != "NoSuchBucketPolicy":
+            raise
+        return None
+    if not isinstance(policy, dict):
+        raise RuntimeError("unexpected bucket policy")
+    return policy
+
+
+@contextmanager
+def temporary_policy(s3: Any, name: str, prefix: str) -> Iterator[None]:
+    if not re.fullmatch(r"lazaret-acceptance/[0-9a-f]{32}/", prefix):
+        raise RuntimeError("invalid test prefix")
+    if read_policy(s3, name) is not None:
+        raise RuntimeError("use a dedicated test bucket without a bucket policy")
+    policy = policy_for(name, prefix)
+    try:
+        s3.put_bucket_policy(Bucket=name, Policy=policy)
+        yield
+    finally:
+        current = read_policy(s3, name)
+        if current == json.loads(policy):
+            s3.delete_bucket_policy(Bucket=name)
+        elif current is not None:
+            raise RuntimeError("test bucket policy changed during the run")
+        teardown(s3, name, prefix)
+
+
 def test_live_s3(tmp_path: Path, key: Path) -> None:
     name = os.getenv("LAZARET_S3_TEST_BUCKET")
     region = os.getenv("AWS_DEFAULT_REGION")
@@ -127,12 +161,10 @@ def test_live_s3(tmp_path: Path, key: Path) -> None:
                 child.kill()
                 child.join()
 
-    try:
+    with temporary_policy(s3, name, prefix):
         expected = exercise(tmp_path, storage, s3, restart)
         versions, pending = inventory(s3, name, prefix)
         assert not pending
         assert versions and len({v["Key"] for v in versions}) == len(versions)
         assert {v["Key"] for v in versions} == expected
-    finally:
-        teardown(s3, name, prefix)
-        print("Verified empty test prefix", flush=True)
+    print("Verified empty test prefix", flush=True)
