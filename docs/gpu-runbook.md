@@ -5,6 +5,13 @@ rented GPU: that `bpftrace` installs and starts, that it sees the serving contai
 that a clean model's programs pass. One run on the smallest GPU a provider offers is
 enough, about 20 minutes.
 
+Remote GPU serving uses the disposable VM as its isolation boundary. The
+GPU container shares that VM's kernel and driver and does not use gVisor.
+The activity check compares full executable paths against expected names
+and image directories. It does not verify individual binary hashes. The
+in-container watcher samples arguments for context. Short-lived processes
+may appear only in the host's executable-path log.
+
 ## Before you start
 
 - A `lazaret.yaml` with `gpu_test.provider` set to a GPU provider and its key in `.env`.
@@ -32,7 +39,7 @@ enough, about 20 minutes.
    - If it failed with "not watched from the host", the detail says why: `bpftrace` did
      not install or start (see `/var/log/lazaret-boot.log` on a kept machine), the
      machine uses cgroup v1, or events were lost.
-   - If it failed on an unexpected program that vLLM really runs, note its name. It goes
+   - If it failed on an unexpected program that vLLM really runs, note its full path. It goes
      in the list of expected programs in `steps/gpu_test.py`, in a follow-up PR, after
      checking why vLLM runs it.
 

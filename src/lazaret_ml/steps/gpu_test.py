@@ -67,6 +67,18 @@ _EXPECTED = re.compile(
     r"(python\d*(\.\d+)?|uname|ptxas|nvcc|cicc|fatbinary|nvlink|gcc(-\d+)?|cc|cc1|cc1plus|as|ld"
     r"|ld\.bfd|collect2|x86_64-linux-gnu-gcc(-\d+)?|ldconfig(\.real)?|ninja)"
 )
+_IMAGE_EXEC_DIR = re.compile(
+    r"/(?:usr/(?:local/)?(?:s?bin)|bin|sbin|usr/local/cuda(?:-[\d.]+)?/bin"
+    r"|usr/lib/gcc/(?:x86_64|aarch64)-linux-gnu/\d+"
+    r"|usr/local/lib/python\d+\.\d+/(?:dist|site)-packages/triton/backends/nvidia/bin"
+    r"|opt/venv/bin)"
+)
+
+
+def _expected_program(path: str) -> bool:
+    directory, _, name = path.rpartition("/")
+    return bool(_IMAGE_EXEC_DIR.fullmatch(directory) and _EXPECTED.fullmatch(name))
+
 
 MachinesFactory = Callable[[GpuTestConfig, Secrets], Machines]
 
@@ -315,8 +327,14 @@ def _judge_result(
     interfaces = [str(i) for i in result.get("interfaces", [])]
     session = session or Session(watch_error="no host monitor for this session")
     seen = [*result.get("programs", []), *(session.host_programs or [])]
-    programs = sorted({Path(str(p)).name for p in seen})
-    unexpected = [p for p in programs if not _EXPECTED.fullmatch(p)]
+    programs = sorted({str(p) for p in seen})
+    unexpected = [repr(p)[:240] for p in programs if not _expected_program(p)]
+    observed_argv = result.get("observed_argv")
+    argv_note = ""
+    if isinstance(observed_argv, list):
+        samples = [repr(line)[:300] for line in observed_argv[:16] if isinstance(line, str)]
+        if samples:
+            argv_note = "; sampled argv: " + ", ".join(samples)
     if interfaces != ["lo"]:
         record(
             "activity",
@@ -342,7 +360,8 @@ def _judge_result(
         record(
             "activity",
             Status.FAILED,
-            f"unexpected program(s) ran in the container: {', '.join(unexpected)}",
+            f"unexpected program(s) ran in the container: {', '.join(unexpected[:SHOWN])}"
+            + argv_note,
             reason=Reason.FINDING,
         )
     else:
@@ -350,7 +369,7 @@ def _judge_result(
             "activity",
             Status.PASSED,
             "no network (loopback only), read-only root and model; programs, watched from "
-            "the host: " + (", ".join(programs) or "none seen"),
+            "the host: " + (", ".join(programs[:SHOWN]) or "none seen") + argv_note,
         )
 
 

@@ -376,8 +376,15 @@ class DockerSandbox:
         proxy_name = f"{name}-proxy"
         proxy_started = False
         address: str | None = None
+        monitor: Monitor | None = None
         try:
             job_dir.chmod(0o755)
+            try:
+                monitor = Monitor(socket_path)
+                monitor.start()
+            except MonitorSetupError as exc:
+                monitor = None
+                raise SandboxSetupError(str(exc)) from None
             if egress:
                 network = f"{name}-net"
                 proxy_started = True
@@ -407,17 +414,13 @@ class DockerSandbox:
             ]
             timeout = self.config.timeout_minutes * 60
             try:
-                monitor = Monitor(socket_path)
-                monitor.start()
-            except MonitorSetupError as exc:
-                raise SandboxSetupError(str(exc)) from None
-            try:
                 done: Completed | None = self._run(argv, timeout)
             except subprocess.TimeoutExpired:
                 self._run([self._docker, "kill", name], DOCKER_TIMEOUT)
                 done = None
             finally:
                 report = monitor.stop()
+                monitor = None
             return _Ran(
                 completed=done,
                 error=None if done else f"timed out after {self.config.timeout_minutes} minutes",
@@ -427,7 +430,9 @@ class DockerSandbox:
                 proxy_log=self._proxy_log(proxy_name) if proxy_started else [],
             )
         finally:
-            if proxy_started or egress:
+            if monitor is not None:
+                monitor.stop()
+            if proxy_started:
                 self._run([self._docker, "rm", "-f", proxy_name], DOCKER_TIMEOUT)
                 self._run([self._docker, "network", "rm", network], DOCKER_TIMEOUT)
             shutil.rmtree(job_dir, ignore_errors=True)
@@ -456,7 +461,7 @@ class DockerSandbox:
                 f"--name={proxy_name}",
                 "--network=bridge",
                 f"--volume={resolv}:/etc/resolv.conf:ro",
-                *self.hardening(),
+                *self.hardening(MONITORED_RUNTIME),
                 self.image_id or self.image,
                 "python",
                 "-I",

@@ -107,7 +107,8 @@ EC2 instances, and to delete or terminate them for `--execute`.
 The CPU worker runs in a Docker container under
 [gVisor](https://gvisor.dev): non-root, read-only root filesystem, no capabilities, no
 secrets, and write access to the run's quarantine folder only. Downloads go through a proxy
-that only reaches Hugging Face; every other step has no network. Each sandboxed step starts
+that only reaches Hugging Face and uses the monitored gVisor runtime. Every other step
+has no network. Each sandboxed step starts
 with a self-test, and if Docker or gVisor is missing the check fails. Nothing falls back to
 running on the host.
 

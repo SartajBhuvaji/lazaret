@@ -31,7 +31,12 @@ Generate = Callable[[list[str], int], list[str]]
 
 
 def programs_seen(
-    stop: threading.Event, seen: set[str], problems: list[str], proc: Path = Path("/proc")
+    stop: threading.Event,
+    seen: set[str],
+    problems: list[str],
+    proc: Path = Path("/proc"),
+    *,
+    argv: set[str] | None = None,
 ) -> None:
     """Add the executable of every process in the container to ``seen`` until stopped."""
     while True:
@@ -43,9 +48,19 @@ def programs_seen(
         for entry in entries:
             if entry.name.isdigit():
                 try:
-                    seen.add(os.readlink(entry / "exe"))
+                    path = os.readlink(entry / "exe")
                 except OSError:
                     continue  # gone, or a kernel thread
+                seen.add(path)
+                if argv is not None and len(argv) < 16:
+                    try:
+                        with (entry / "cmdline").open("rb") as command:
+                            raw = command.read(512)
+                    except OSError:
+                        continue
+                    if raw:
+                        args = raw.rstrip(b"\0").decode("utf-8", errors="replace").split("\0")
+                        argv.add(f"{path}: {args!r}")
         if stop.wait(POLL_SECONDS):
             return
 
@@ -125,9 +140,12 @@ def run(job: dict[str, Any], engines: dict[str, Any] = ENGINES) -> dict[str, Any
     make_cache_dirs()
     result: dict[str, Any] = {"ok": False}
     seen: set[str] = set()
+    argv: set[str] = set()
     problems: list[str] = []
     stop = threading.Event()
-    watcher = threading.Thread(target=programs_seen, args=(stop, seen, problems), daemon=True)
+    watcher = threading.Thread(
+        target=programs_seen, args=(stop, seen, problems), kwargs={"argv": argv}, daemon=True
+    )
     watcher.start()
     try:
         start = time.monotonic()
@@ -146,6 +164,7 @@ def run(job: dict[str, Any], engines: dict[str, Any] = ENGINES) -> dict[str, Any
         stop.set()
         watcher.join(timeout=5)
     result["programs"] = sorted(seen)
+    result["observed_argv"] = sorted(argv)
     if problems:
         result["watch_error"] = problems[0]
     result["interfaces"] = interfaces()
