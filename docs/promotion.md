@@ -189,11 +189,46 @@ publisher stops the retry without discarding the signed plan.
 The publishing role needs `s3:ListMultipartUploadParts` and
 `s3:AbortMultipartUpload` in addition to the normal bucket permissions.
 See [AWS multipart upload permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html).
-Choose an S3 lifecycle rule to abort abandoned multipart uploads after your
-longest expected retry window. A crash before the upload ID reaches disk
-can leave an upload without a local record. Lazaret never searches for
-other uploads to adopt or abort. DigitalOcean Spaces keeps its existing
-upload behavior.
+
+### Clean up abandoned AWS S3 uploads
+
+Choose a window longer than the longest pause you expect between retries.
+Aborting an upload discards its partial progress. You can still promote
+the same signed plan if you have the original bytes.
+
+Preview the uploads idle for at least 14 days, then run the second command
+to abort eligible uploads. Both commands accept `--json`.
+
+```sh
+lazaret cleanup-uploads --days 14
+lazaret cleanup-uploads --days 14 --execute
+```
+
+To run cleanup automatically, set `multipart_cleanup_days: 14` under
+`storage` in `lazaret.yaml`. The default is off. After a successful AWS S3
+promotion Lazaret checks other runs in the same `runs_dir` and reports the
+results in the upload check. If you rarely promote, you can schedule the
+second command separately. Use the same state key, region and trusted bucket.
+
+Lazaret verifies the saved plan, then takes the run's upload lock before
+checking the receipt. The plan, local checkpoint and every part returned by S3 must
+be old enough. Keep one shared run directory per upload. Separate copies
+on different machines cannot coordinate through the lock.
+
+Cleanup targets the recorded upload ID only. It leaves completed objects,
+checksum proofs and signed plans in place. Lazaret removes a checkpoint
+only when S3 reports the upload is gone or confirms no parts remain after
+an abort. Busy or unverifiable checkpoints and failed requests can be
+retried. The command exits with status 1 for unresolved errors. Cleanup
+errors do not reverse a successful promotion.
+
+Lazaret never lists all uploads in a bucket. If a machine crashes before
+the upload ID reaches disk, or the run directory is lost, only a separate
+safeguard such as an [S3 lifecycle rule](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpu-abort-incomplete-mpu-lifecycle-config.html)
+can handle those uploads automatically. Lifecycle rules count from
+initiation, so allow time for large transfers and retries. Lazaret leaves
+bucket rules unchanged. This cleanup is unavailable for DigitalOcean
+Spaces and local folders.
 
 ### Recover completed S3 objects after losing both local copies
 
