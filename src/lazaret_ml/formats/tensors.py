@@ -366,7 +366,11 @@ def _read_zip(
                 tensor = tensors[name]
                 key = tensor.storage.key
                 if cache is None or cache[0] != key:
-                    cache = (key, zf.read(f"{prefix}/data/{key}"))
+                    payload = zf.read(f"{prefix}/data/{key}")
+                    expected = tensor.storage.numel * ITEM_BYTES[tensor.storage.dtype]
+                    if len(payload) != expected:
+                        raise TensorError(f"storage {key} changed size while reading the archive")
+                    cache = (key, payload)
                 yield name, tensor.storage.dtype, tensor.shape, _contiguous(tensor, cache[1])
 
     return layout, data

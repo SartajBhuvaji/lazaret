@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from lazaret_ml.formats.headers import MAX_DIMS, validate_file
 from lazaret_ml.formats.tensors import (
     TensorError,
     TensorHash,
@@ -100,6 +101,29 @@ def test_storage_size_must_match(tmp_path: Path) -> None:
     path = torch_zip(tmp_path / "a.bin", pickled, {"0": f32(1, 2)})
     with pytest.raises(TensorError, match="holds 8 bytes"):
         read_torch(path)
+
+
+def test_storage_size_is_checked_again_during_read(tmp_path: Path) -> None:
+    pickled = state_dict([("w", tensor(storage("FloatStorage", "0", 2), 0, (2,), (1,)))])
+    path = torch_zip(tmp_path / "a.bin", pickled, {"0": f32(1, 2)})
+    _, data = read_torch(path)
+    torch_zip(path, pickled, {"0": f32(1)})
+    with pytest.raises(TensorError, match="changed size"):
+        list(data())
+
+
+@pytest.mark.parametrize("rank", [0, MAX_DIMS, MAX_DIMS + 1])
+def test_safetensors_rank_limit(tmp_path: Path, rank: int) -> None:
+    path = safetensors(tmp_path / "weights.safetensors", {"w": ("F32", [1] * rank, f32(1))})
+    report = validate_file(path, path.name)
+    if rank > MAX_DIMS:
+        assert not report.ok
+        with pytest.raises(TensorError, match=f"more than {MAX_DIMS} dimensions"):
+            read_safetensors(path)
+    else:
+        assert report.ok
+        _, items = read_safetensors(path)
+        assert list(items) == [("w", "F32", (1,) * rank, f32(1))]
 
 
 def test_missing_storage_fails(tmp_path: Path) -> None:

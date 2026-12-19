@@ -10,9 +10,11 @@ the commit folder::
         000001.json  000001.json.sig
         000002.json  000002.json.sig   ...
 
-Records are never replaced either: a newer record takes the next sequence number, and a
-record is written only where no object is, so two publishers cannot overwrite each
-other. Each record names the manifest digest of the promotion it is about, so it cannot
+Each newer record takes the next sequence number and uses a new key. AWS S3 and
+local storage enforce the write-once condition on each object. DigitalOcean Spaces
+checks before and after the write, which cannot prevent concurrent publishers from
+replacing an object. Use a single publisher for a Spaces status prefix.
+Each record names the manifest digest of the promotion it is about, so it cannot
 be moved to another model or another promotion of the same commit.
 
 What a record proves, and what it does not:

@@ -488,8 +488,8 @@ def findings(
 
     ``allowed_programs`` lists programs a scanner is known to run, by path, hash and
     exact command line (Python's ``platform`` module runs ``/usr/bin/uname -p``). A container may create no more processes
-    than it starts allowed programs, unless ``may_fork``: then copies of the program
-    itself are fine. Either way, everything a new process does is checked like the rest.
+    than it starts allowed programs, unless ``may_fork`` disables that process-count
+    check. Activity and executable checks still apply to every observed process.
     """
     found: list[str] = []
     processes = allowed_runs = 0
