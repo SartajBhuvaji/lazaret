@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.73.2] - 2026-12-19
+
 ### Fixed
 
 - Require review when special tokens differ from a trusted base and keep unusual special token text visible in template checks.
