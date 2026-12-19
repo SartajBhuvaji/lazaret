@@ -70,10 +70,15 @@ class StorageConfig(_Strict):
     provider: StoreProvider = "aws"
     promote_role_arn: str | None = None
     require_object_lock: bool = True
+    multipart_cleanup_days: int | None = Field(default=None, strict=True, ge=1, le=36500)
 
     @model_validator(mode="after")
     def _check_buckets(self) -> StorageConfig:
         trusted = _bucket_prefix(self.trusted_bucket, "trusted_bucket")
+        if self.multipart_cleanup_days is not None and (
+            self.provider != "aws" or not trusted.startswith("s3://")
+        ):
+            raise ValueError("multipart_cleanup_days requires an AWS S3 trusted bucket")
         if self.quarantine_bucket is not None:
             quarantine = _bucket_prefix(self.quarantine_bucket, "quarantine_bucket")
             if trusted.startswith(quarantine) or quarantine.startswith(trusted):

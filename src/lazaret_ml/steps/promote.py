@@ -36,6 +36,7 @@ import hashlib
 import json
 import shutil
 import tempfile
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -64,6 +65,7 @@ from lazaret_ml.trust.bucket import (
     make_bucket,
 )
 from lazaret_ml.trust.multipart import Uploads
+from lazaret_ml.trust.upload_cleanup import cleanup_uploads
 from lazaret_ml.trust.verify import signing_hashes
 
 CHECKS = ("gate", "files", "manifest", "provenance", "signature", "upload")
@@ -368,6 +370,24 @@ def run_promote(
     step.finish()
     if store is not None:
         store.mark_published(run)
+
+    # Record publication before spending time on unrelated, older uploads.
+    days = config.storage.multipart_cleanup_days
+    if days is not None and isinstance(bucket, S3Bucket) and bucket.uploads:
+        cleanup = cleanup_uploads(
+            bucket,
+            bucket.uploads.store,
+            bucket.uploads.region,
+            days,
+            execute=True,
+            exclude=run.run_id,
+            now=now,
+        )
+        counts = Counter(item.outcome for item in cleanup)
+        if counts:
+            step.checks[-1].detail += "; multipart cleanup: " + ", ".join(
+                f"{name} {count}" for name, count in sorted(counts.items())
+            )
 
 
 def _restore_bundle(
