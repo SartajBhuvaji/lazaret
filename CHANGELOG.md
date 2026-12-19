@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.72.0] - 2026-12-19
+
 ### Added
 
 - Preview and clean up idle AWS S3 multipart uploads. Optionally run cleanup after each successful promotion.
