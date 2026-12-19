@@ -12,7 +12,7 @@ import shutil
 import tempfile
 import webbrowser
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, NoReturn, cast
@@ -483,6 +483,49 @@ def sandbox_check(ctx: typer.Context, json_out: JsonOption = False) -> None:
         if output.error:
             typer.secho(f"  error: {output.error}", fg=typer.colors.RED)
     if not ok:
+        raise typer.Exit(1)
+
+
+@app.command("cleanup-uploads")
+def cleanup_uploads(
+    ctx: typer.Context,
+    days: Annotated[int, typer.Option("--days", min=1, max=36500, help="Minimum idle days.")],
+    execute: Annotated[
+        bool, typer.Option("--execute", help="Abort verified idle uploads.")
+    ] = False,
+    json_out: JsonOption = False,
+) -> None:
+    """Preview abandoned AWS S3 uploads. Use --execute to clean them up."""
+    from lazaret_ml.trust import upload_cleanup
+    from lazaret_ml.trust.bucket import BucketError, S3Bucket, make_bucket
+
+    settings = _settings(ctx, json_out)
+    storage = settings.config.storage
+    if storage.provider != "aws" or not storage.trusted_bucket.startswith("s3://"):
+        _fail("cleanup requires an AWS S3 trusted bucket", json_out)
+    try:
+        store = _store(settings)
+        if not store.keyed:
+            _fail("set LAZARET_STATE_KEY to verify upload receipts", json_out)
+        target = make_bucket(storage, settings.secrets)
+        if not isinstance(target, S3Bucket):
+            _fail("cleanup requires AWS S3", json_out)
+        target.describe()
+        results = upload_cleanup.cleanup_uploads(
+            target, store, storage.region, days, execute=execute
+        )
+    except (BucketError, RunStateError) as exc:
+        _fail(str(exc), json_out)
+    if json_out:
+        _print_json(
+            {"execute": execute, "days": days, "uploads": [asdict(item) for item in results]}
+        )
+    elif not results:
+        typer.echo("No multipart checkpoints found.")
+    else:
+        for item in results:
+            typer.echo(f"{item.run_id} {item.outcome} {item.key}".strip())
+    if any(item.failed for item in results):
         raise typer.Exit(1)
 
 

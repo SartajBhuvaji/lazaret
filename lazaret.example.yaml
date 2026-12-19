@@ -16,6 +16,9 @@ storage:
   provider: aws
   promote_role_arn: arn:aws:iam::123456789012:role/lazaret-promote
   require_object_lock: true
+  # AWS S3 only. After a successful promotion, abort other uploads idle this
+  # many days. Leave commented to keep them. Preview with lazaret cleanup-uploads --days 14.
+  # multipart_cleanup_days: 14
 
 policy:
   # Add onnx to keep ONNX models (and their external data) and promote them rebuilt;
