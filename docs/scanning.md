@@ -169,8 +169,9 @@ require review.
 With `scan.detonate_pickles: true`, Lazaret attempts bounded loads of recognized
 raw pickle streams and `.pkl` members in ZIP files. It uses one container per
 file in a remote sandbox with no network and read-only files. ZIPs with
-more than eight pickle members fail the check. Raw streams can contain
-up to eight consecutive loads, and legacy files may end in raw tensor bytes.
+more than eight pickle members fail the check. Raw streams are marked
+unfinished if bytes remain after eight consecutive loads. Legacy files
+may end in raw tensor bytes.
 
 The unpickler resolves standard-library globals and stubs third-party globals
 such as PyTorch's tensor classes. An in-process audit hook and the external

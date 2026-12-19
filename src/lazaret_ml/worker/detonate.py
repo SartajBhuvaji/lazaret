@@ -246,6 +246,8 @@ def _load_all(data: bytes, globals_seen: list[str]) -> tuple[int, str | None]:
                 return loaded, None
             return loaded, f"{type(exc).__name__}: {str(exc)[:200]}"
         loaded += 1
+    if stream.tell() < len(data):
+        return loaded, f"stopped at the {MAX_PICKLES}-load limit"
     return loaded, None
 
 

@@ -140,6 +140,17 @@ def test_legacy_scalar_pickle_is_recognized(tmp_path: Path, data: bytes) -> None
     assert report["pickles"][0]["error"] is None
 
 
+@pytest.mark.parametrize("extra", [0, 1])
+def test_raw_stream_load_limit(tmp_path: Path, extra: int) -> None:
+    path = tmp_path / "values.pkl"
+    path.write_bytes(b"I17\n." * (detonate.MAX_PICKLES + extra))
+    report = detonate.detonate(path, 30)
+    [item] = report["pickles"]
+    assert item["loaded"] == detonate.MAX_PICKLES
+    expected = f"stopped at the {detonate.MAX_PICKLES}-load limit" if extra else None
+    assert item["error"] == expected
+
+
 def test_timeout_after_completed_load_is_unfinished(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
