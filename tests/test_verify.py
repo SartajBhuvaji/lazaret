@@ -66,6 +66,31 @@ def test_a_promoted_model_verifies(tmp_path: Path, key: Path, promoted: Path) ->
     assert result.run_id is not None
 
 
+@pytest.mark.parametrize("change", [{"components": ["component"]}, {"metadata": {"component": []}}])
+def test_manifest_rejects_invalid_structure(
+    tmp_path: Path, key: Path, promoted: Path, change: dict[str, object]
+) -> None:
+    manifest = writable(promoted / "model" / "lazaret.cdx.json")
+    bom = json.loads(manifest.read_text(encoding="utf-8"))
+    manifest.write_text(json.dumps({**bom, **change}), encoding="utf-8")
+    result = run_verify(promoted, tmp_path / "out", public(key))
+    assert checks(result)["manifest"][0] is Status.FAILED
+    reply = cli(
+        location(promoted),
+        "--public-key",
+        str(key.parent / "public.pem"),
+        "--to",
+        str(tmp_path / "cli-out"),
+        "--json",
+    )
+    assert reply.exit_code == 1
+    assert reply.exception is None or isinstance(reply.exception, SystemExit)
+    reported = json.loads(reply.stdout)
+    assert any(
+        item["name"] == "manifest" and item["status"] == "failed" for item in reported["checks"]
+    )
+
+
 def test_wrong_key_fails_the_signature(tmp_path: Path, key: Path, promoted: Path) -> None:
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec

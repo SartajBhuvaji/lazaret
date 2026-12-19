@@ -163,7 +163,13 @@ def check(
         bom = json.loads(manifest_path.read_text(encoding="utf-8"))
         props = {p["name"]: p["value"] for p in bom.get("properties", [])}
         components = bom.get("components", [])
-    except (OSError, ValueError, KeyError, TypeError):
+        if not all(
+            isinstance(name, str) and isinstance(value, str) for name, value in props.items()
+        ):
+            return ["the manifest has invalid properties"]
+        if not isinstance(components, list) or not all(isinstance(c, dict) for c in components):
+            return ["the manifest has invalid components"]
+    except (AttributeError, OSError, ValueError, KeyError, TypeError):
         return ["the manifest cannot be read"]
     problems: list[str] = []
     prefix = "lazaret:warning:"
@@ -231,9 +237,16 @@ def check(
 
     if policy.allowed_kinds is not None:
         for component in components:
-            if not isinstance(component, dict):
+            raw = component.get("properties", [])
+            if not isinstance(raw, list) or not all(
+                isinstance(p, dict)
+                and isinstance(p.get("name"), str)
+                and isinstance(p.get("value"), str)
+                for p in raw
+            ):
+                problems.append("the manifest has invalid component properties")
                 continue
-            cprops = {p.get("name"): p.get("value") for p in component.get("properties", [])}
+            cprops = {p["name"]: p["value"] for p in raw}
             if cprops.get("lazaret:promoted") != "true":
                 continue
             kind = cprops.get("lazaret:kind")

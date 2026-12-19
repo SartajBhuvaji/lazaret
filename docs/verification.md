@@ -133,7 +133,9 @@ own earlier finding with a later clean run of that check that finished; it never
 scanner's finding, and a scanner never clears a check's. An error, a partial scan, a
 scanner or check with nothing to apply to, an older-style clean entry, a rescan of other
 files, or one with the same time as the finding clears nothing, and a later finding
-never replaces an earlier one. A revocation is never cleared.
+never replaces an earlier one. A revocation is never cleared. When carrying status
+forward, the publisher refuses a record signed by its own key if the record cannot
+be parsed.
 
 Times must carry a time zone and are compared in UTC. A record and each rescan in it
 may be up to five minutes ahead of the verifying clock, each on its own (exactly five

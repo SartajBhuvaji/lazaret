@@ -678,22 +678,37 @@ def _check_manifest(
     try:
         bom = json.loads(path.read_text(encoding="utf-8"))
         component = bom["metadata"]["component"]
+        components = bom.get("components", [])
+        dependencies = bom.get("dependencies", [])
+        if (
+            not isinstance(component, dict)
+            or not isinstance(components, list)
+            or not all(isinstance(item, dict) for item in components)
+            or not isinstance(dependencies, list)
+            or not all(
+                isinstance(item, dict) and isinstance(item.get("dependsOn", []), list)
+                for item in dependencies
+            )
+        ):
+            return [f"{MANIFEST} is not a Lazaret manifest"]
         properties = {p["name"]: p["value"] for p in bom.get("properties", [])}
         listed = {
             c["name"]: c["hashes"][0]["content"]
-            for c in bom.get("components", [])
+            for c in components
             if {"name": "lazaret:promoted", "value": "true"} in c.get("properties", [])
         }
     except FileNotFoundError:
         return [f"no {MODEL_DIR}/{MANIFEST}"]
-    except (ValueError, KeyError, TypeError, IndexError):
+    except (AttributeError, ValueError, KeyError, TypeError, IndexError):
         return [f"{MANIFEST} is not a Lazaret manifest"]
     problems = []
-    refs = [c.get("bom-ref") for c in bom.get("components", []) if isinstance(c, dict)]
+    refs = [c.get("bom-ref") for c in components]
+    if any(ref is not None and not isinstance(ref, str) for ref in refs):
+        return [f"{MANIFEST} is not a Lazaret manifest"]
     repeated = sorted({str(r) for r in refs if refs.count(r) > 1})
     if repeated:
         problems.append(f"bom-refs used twice: {', '.join(repeated[:5])}")
-    for dependency in bom.get("dependencies", []):
+    for dependency in dependencies:
         missing = [
             d for d in [dependency.get("ref"), *dependency.get("dependsOn", [])] if d not in refs
         ]

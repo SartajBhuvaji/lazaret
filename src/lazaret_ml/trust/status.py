@@ -269,8 +269,8 @@ def publish(
             continue
         try:
             found = parse(data)
-        except StatusError:
-            continue
+        except StatusError as exc:
+            raise StatusError(f"cannot read own status record {name}: {exc}") from exc
         if (found.repo, found.commit, found.manifest_sha256) == (repo, commit, manifest_sha256):
             previous = found
             break

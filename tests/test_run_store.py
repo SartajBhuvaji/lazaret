@@ -160,6 +160,19 @@ def test_reserving_needs_the_current_revision(tmp_path: Path) -> None:
         RunStore(tmp_path, KEY).reserve_publication(stale, 1, [])
 
 
+def test_head_more_than_one_decision_behind_is_refused(tmp_path: Path) -> None:
+    run = saved(tmp_path)
+    store = RunStore(tmp_path, KEY)
+    path = tmp_path / run.run_id / HEAD_FILE
+    decisions.approve(store, REVIEWERS, run.run_id, "alice", "ok", ["scan/modelaudit"])
+    old_head = path.read_bytes()
+    decisions.approve(store, REVIEWERS, run.run_id, "bob", "ok", ["scan/modelaudit"])
+    decisions.reject(store, REVIEWERS, run.run_id, "carol", "no")
+    path.write_bytes(old_head)
+    with pytest.raises(RunStateError, match="more than one entry behind"):
+        store.load(run.run_id, require_mac=True)
+
+
 def test_a_crash_between_a_decision_and_its_head_is_recovered(tmp_path: Path) -> None:
     run = saved(tmp_path)
     folder = tmp_path / run.run_id
