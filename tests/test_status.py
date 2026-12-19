@@ -1,5 +1,6 @@
 """Status records: revocation and rescans published after promotion, checked by verify."""
 
+import base64
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -7,6 +8,7 @@ from typing import Any
 
 import pytest
 import yaml
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from typer.testing import CliRunner
 
 from lazaret_ml import approver_keys
@@ -268,6 +270,22 @@ def test_a_rescan_of_other_files_says_nothing_about_these(
     publish(tmp_path, promoted, files=other, rescans=[rescan("modelaudit", "clean")])
     detail = status_check(verify(tmp_path, key, promoted, RESCANNED))[1]
     assert "no trusted rescan by modelaudit of these files" in detail
+
+
+def test_publisher_refuses_malformed_record_signed_by_own_key(
+    tmp_path: Path, promoted: Path
+) -> None:
+    directory = status_dir(promoted)
+    directory.mkdir(parents=True, exist_ok=True)
+    name = status.record_name(1)
+    data = b'{"incomplete":true}'
+    (directory / name).write_bytes(data)
+    raw = approver_keys._raw(GATE_PRIVATE, approver_keys.PRIVATE_PREFIX)
+    signature = Ed25519PrivateKey.from_private_bytes(raw).sign(data)
+    (directory / f"{name}.sig").write_bytes(base64.b64encode(signature))
+    with pytest.raises(status.StatusError, match="cannot read own status record"):
+        publish(tmp_path, promoted, revoke="test")
+    assert {path.name for path in directory.iterdir()} == {name, f"{name}.sig"}
 
 
 def test_rescans_carry_forward_and_a_taken_number_is_skipped(

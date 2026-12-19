@@ -8,7 +8,7 @@ import pytest
 from lazaret_ml import approver_keys
 from lazaret_ml.config import Config
 from lazaret_ml.runs import Check, RunState, Status
-from lazaret_ml.trust.consumer import ConsumerPolicy, PolicyError, load_policy
+from lazaret_ml.trust.consumer import ConsumerPolicy, PolicyError, check, load_policy
 from lazaret_ml.trust.verify import CHECKS, FileReader, Verification, verify_promoted
 from test_promote import config_for, key, passed_run, promote, target
 from test_verify import cli, location, public
@@ -18,6 +18,21 @@ __all__ = ["key"]  # the fixture, used by name
 ANA_PRIVATE, ANA_PUBLIC = approver_keys.generate()
 MALLORY_PRIVATE, MALLORY_PUBLIC = approver_keys.generate()
 ANA_KEYS = {"ana@example.com": ANA_PUBLIC}
+
+
+@pytest.mark.parametrize(
+    "bom",
+    [
+        {"properties": [{"name": "lazaret:warning:scan/example", "value": 1}]},
+        {"properties": [{"name": "lazaret:approval:1:covers", "value": []}]},
+        {"components": ["component"]},
+        {"components": [{"properties": [1]}]},
+    ],
+)
+def test_policy_rejects_invalid_manifest_fields(tmp_path: Path, bom: dict[str, object]) -> None:
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(bom), encoding="utf-8")
+    assert check(ConsumerPolicy(allowed_kinds=["safetensors"]), path)
 
 
 def warned(tmp_path: Path) -> RunState:

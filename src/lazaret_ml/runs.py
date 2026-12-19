@@ -1032,6 +1032,8 @@ class RunStore:
                 f"decision log of {run_id} lost entries: the head names {seq}, "
                 f"the log holds {len(entries)}"
             )
+        if seq < len(entries) - 1:
+            raise RunStateError(f"decision head of {run_id} is more than one entry behind the log")
         if seq:
             line = [ln for ln in lines if ln.strip()][seq - 1]
             if head.get("hash") != hashlib.sha256(line).hexdigest():
