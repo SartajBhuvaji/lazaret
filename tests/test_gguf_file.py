@@ -1,6 +1,8 @@
 """Strict GGUF parsing and the canonical rewrite."""
 
+import io
 import struct
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +16,7 @@ from lazaret_ml.formats.gguf_file import (
     gaps,
     keep_metadata,
     parse,
+    read_tensors,
     verify_canonical,
     write_canonical,
 )
@@ -70,6 +73,40 @@ def test_quants_under_a_nonzero_scale_are_kept() -> None:
     data, cleanup = canonical_data(block, GGML_TYPES[Q8_0])
     assert data == block
     assert cleanup.hidden_blocks == 0
+
+
+def test_rebuild_removes_inert_zip_trailer_and_writes_expected_tensor_bytes(
+    tmp_path: Path,
+) -> None:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("fixture.txt", "ordinary test data")
+    trailer = buffer.getvalue()
+    source = gguf(
+        tmp_path / "source.gguf",
+        [
+            ("f", (1,), F32, struct.pack("<I", 0x7FC00021)),
+            ("q", (32,), Q8_0, struct.pack("<H", 0) + b"\x01" * 32),
+        ],
+        padding=b"\xaa",
+        trailing=trailer,
+    )
+    parsed = parse(source)
+    before = gaps(parsed, source)
+    assert zipfile.is_zipfile(source)
+    assert before.hidden_padding > 0
+    assert before.trailing == len(trailer)
+    output = tmp_path / "canonical.gguf"
+    _, cleanup = write_canonical(parsed, source, output)
+    assert cleanup.hidden_blocks == cleanup.nan_payloads == 1
+    rebuilt = parse(output)
+    assert {tensor.name: raw for tensor, raw in read_tensors(rebuilt, output)} == {
+        "f": struct.pack("<I", 0x7FC00000),
+        "q": bytes(34),
+    }
+    after = gaps(rebuilt, output)
+    assert after.hidden_padding == after.trailing == 0
+    assert not zipfile.is_zipfile(output)
 
 
 def test_q4_1_keeps_its_min_when_the_scale_is_zero() -> None:
