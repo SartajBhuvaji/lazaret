@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Rehearse interrupted S3 promotion, recovery and upload cleanup offline or against a private AWS test bucket.
+
 ## [0.73.0] - 2026-12-19
 
 ### Added
