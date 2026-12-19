@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.70.0] - 2026-12-19
+
 ### Added
 
 - Resume interrupted AWS S3 multipart promotions from saved part receipts after verifying them against S3 and the local file.
