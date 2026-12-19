@@ -31,7 +31,7 @@ exactly one unknown piece. Any other data file fails: there is no check for it.
 | `modelscan` | critical or high findings | medium findings |
 | `modelaudit` | critical findings | warnings |
 | `gguf-radar` | malicious verdicts | suspicious or incomplete verdicts |
-| `fickling` | overtly malicious code, an unsafe import, or a denied ML import in either `from … import …` or plain dotted `import` form | another unsafe-listed import from an ML library, a malformed pickle |
+| `fickling` | overtly malicious code, an unsafe import, or a denied ML import in either `from … import …` or plain dotted `import` form, including recognized model and checkpoint loaders | another unsafe-listed import from an ML library, a malformed pickle |
 | `coverage` | a weight file not read by every check its format needs | a left-out file that was not scanned |
 
 Pickle files need ModelScan, ModelAudit and fickling, safetensors need the header check and ModelAudit,
