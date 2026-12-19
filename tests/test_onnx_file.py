@@ -53,6 +53,16 @@ def check(path: Path, files: dict[str, int] | None = None, name: str = "model.on
     return parsed, onnx_file.inspect(parsed, name, files or {name: path.stat().st_size})
 
 
+def test_onnx_report_counts_errors_beyond_its_display_limit(tmp_path: Path) -> None:
+    nodes = [
+        helper.make_node("NotAnOperator", ["x"], [f"value_{i}"])
+        for i in range(onnx_file.MAX_ERRORS + 3)
+    ]
+    _, report = check(write(tmp_path, model(graph(nodes, initializers=[]))))
+    assert len(report.errors) == onnx_file.MAX_ERRORS + 1
+    assert report.errors[-1] == "+3 more errors"
+
+
 def test_clean_model_passes_and_round_trips(tmp_path: Path) -> None:
     proto = model(doc_string="a model")
     parsed, report = check(write(tmp_path, proto))

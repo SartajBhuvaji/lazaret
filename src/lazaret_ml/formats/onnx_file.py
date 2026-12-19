@@ -16,8 +16,9 @@ and refuses anything it does not understand:
 
 - operator domains: the standard ones (``""``, ``ai.onnx``, ``ai.onnx.ml``) pass;
   ``com.microsoft`` (onnxruntime's built-in contrib ops) is a warning; anything else is
-  a custom op, which needs a native library to run, and fails. So does a node whose
-  domain the model does not import;
+  refused unless it names a function defined by the model. A call to a local function
+  can use its declared domain without a matching model import. The function body is
+  checked using its own imported opsets. Other nodes must use imported domains;
 - operators in a standard domain: each must exist in the ONNX standard at the opset the
   model imports, from a fixed table (``data/onnx_ops.json``, built from the pinned onnx
   by ``scripts/onnx-ops.py``). An operator onnxruntime runs in the standard domain
@@ -540,10 +541,13 @@ class Report:
     unused: list[str] = field(default_factory=list)
     hidden: dict[str, int] = field(default_factory=dict)  # external file -> unused bytes
     nodes: int = 0
+    omitted_errors: int = 0
 
     def error(self, text: str) -> None:
         if len(self.errors) < MAX_ERRORS:
             self.errors.append(text)
+        else:
+            self.omitted_errors += 1
 
 
 def _elements(dims: list[int]) -> int:
@@ -840,7 +844,10 @@ def inspect(model: Model, model_path: str, files: Mapping[str, int]) -> Report:
     """Check a decoded model. ``files`` maps each repo path pinned with the model to its
     size; external data may only point at those."""
     try:
-        return _Checker(model, model_path, files).run()
+        report = _Checker(model, model_path, files).run()
+        if report.omitted_errors:
+            report.errors.append(f"+{report.omitted_errors} more errors")
+        return report
     except OnnxError as exc:
         report = Report()
         report.error(str(exc))

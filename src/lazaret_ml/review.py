@@ -27,7 +27,6 @@ from pydantic import BaseModel, Field, ValidationError
 from lazaret_ml.config import Config, Secrets
 
 KEY_NAME = "REVIEW_MODEL_API_KEY"
-MAX_CODE_CHARS = 600_000
 MAX_TOKENS = 16_000
 TIMEOUT_SECONDS = 600.0
 FALLBACK_BETA = "server-side-fallback-2026-07-01"

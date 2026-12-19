@@ -27,6 +27,7 @@ from typing import Any
 
 MAX_HEADER_BYTES = 100 * 1024 * 1024
 MAX_TENSORS = 1_000_000
+MAX_DIMS = 32
 MAX_INDEX_BYTES = 50 * 1024 * 1024
 MAX_ERRORS = 10
 FLOAT_BYTES = {"F64": 8, "F32": 4, "F16": 2, "BF16": 2}
@@ -157,6 +158,9 @@ def check_header(header: dict[str, Any], data_size: int, errors: list[str]) -> l
         dtype, shape, offsets = entry["dtype"], entry["shape"], entry["data_offsets"]
         if not isinstance(dtype, str) or dtype not in DTYPE_BITS:
             errors.append(f"{label}: unknown dtype {str(dtype)[:20]!r}")
+            continue
+        if isinstance(shape, list) and len(shape) > MAX_DIMS:
+            errors.append(f"{label}: more than {MAX_DIMS} dimensions")
             continue
         if not isinstance(shape, list) or not all(type(d) is int and d >= 0 for d in shape):
             errors.append(f"{label}: shape must be a list of non-negative integers")
