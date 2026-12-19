@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.73.7] - 2026-12-19
+
 ### Fixed
 
 - Flag concentrated matrix changes without requiring peer layers, and apply pickle import rules to plain dotted imports.
