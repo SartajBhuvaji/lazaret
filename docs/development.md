@@ -18,6 +18,65 @@ key made for the test, and `verify`, which must then fail once a promoted byte c
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for branches, PR labels and releases, and
 [SECURITY.md](../SECURITY.md) to report a bypass.
 
+## S3 acceptance test
+
+The regular suite exercises S3 recovery with an in-memory store. Run
+`python -m pytest tests/test_s3_acceptance.py tests/test_s3_live_guards.py`
+for the offline scenario and the checks on live test setup and teardown.
+
+The live test is separate and incurs AWS charges. Use a dedicated private
+S3 Standard test bucket with versioning enabled, all four public access
+blocks on and Object Lock off. Never use the trusted model bucket. For a
+new bucket, [allow 15 minutes for versioning to propagate](https://docs.aws.amazon.com/AmazonS3/latest/userguide/manage-versioning-examples.html).
+Use temporary credentials with permission to inspect these settings, list
+objects, versions, uploads and parts, upload and read files, abort multipart
+uploads and delete individual object versions in the test prefix.
+
+For profiles created by `aws login`, install the [AWS CRT dependency for
+Boto3](https://docs.aws.amazon.com/sdkref/latest/guide/feature-login-credentials.html)
+with `python -m pip install 'boto3[crt]'`. Run the test from a development
+environment with a configured AWS profile.
+
+```sh
+AWS_PROFILE=lazaret-test AWS_DEFAULT_REGION=us-east-1 \
+LAZARET_S3_TEST_BUCKET=your-private-test-bucket LAZARET_S3_LIVE=1 \
+python -m pytest -s tests/s3_live.py
+```
+
+The test uses a disposable signing key and 16 MiB of synthetic weights.
+It lowers the part threshold to exercise adaptive sizing with two parts,
+then stops the publisher process after the first receipt. It checks that
+only the second part is resent, refuses an overwrite, and finishes the
+signed plan after removing staging and quarantine. A separate interrupted
+upload survives a fresh cleanup pass. Advancing only the test clock makes
+it eligible for automatic cleanup. The consumer downloads and verifies
+the signed result. Model detection and production retention policies
+are outside this test's scope.
+
+Expect about 26 MiB of uploads and 16 MiB of downloads plus metadata
+without retries. The test prints a random `lazaret-acceptance/` prefix.
+It removes test versions and unfinished uploads under that prefix and
+checks that it is empty. If the parent process is killed, inspect the
+printed prefix for leftovers. The test leaves the bucket and its settings
+unchanged.
+
+### Live acceptance result
+
+The test passed against a temporary private, versioned S3 Standard bucket
+in Ohio (`us-east-2`) using the v0.73.0 implementation. After the publisher
+exited, the retry sent only the second part. S3 refused a duplicate write.
+After staging and quarantine were removed, promotion finished with the
+original signed plan and the consumer verified the downloaded files.
+
+Cleanup left a fresh multipart upload alone and aborted it after the test
+clock advanced. The runner checked the expected object versions and found
+no remaining multipart uploads. Teardown removed the test object versions,
+verified the prefix was empty, and successfully deleted the temporary bucket.
+
+The run used 16 MiB of synthetic weights and a lowered part-count threshold.
+Multi-terabyte transfers and production Object Lock policies were outside
+the scope of this run. Estimated S3 charges were under one cent.
+
 ## Layout
 
 | Path | Contents |
