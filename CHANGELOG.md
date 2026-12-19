@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.73.10] - 2026-12-19
+
 ### Fixed
 
 - Require an AWS S3 write-once bucket policy even when Object Lock is disabled.
