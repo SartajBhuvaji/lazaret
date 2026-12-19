@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.73.6] - 2026-12-19
+
 ### Fixed
 
 - Check full executable paths during GPU serving and use the monitored gVisor runtime for the egress proxy.
