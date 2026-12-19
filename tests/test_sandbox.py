@@ -100,6 +100,8 @@ class FakeDocker:
             return Completed(0, RUNSC_VERSION, "")
         if key == "image":
             return Completed(0, "sha256:" + "ab" * 32 + "\n", "")
+        if key == "start" and argv[-1].endswith("-proxy"):
+            assert FakeMonitor.instances[-1].running
         if key == "run":
             cidfile = next(a for a in argv if a.startswith("--cidfile="))
             Path(cidfile.removeprefix("--cidfile=")).write_text(CID + "\n", encoding="utf-8")
@@ -274,7 +276,7 @@ def test_egress_task_goes_through_the_proxy(tmp_path: Path) -> None:
     assert "--network=bridge" in docker.find("create")
     assert any(a.endswith(":/etc/resolv.conf:ro") for a in docker.find("create"))
     assert ["docker", "network", "connect", net, proxy] in docker.calls
-    assert "--runtime=runsc" in docker.find("create")  # the proxy is not monitored
+    assert "--runtime=runsc-monitor" in docker.find("create")
     assert "--runtime=runsc-monitor" in docker.find("run")
     assert output.proxy_address == "172.18.0.2:3128"
     assert docker.find("create")[-1] == "lazaret_ml.sandbox.proxy"

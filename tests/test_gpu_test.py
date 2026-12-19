@@ -250,7 +250,10 @@ def test_empty_answers_warn_and_odd_programs_fail(tmp_path: Path) -> None:
     found = gpu(tmp_path, run, FakeHost(result=odd))
     assert found["prompts"][0] is Status.WARNING
     assert "empty answer to prompt(s) 2" in found["prompts"][1]
-    assert found["activity"] == (Status.FAILED, "unexpected program(s) ran in the container: curl")
+    assert found["activity"] == (
+        Status.FAILED,
+        "unexpected program(s) ran in the container: '/bin/curl'",
+    )
     assert run.step("gpu-test").status is Status.FAILED
 
 
@@ -726,15 +729,31 @@ def test_a_program_only_the_host_saw_fails(tmp_path: Path) -> None:
     found = gpu(tmp_path, ready_run(tmp_path), host)
     assert found["activity"] == (
         Status.FAILED,
-        "unexpected program(s) ran in the container: miner",
+        "unexpected program(s) ran in the container: '/scratch/miner'",
     )
+
+
+def test_expected_program_name_outside_image_directories_fails(tmp_path: Path) -> None:
+    found = gpu(tmp_path, ready_run(tmp_path), FakeHost(watched=[*WATCHED, "/scratch/gcc"]))
+    assert found["activity"][0] is Status.FAILED
+    assert "/scratch/gcc" in found["activity"][1]
+
+
+def test_gpu_activity_includes_full_paths_and_sampled_arguments(tmp_path: Path) -> None:
+    result = {**GOOD, "observed_argv": ["/usr/bin/python3: ['python3', '/job/harness.py']"]}
+    found = gpu(tmp_path, ready_run(tmp_path), FakeHost(result=result))
+    assert found["activity"][0] is Status.PASSED
+    assert "/usr/bin/python3" in found["activity"][1]
+    assert "/job/harness.py" in found["activity"][1]
 
 
 def test_a_clean_run_says_it_was_watched_from_the_host(tmp_path: Path) -> None:
     host = FakeHost()
     found = gpu(tmp_path, ready_run(tmp_path), host)
     assert found["activity"][0] is Status.PASSED
-    assert "watched from the host: ptxas, python3, python3.12, uname" in found["activity"][1]
+    assert "watched from the host" in found["activity"][1]
+    for path in [*WATCHED, "/usr/bin/python3.12"]:
+        assert path in found["activity"][1]
     # The monitor ran around the container, which was removed afterwards.
     order = [c for c in host.commands if "bpftrace -e" in c or "run -d" in c or "kill -INT" in c]
     assert ["bpftrace" in order[0], "run -d" in order[1], "kill -INT 4242" in order[2]] == [
