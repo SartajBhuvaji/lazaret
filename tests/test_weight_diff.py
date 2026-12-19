@@ -305,6 +305,24 @@ def test_role_takes_out_the_layer_number() -> None:
     assert role("model.layers.12.mlp.down_proj.weight") == "model.layers.#.mlp.down_proj.weight"
 
 
+@pytest.mark.parametrize("shares", [[0.5, 0.05], [0.5] * 5])
+def test_absolute_matrix_concentration_warns_without_peer_outlier(shares: list[float]) -> None:
+    tensors = per_layer([0.07] * len(shares))
+    for metrics, share in zip(tensors.values(), shares, strict=True):
+        metrics[3] = share
+    found = changes(result_for(tensors))
+    assert found.status is Status.WARNING
+    assert "50% concentration threshold" in found.detail
+
+
+def test_absolute_matrix_concentration_ignores_unchanged_and_below_threshold() -> None:
+    tensors = per_layer([0, 0.07])
+    first, second = tensors.values()
+    first[3] = 0.8
+    second[3] = 0.49
+    assert changes(result_for(tensors)).status is Status.PASSED
+
+
 # -- the step ---------------------------------------------------------------------------
 
 

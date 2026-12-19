@@ -475,6 +475,7 @@ GADGETS = frozenset(
         "numpy.load",
         "numpy.lib.npyio.load",
         "torch.jit.unsupported_tensor_ops.execWrapper",
+        "torch.jit.load",
         "torch._inductor.codecache.compile_file",
         "torch.utils.collect_env.run",
         "torch.utils.bottleneck.__main__.",
@@ -486,14 +487,21 @@ GADGETS = frozenset(
 # fickling calls every call in a pickle unsafe, so these are notes at its lower levels.
 _NOISY = frozenset({"OvertlyBadEval", "UnusedVariables"})
 _FROM_IMPORT = re.compile(r"from ([A-Za-z_][\w.]*) import ([A-Za-z_][\w.]*)")
+_PLAIN_IMPORT = re.compile(r"import ([A-Za-z_][\w.]*)")
 
 
 def is_gadget(trigger: str) -> bool:
     found = _FROM_IMPORT.match(trigger)
-    if not found:
-        return False
-    name = f"{found.group(1)}.{found.group(2)}"
-    return name in GADGETS or any(g.endswith(".") and name.startswith(g) for g in GADGETS)
+    if found:
+        name = f"{found.group(1)}.{found.group(2)}"
+    else:
+        found = _PLAIN_IMPORT.match(trigger)
+        if not found:
+            return False
+        name = found.group(1)
+    return name in GADGETS or any(
+        g.endswith(".") and (name == g[:-1] or name.startswith(g)) for g in GADGETS
+    )
 
 
 class Fickling:

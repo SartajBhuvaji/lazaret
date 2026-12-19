@@ -116,7 +116,10 @@ container with quarantine read-only. Then `base/` is deleted.
   and over 4 times the median of the same matrix elsewhere): ROME-style model edits plant
   a fact or a trigger as a rank-one change to one layer, while a fine-tune spreads its
   change over many directions. Tensors not in the base, shape changes other than a
-  resized vocabulary, and NaN or infinite values are warnings too.
+  resized vocabulary, and NaN or infinite values are warnings too. A changed
+  matrix also warrants review when one direction accounts for at least 50%
+  of its change energy, even if comparable layers are absent. This threshold
+  is a review heuristic. It can flag legitimate low-rank updates.
 - When the diff cannot apply, the step records "not applicable" and why, as a warning that
   needs sign-off. That covers: no base model named, several (a merge), a base that is
   missing, unreadable or not trusted by policy, GGUF or pickle weights, PEFT adapters, pre-quantised weights, and

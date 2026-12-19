@@ -72,6 +72,7 @@ MIN_LAYERS = 4
 # matrix in other layers, and at least this share of the change.
 CONCENTRATION_FACTOR = 4.0
 MIN_SHARE = 0.3
+ABSOLUTE_SHARE = 0.5
 _LAYER = re.compile(r"\.(\d+)\.")
 _VOCAB = re.compile(r"(embed|wte|lm_head|word_embeddings|output)", re.IGNORECASE)
 
@@ -539,6 +540,20 @@ def changes(result: dict[str, Any]) -> _Outcome:
         problems.append(
             f"{len(focused)} matrix change(s) concentrated in one direction, unlike the same "
             "matrix in other layers (a rank-one edit?): " + "; ".join(focused[:SHOWN])
+        )
+    absolute = [
+        f"{name[:80]} ({share:.0%} in one direction)"
+        for name, (rel, _cos, ndim, share) in sorted(tensors.items())
+        if ndim >= 2
+        and rel is not None
+        and rel > 0
+        and share is not None
+        and share >= ABSOLUTE_SHARE
+    ]
+    if absolute:
+        problems.append(
+            f"{len(absolute)} matrix change(s) meet the 50% concentration threshold: "
+            + "; ".join(absolute[:SHOWN])
         )
     rels = [v[0] for v in tensors.values() if v[0] is not None]
     if problems:
