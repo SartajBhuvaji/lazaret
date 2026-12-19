@@ -30,8 +30,8 @@ no network and quarantine mounted read-only. Checks:
 - ``activity``: what gVisor saw in each container. A scanner may run only the programs
   its adapter lists; anything else, any connection, or a write outside quarantine and
   /tmp fails (an unnamed temporary file opened on /tmp itself is allowed). A blind monitor fails.
-- ``detonation`` (with ``scan.detonate_pickles``, remote sandbox only): every pickle is
-  loaded for real, one container each (see :mod:`lazaret_ml.worker.detonate`). Anything
+- ``detonation`` (with ``scan.detonate_pickles``, remote sandbox only): attempt bounded
+  loads of recognized pickle streams, one container per file. Anything
   gVisor or the audit hook saw it do fails, as does a load that never reported back. A
   pickle that could not be loaded to the end, with nothing seen, is a warning.
 
@@ -797,7 +797,7 @@ def _run_scanner(
 def _detonate(
     files: list[PinnedFile], sandbox: Sandbox, quarantine: Path, seconds: int
 ) -> _Outcome:
-    """Load each pickle for real, one container each, and judge what was seen."""
+    """Attempt bounded loads of recognized pickle streams and judge what was seen."""
     paths = [
         f.path for f in files if f.kind == "pytorch-pickle" or f.path.endswith(PICKLE_SUFFIXES)
     ]

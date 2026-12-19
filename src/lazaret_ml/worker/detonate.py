@@ -26,6 +26,7 @@ from __future__ import annotations
 import io
 import os
 import pickle
+import pickletools
 import signal
 import sys
 import sysconfig
@@ -210,14 +211,23 @@ class Loader(pickle.Unpickler):
         return Stub()
 
 
+_LEGACY_START = frozenset(
+    op.code.encode("latin-1") for op in pickletools.opcodes if op.proto <= 1 and op.name != "STOP"
+)
+
+
 def pickles_in(path: Path) -> list[tuple[str, bytes]]:
     """The pickles in a file: each ``.pkl`` in a zip (PyTorch), or the file itself."""
     data = path.read_bytes()
     if zipfile.is_zipfile(io.BytesIO(data)):
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            names = [n for n in archive.namelist() if n.endswith(".pkl")][:MAX_PICKLES]
-            return [(n, archive.read(n)) for n in names]
-    if data[:1] == b"\x80" or data[:1] in (b"(", b"]", b"}", b"c"):
+            members = [member for member in archive.infolist() if member.filename.endswith(".pkl")]
+            if len(members) > MAX_PICKLES:
+                raise ValueError(f"archive contains more than {MAX_PICKLES} pickle members")
+            return [(member.filename, archive.read(member)) for member in members]
+    if data.startswith(b"GGUF"):
+        return []
+    if data[:1] == b"\x80" or data[:1] in _LEGACY_START:
         return [(path.name, data)]
     return []
 
@@ -229,6 +239,8 @@ def _load_all(data: bytes, globals_seen: list[str]) -> tuple[int, str | None]:
     while stream.tell() < len(data) and loaded < MAX_PICKLES:
         try:
             Loader(stream, globals_seen).load()
+        except TimeoutError as exc:
+            return loaded, f"TimeoutError: {str(exc)[:200]}"
         except Exception as exc:
             if loaded:  # what follows the pickles is raw tensor data
                 return loaded, None
@@ -255,10 +267,10 @@ def _set_alarm(seconds: int) -> None:
 
 
 def detonate(path: Path, seconds: int) -> dict[str, Any]:
-    """Load every pickle in ``path`` for real and report what happened."""
+    """Load recognized pickle streams with stubs and report observed behavior."""
     try:
         found = pickles_in(path)
-    except (OSError, zipfile.BadZipFile) as exc:
+    except (OSError, ValueError, zipfile.BadZipFile) as exc:
         return {"ok": False, "error": f"cannot read the file: {exc}"[:300]}
     if not found:
         return {"ok": True, "pickles": [], "events": [], "note": "not a pickle"}
