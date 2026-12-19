@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import shutil
 import time
 from collections.abc import Callable, Iterable
@@ -345,7 +344,13 @@ ERROR_VERDICTS = frozenset({"error", "blocked+error", "flagged+error"})
 def scanner_verdicts(run: RunState) -> dict[str, str]:
     found: dict[str, str] = {}
     checks = {c.name: c for c in run.step("scan").checks}
-    coverage = checks["coverage"].detail if "coverage" in checks else ""
+    coverage = checks.get("coverage")
+    skipped: set[str] = set()
+    if coverage is not None and coverage.status is Status.FAILED:
+        for item in coverage.items:
+            _, marker, names = item.rpartition(" (not read by ")
+            if marker and names.endswith(")"):
+                skipped.update(names[:-1].split(", "))
     for scanner in SCANNERS:
         check = checks.get(scanner.name)
         held = check.reasons() if check is not None else []
@@ -367,7 +372,7 @@ def scanner_verdicts(run: RunState) -> dict[str, str]:
             found[scanner.name] = "blocked"
         elif check.status is Status.WARNING:
             found[scanner.name] = "flagged"
-        elif re.search(rf"not read by [^)]*\b{re.escape(scanner.name)}\b", coverage):
+        elif scanner.name in skipped:
             found[scanner.name] = "skipped"
         else:
             found[scanner.name] = "passed"

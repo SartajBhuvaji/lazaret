@@ -16,6 +16,7 @@ from lazaret_ml.hub.client import HubError
 from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import Check, Mode, Reason, Status, new_run
 from lazaret_ml.steps.resolve import run_resolve
+from lazaret_ml.steps.tokenizer_check import check_tokenizer
 
 
 @pytest.fixture(scope="module")
@@ -127,6 +128,18 @@ def resolve_sample(written: Path, sample_id: str) -> dict[str, tuple[Status, str
 def test_resolve_flags_the_new_account(written: Path) -> None:
     assert resolve_sample(written, "namespace-new-account")["author"][0] is Status.WARNING
     assert resolve_sample(written, "clean-safetensors-chatml")["author"][0] is Status.PASSED
+
+
+def test_corpus_special_token_phrase_requires_review(written: Path, tmp_path: Path) -> None:
+    hub = harness.LocalHub(written / "special-token-phrase", NOW)
+    config = harness.bench_config(CONFIG)
+    run = new_run(parse_model_ref(hub.repo_id), Mode.NORMAL)
+    run_resolve(run, config, Secrets(), hub, now=NOW)
+    harness.copy_into_quarantine(run, config, hub, tmp_path)
+    outcome = check_tokenizer(run, hub, tmp_path)
+    assert hub.meta["defence"] == "flag"
+    assert outcome.status is Status.WARNING
+    assert "unusual special token text" in outcome.detail
 
 
 def test_resolve_flags_the_remote_code(written: Path) -> None:
@@ -404,7 +417,11 @@ def test_scanner_verdicts() -> None:
         Check(
             name="coverage",
             status=Status.FAILED,
-            detail="not fully scanned: training_args.bin (not read by modelscan)",
+            detail="summary wording can change independently of the items",
+            items=[
+                *(f"weight-{i}.bin (not read by modelaudit)" for i in range(5)),
+                "training_args.bin (not read by modelscan)",
+            ],
         ),
     ]
     assert harness.scanner_verdicts(run) == {

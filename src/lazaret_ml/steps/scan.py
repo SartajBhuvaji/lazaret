@@ -968,7 +968,10 @@ def _coverage(run: RunState, files: list[PinnedFile], covered: dict[str, set[str
     )
     if gaps:
         return _Outcome(
-            Status.FAILED, "not fully scanned: " + "; ".join(gaps[:SHOWN]), reason=Reason.COVERAGE
+            Status.FAILED,
+            "not fully scanned: " + listed(gaps),
+            items=gaps,
+            reason=Reason.COVERAGE,
         )
     detail = f"{weights} weight file(s) fully scanned"
     if not_scanned:
