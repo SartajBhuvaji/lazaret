@@ -58,6 +58,11 @@ def _decode(value: object) -> bytes:
     return base64.b64decode(value, validate=True)
 
 
+def pae(body: bytes) -> bytes:
+    """DSSE pre-authentication encoding for the in-toto payload type."""
+    return f"DSSEv1 {len(MEDIA)} {MEDIA} {len(body)} ".encode("ascii") + body
+
+
 def _signed(envelope: Path, key: Path) -> dict[str, Any]:
     outer = _json(_read(envelope))
     if outer.get("payloadType") != MEDIA:
@@ -73,9 +78,8 @@ def _signed(envelope: Path, key: Path) -> dict[str, Any]:
     if not isinstance(public, Ed25519PublicKey):
         raise ValueError("expected an Ed25519 public key")
     body = _decode(outer.get("payload"))
-    prefix = f"DSSEv1 {len(MEDIA)} {MEDIA} {len(body)} ".encode("ascii")
     try:
-        public.verify(_decode(signatures[0].get("sig")), prefix + body)
+        public.verify(_decode(signatures[0].get("sig")), pae(body))
     except InvalidSignature:
         raise ValueError("invalid DSSE signature") from None
     return _json(body)

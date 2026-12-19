@@ -702,6 +702,28 @@ def reject(
     _report(run, settings, json_out)
 
 
+@app.command("rehearse-vsa")
+def rehearse_vsa(
+    folder: Annotated[Path, typer.Argument(help="Local promoted revision folder.")],
+    artifact: Annotated[str, typer.Option(help="Provenance subject relative to model/.")],
+    publisher_key: Annotated[Path, typer.Option(help="Trusted promotion public key.")],
+    policy: Annotated[Path, typer.Option(help="Independent consumer policy in JSON.")],
+    out: Annotated[Path, typer.Option(help="New directory for the test summary and public key.")],
+    json_out: JsonOption = False,
+) -> None:
+    """Verify a local promotion and sign a Build L1 summary with a disposable test key."""
+    from lazaret_ml.trust.rehearsal import rehearse
+
+    try:
+        result = rehearse(folder, artifact, publisher_key, policy, out)
+    except (ValueError, OSError, VerifyError) as exc:
+        _fail(f"Cannot issue test summary: {exc}", json_out)
+    if json_out:
+        _print_json(result)
+    else:
+        typer.echo(f"Signed test summary for {result['resource']} in {out}")
+
+
 @app.command("verify-vsa")
 def verify_vsa(
     artifact: Annotated[Path, typer.Argument(help="Exact local file named in the statement.")],
