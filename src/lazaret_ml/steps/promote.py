@@ -145,6 +145,17 @@ def run_promote(
         if store is not None:
             store.release_publication(run, reason)
 
+    def open_bucket() -> Bucket:
+        target = bucket_factory(config.storage, secrets)
+        if (
+            isinstance(target, S3Bucket)
+            and config.storage.provider == "aws"
+            and store
+            and store.keyed
+        ):
+            target.uploads = Uploads(store, run.run_id, config.storage.region)
+        return target
+
     prefix = f"{run.source.repo_id}/{run.source.commit}/"
     plan = run.publication
     # A retry finishes a plan saved by an earlier call; a fresh plan is made by this one.
@@ -154,16 +165,31 @@ def run_promote(
     replacing: AbandonedPublication | None = None
     in_bucket: set[str] = set()
     reuse: dict[str, bytes] = {}
+    restore: Callable[[str, Path], str] | None = None
     bucket: Bucket | None = None
     if plan is not None:
         # A retry: the signed files of the first attempt, never new ones, since the bucket
         # may already hold some of them and promoted objects are never replaced.
         try:
-            bucket = bucket_factory(config.storage, secrets)
+            bucket = open_bucket()
             in_bucket, lost = _restore_bundle(run, plan, quarantine, stage, bucket, prefix)
         except BucketError as exc:
             record("files", _Outcome(Status.FAILED, f"cannot check the first attempt: {exc}"))
             not_run("the first attempt could not be checked")
+            return
+        model_keys = {f"{MODEL_DIR}/{name}" for name, _ in promoted_files(run)}
+        missing_models = [name for name in lost if name in model_keys]
+        if missing_models:
+            record(
+                "files",
+                _Outcome(
+                    Status.FAILED,
+                    "no complete copy of "
+                    + _listed(missing_models)
+                    + " in staging, quarantine or the bucket. Restore the original bytes before retrying",
+                ),
+            )
+            not_run("model files are missing")
             return
         if lost and not new_attempt:
             record(
@@ -227,6 +253,7 @@ def run_promote(
             replacing = AbandonedPublication(
                 plan=plan, at=now or datetime.now(UTC), lost=lost, kept=sorted(in_bucket)
             )
+            restore = _restore_from_bucket(bucket, prefix, plan, in_bucket)
             plan = None
             in_bucket = set()
         else:
@@ -241,7 +268,7 @@ def run_promote(
         give_back("nothing was signed")
         return
     if plan is None:
-        plan = _make_bundle(run, config, secrets, quarantine, stage, now, record, reuse)
+        plan = _make_bundle(run, config, secrets, quarantine, stage, now, record, reuse, restore)
         if plan is None:
             staged = results["files"].status is not Status.FAILED
             not_run("not signed" if staged else "the files could not be staged")
@@ -270,14 +297,7 @@ def run_promote(
     written = kept = 0
     attempting: str | None = None
     try:
-        bucket = bucket or bucket_factory(config.storage, secrets)
-        if (
-            isinstance(bucket, S3Bucket)
-            and config.storage.provider == "aws"
-            and store
-            and store.keyed
-        ):
-            bucket.uploads = Uploads(store, run.run_id, config.storage.region)
+        bucket = bucket or open_bucket()
         described = bucket.describe()
         # The marker is checked first: one from this very plan means an earlier attempt
         # finished but its acknowledgement was lost; any other means another promotion.
@@ -408,6 +428,22 @@ def _marker_bytes(run: RunState, objects: dict[str, str]) -> bytes:
     return (json.dumps(data, indent=2) + "\n").encode("utf-8")
 
 
+def _restore_from_bucket(
+    bucket: Bucket, prefix: str, plan: PublicationPlan, available: set[str]
+) -> Callable[[str, Path], str]:
+    """Only an explicit new signing attempt needs model bytes back on disk."""
+
+    def fetch(name: str, target: Path) -> str:
+        key = f"{MODEL_DIR}/{name}"
+        if key not in available:
+            raise BucketError(f"no verified bucket copy of {key}")
+        digest = plan.objects[key]
+        bucket.get(prefix + key, target, digest)
+        return digest
+
+    return fetch
+
+
 def _make_bundle(
     run: RunState,
     config: Config,
@@ -417,6 +453,7 @@ def _make_bundle(
     now: datetime | None,
     record: Callable[[str, _Outcome], None],
     reuse: dict[str, bytes] | None = None,
+    restore: Callable[[str, Path], str] | None = None,
 ) -> PublicationPlan | None:
     """Stage the files, write the manifest and provenance, sign, and write the marker.
     Returns the upload plan, or None after recording why it could not. ``reuse``: the
@@ -425,7 +462,7 @@ def _make_bundle(
     reuse = reuse or {}
     shutil.rmtree(stage, ignore_errors=True)
     model_dir = stage / MODEL_DIR
-    files, problems = stage_files(run, quarantine, model_dir)
+    files, problems = stage_files(run, quarantine, model_dir, restore)
     if problems:
         record("files", _Outcome(Status.FAILED, _listed(problems)))
         return None
@@ -535,7 +572,10 @@ def promoted_files(run: RunState) -> list[tuple[str, str]]:
 
 
 def stage_files(
-    run: RunState, quarantine: Path, model_dir: Path
+    run: RunState,
+    quarantine: Path,
+    model_dir: Path,
+    restore: Callable[[str, Path], str] | None = None,
 ) -> tuple[list[manifest.PromotedFile], list[str]]:
     pinned = {f.path: f for f in run.files}
     rebuilt = {r.path: r for r in run.rebuilt}
@@ -549,7 +589,10 @@ def stage_files(
             continue
         target = model_dir / path
         try:
-            sha256 = copy_file(quarantine, source, target)
+            if restore and not (quarantine / source).exists():
+                sha256 = restore(path, target)
+            else:
+                sha256 = copy_file(quarantine, source, target)
         except (OSError, BucketError) as exc:
             problems.append(f"{path}: cannot be copied: {exc}")
             continue
