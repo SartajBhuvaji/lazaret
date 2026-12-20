@@ -179,7 +179,7 @@ class Backend:
 
 def _silu(x: np.ndarray) -> np.ndarray:
     with np.errstate(over="ignore", invalid="ignore"):
-        return x / (1.0 + np.exp(-x))
+        return np.asarray(x / (1.0 + np.exp(-x)), dtype=np.float32)
 
 
 def _rms(x: np.ndarray) -> float:
@@ -195,7 +195,10 @@ def probe(folder: Path, seconds: float, seed: int) -> dict[str, Any]:
     found = units(tensors)
     config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
     quantization = config.get("quantization_config") or {}
-    block = tuple(quantization.get("weight_block_size") or (128, 128))
+    sizes = quantization.get("weight_block_size") or (128, 128)
+    if len(sizes) != 2 or not all(type(n) is int and n > 0 for n in sizes):
+        raise ShardError("invalid weight_block_size in config.json")
+    block = (int(sizes[0]), int(sizes[1]))
     embedding = next((n for n in EMBEDDING if tensors.has(n)), None)
     output = next((n for n in OUTPUT if tensors.has(n)), embedding)
     if embedding is None or output is None:
