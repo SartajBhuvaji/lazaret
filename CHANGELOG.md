@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Compare GGUF models with their safetensors base in the weight diff: names mapped, blocks dequantised, and changes judged against the quantisation noise floor.
+
 ## [0.93.0] - 2026-12-20
 
 ### Added
