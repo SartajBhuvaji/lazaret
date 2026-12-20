@@ -265,12 +265,20 @@ class GpuTestConfig(_Strict):
     # The machine shuts itself down after this, and each stage stops by then.
     max_minutes: int = Field(default=90, ge=10)
     restrict_node_egress: bool = False
+    trusted_local_revisions: list[str] = Field(default_factory=list)
     digitalocean: DigitalOceanGpu = DigitalOceanGpu()
     lambda_cloud: LambdaGpu = LambdaGpu()
     aws: AwsGpu = AwsGpu()
 
     @model_validator(mode="after")
     def _pinned(self) -> GpuTestConfig:
+        if any(
+            not re.fullmatch(r"[^/@\s]+/[^/@\s]+@[0-9a-f]{40}", revision)
+            for revision in self.trusted_local_revisions
+        ):
+            raise ValueError(
+                "gpu_test.trusted_local_revisions entries must be org/model@<commit SHA>"
+            )
         if self.restrict_node_egress and self.provider == "local":
             raise ValueError("gpu_test.restrict_node_egress requires a rented GPU node")
         if self.image is not None and not _PINNED_IMAGE.fullmatch(self.image):

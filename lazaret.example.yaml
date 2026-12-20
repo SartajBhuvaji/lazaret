@@ -55,8 +55,10 @@ weight_diff:
 
 gpu_test:
   # Step 6: none (wait; run `lazaret gpu-test <run-id>` later), local, digitalocean,
-  # lambda or aws. A rented machine is destroyed after the test.
+  # lambda or aws. Each rental is fresh and cleaned up after the attempt.
   provider: none
+  # Local GPU only. Explicitly trusted revisions in org/model@<40-character commit SHA> form.
+  trusted_local_revisions: []
   engine: vllm          # or sglang; the image is pinned by digest unless you set image
   max_minutes: 90       # the machine shuts itself down after this
   # Remote GPU nodes only. Restrict egress after the serving image is pulled.

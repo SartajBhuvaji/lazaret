@@ -14,6 +14,16 @@ may appear only in the host's executable-path log.
 
 ## Before you start
 
+Use a rented GPU provider for untrusted models. Each attempt, including a retry
+of the same run, provisions a fresh VM. Lazaret requests its destruction even if
+the test fails. Check the teardown result and remove the VM manually if provider
+cleanup fails.
+
+Local GPU serving requires explicit trust in the exact model revision. Set
+`gpu_test.provider: local` and add an `org/model@<40-character commit SHA>` entry
+to `gpu_test.trusted_local_revisions` for each independently trusted revision.
+New revisions need their own entries.
+
 For a disposable GPU VM, set `gpu_test.restrict_node_egress: true` to try
 the node firewall. Bootstrap can install packages and pull the pinned image.
 After staging, Lazaret applies an [nftables policy](https://www.netfilter.org/projects/nftables/manpage.html)

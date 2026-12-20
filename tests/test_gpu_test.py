@@ -4,6 +4,7 @@ import json
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
+from fakes import COMMIT
 from lazaret_ml.config import GPU_IMAGES, Config, GpuTestConfig, Secrets
 from lazaret_ml.gpu import harness
 from lazaret_ml.gpu.machine import (
@@ -32,7 +34,7 @@ from lazaret_ml.gpu.machine import (
 from lazaret_ml.providers.aws import DLAMI_PARAMETER, Ec2Machines
 from lazaret_ml.providers.digitalocean import Droplets
 from lazaret_ml.providers.lambdalabs import LambdaInstances
-from lazaret_ml.runs import RunState, Status
+from lazaret_ml.runs import Reason, RunState, Status
 from lazaret_ml.sandbox.docker import Completed
 from lazaret_ml.steps import gpu_test as step_module
 from lazaret_ml.steps.gpu_test import SESSIONS_FILE, run_gpu_test
@@ -131,7 +133,8 @@ class FakeHost:
 def gpu_config(tmp_path: Path, provider: str = "local", **extra: Any) -> Config:
     config = config_for(tmp_path, None)
     data = config.model_dump(mode="json")
-    data["gpu_test"] = {"provider": provider, **extra}
+    trusted = [f"org/model@{COMMIT}"] if provider == "local" else []
+    data["gpu_test"] = {"provider": provider, "trusted_local_revisions": trusted, **extra}
     return Config.model_validate(data)
 
 
@@ -183,6 +186,34 @@ def test_a_clean_model_passes_on_this_machine(tmp_path: Path) -> None:
     assert found["activity"][0] is Status.PASSED
     assert found["teardown"] == (Status.PASSED, "nothing to tear down: ran on this machine")
     assert not (tmp_path / "runs" / SESSIONS_FILE).exists()  # local runs are not logged
+
+
+@pytest.mark.parametrize("trusted", [[], ["org/model@" + "f" * 40], [f"org/other@{COMMIT}"]])
+def test_local_gpu_refuses_untrusted_revisions(tmp_path: Path, trusted: list[str]) -> None:
+    run = ready_run(tmp_path)
+
+    def unexpected_host(folder: Path) -> FakeHost:
+        pytest.fail("untrusted model reached the local host")
+
+    run_gpu_test(
+        run,
+        gpu_config(tmp_path, trusted_local_revisions=trusted),
+        Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "runs",
+        local_host=unexpected_host,
+    )
+    step = run.step("gpu-test")
+    assert step.status is Status.FAILED
+    assert step.checks[0].name == "machine"
+    assert step.checks[0].reason is Reason.SETUP
+    assert run.executions["gpu-test"].status == "not-run"
+
+
+@pytest.mark.parametrize("revision", ["org/model", "org/model@main", "org/model@abc123"])
+def test_local_gpu_trust_requires_an_exact_commit(revision: str) -> None:
+    with pytest.raises(ValidationError, match="trusted_local_revisions"):
+        GpuTestConfig(provider="local", trusted_local_revisions=[revision])
 
 
 def test_no_provider_leaves_the_step_waiting(tmp_path: Path) -> None:
@@ -351,7 +382,7 @@ class FakeMachines:
         if self.create_error:
             raise RuntimeError("quota exceeded")
         self.created.append((name, user_data))
-        return "42"
+        return str(41 + len(self.created))
 
     def address(self, machine_id: str) -> str | None:
         return "203.0.113.7"
@@ -384,6 +415,32 @@ def test_a_rented_machine_is_destroyed_even_when_the_test_fails() -> None:
     assert cloud["ssh_pwauth"] is False
     assert "ssh_genkeytypes" not in cloud  # cloud-init rejects an empty list
     assert "shutdown -h +30" in cloud["write_files"][0]["content"]
+
+
+def test_a_gpu_retry_rents_a_new_machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    machines = FakeMachines()
+    run = ready_run(tmp_path)
+    config = gpu_config(tmp_path, "digitalocean")
+    monkeypatch.setattr(
+        step_module, "rented", partial(rented, run=fake_keygen, sleep=lambda s: None)
+    )
+    monkeypatch.setattr(
+        step_module,
+        "run_session",
+        lambda host, files, job, session: run_session(FakeHost(), files, job, session),
+    )
+    for machine_id in ("42", "43"):
+        run_gpu_test(
+            run,
+            config,
+            Secrets(),
+            tmp_path / "quarantine",
+            tmp_path / "runs",
+            machines=lambda config, secrets: machines,
+        )
+        assert checks(run)["teardown"] == (Status.PASSED, f"machine {machine_id} destroyed")
+    assert len(machines.created) == 2
+    assert machines.destroyed == ["42", "43"]
 
 
 def test_a_machine_that_cannot_be_destroyed_is_reported() -> None:
