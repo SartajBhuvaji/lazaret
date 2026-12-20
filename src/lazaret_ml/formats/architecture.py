@@ -17,6 +17,25 @@ FAMILIES = {
     "gemma2": "Gemma2",
     "bert": "Bert",
     "gpt2": "GPT2",
+    "chatglm": "ChatGLM",
+    "glm": "Glm",
+    "glm4": "Glm4",
+}
+REVIEW_FAMILIES = {
+    "glm4_moe": "Glm4Moe",
+    "glm4_moe_lite": "Glm4MoeLite",
+    "glm4v": "Glm4v",
+    "glm4v_moe": "Glm4vMoe",
+    "qwen2_moe": "Qwen2Moe",
+    "qwen3_moe": "Qwen3Moe",
+    "qwen2_vl": "Qwen2VL",
+    "qwen2_5_vl": "Qwen2_5_VL",
+    "qwen3_vl": "Qwen3VL",
+    "qwen3_vl_moe": "Qwen3VLMoe",
+    "kimi_k2": "KimiK2",
+    "kimi_linear": "KimiLinear",
+    "minimax_text_01": "MiniMaxText01",
+    "minimax_m1": "MiniMaxM1",
 }
 MAX_LAYERS = 4096
 MAX_CONFIG = 2 * 1024 * 1024
@@ -42,7 +61,7 @@ def _flag(config: Config, key: str, default: bool = False) -> bool:
     return value
 
 
-def _decoder(c: Config, model: str, h: int, heads: int) -> dict[str, Shape]:
+def _attention_widths(c: Config, h: int, heads: int) -> tuple[int, int]:
     kv = _dim(c, "num_key_value_heads", heads)
     if heads % kv:
         raise Invalid("num_attention_heads must be divisible by num_key_value_heads")
@@ -52,6 +71,11 @@ def _decoder(c: Config, model: str, h: int, heads: int) -> dict[str, Shape]:
         dim = h // heads
     else:
         dim = _dim(c, "head_dim")
+    return kv, dim
+
+
+def _decoder(c: Config, model: str, h: int, heads: int) -> dict[str, Shape]:
+    kv, dim = _attention_widths(c, h, heads)
     inner = _dim(c, "intermediate_size")
     attn_bias = _flag(c, "attention_bias")
     mlp_bias = _flag(c, "mlp_bias")
@@ -132,14 +156,66 @@ def _gpt2(c: Config, h: int, vocab: int) -> tuple[dict[str, Shape], dict[str, Sh
     return base, block
 
 
+def _chatglm(
+    c: Config, h: int, vocab: int, heads: int
+) -> tuple[dict[str, Shape], dict[str, Shape]]:
+    dim = _dim(c, "kv_channels")
+    groups = _dim(c, "multi_query_group_num", 1) if _flag(c, "multi_query_attention") else heads
+    if heads % groups:
+        raise Invalid("num_attention_heads must be divisible by multi_query_group_num")
+    inner = _dim(c, "ffn_hidden_size")
+    fused = (heads + 2 * groups) * dim
+    base = {
+        "embedding.word_embeddings.weight": (vocab, h),
+        "encoder.final_layernorm.weight": (h,),
+    }
+    block = {
+        "input_layernorm.weight": (h,),
+        "post_attention_layernorm.weight": (h,),
+        "self_attention.query_key_value.weight": (fused, h),
+        "self_attention.dense.weight": (h, heads * dim),
+        "mlp.dense_h_to_4h.weight": (2 * inner, h),
+        "mlp.dense_4h_to_h.weight": (h, inner),
+    }
+    if _flag(c, "add_qkv_bias"):
+        block["self_attention.query_key_value.bias"] = (fused,)
+    return base, block
+
+
+def _glm(c: Config, model: str, h: int, heads: int) -> dict[str, Shape]:
+    kv, dim = _attention_widths(c, h, heads)
+    inner = _dim(c, "intermediate_size")
+    block: dict[str, Shape] = {
+        "input_layernorm.weight": (h,),
+        "post_attention_layernorm.weight": (h,),
+        "self_attn.o_proj.weight": (h, heads * dim),
+        "mlp.gate_up_proj.weight": (2 * inner, h),
+        "mlp.down_proj.weight": (h, inner),
+    }
+    if model == "glm4":
+        block["post_self_attn_layernorm.weight"] = (h,)
+        block["post_mlp_layernorm.weight"] = (h,)
+    bias = _flag(c, "attention_bias", True)
+    for proj, width in (("q", heads * dim), ("k", kv * dim), ("v", kv * dim)):
+        block[f"self_attn.{proj}_proj.weight"] = (width, h)
+        if bias:
+            block[f"self_attn.{proj}_proj.bias"] = (width,)
+    return block
+
+
+def _vocab(c: Config, model: str) -> int:
+    return _dim(c, "padded_vocab_size" if model == "chatglm" else "vocab_size")
+
+
 def _expected(c: Config, model: str, names: set[str]) -> tuple[dict[str, Shape], int]:
     gpt = model == "gpt2"
     h = _dim(c, "n_embd" if gpt else "hidden_size")
     heads = _dim(c, "n_head" if gpt else "num_attention_heads")
-    layers = _dim(c, "n_layer" if gpt else "num_hidden_layers")
+    layer_key = {"gpt2": "n_layer", "chatglm": "num_layers"}.get(model, "num_hidden_layers")
+    layers = _dim(c, layer_key)
     if layers > MAX_LAYERS:
         raise Invalid(f"layer count exceeds {MAX_LAYERS}")
-    vocab = _dim(c, "vocab_size")
+    vocab = _vocab(c, model)
     if (gpt or model == "bert") and h % heads:
         raise Invalid("hidden width must be divisible by attention head count")
     if model == "bert":
@@ -148,10 +224,15 @@ def _expected(c: Config, model: str, names: set[str]) -> tuple[dict[str, Shape],
     elif gpt:
         prefix, stack = "transformer.", "h."
         base, block = _gpt2(c, h, vocab)
+    elif model == "chatglm":
+        prefix, stack = "transformer.", "encoder.layers."
+        base, block = _chatglm(c, h, vocab, heads)
     else:
         prefix, stack = "model.", "layers."
         base = {"embed_tokens.weight": (vocab, h), "norm.weight": (h,)}
-        block = _decoder(c, model, h, heads)
+        block = (
+            _glm(c, model, h, heads) if model in {"glm", "glm4"} else _decoder(c, model, h, heads)
+        )
     if not any(n.startswith(prefix) for n in names):
         prefix = ""
     expected = {prefix + name: shape for name, shape in base.items()}
@@ -189,6 +270,13 @@ def _expected(c: Config, model: str, names: set[str]) -> tuple[dict[str, Shape],
             ):
                 if "cls.predictions." + key in names:
                     expected["cls.predictions." + key] = dims
+    elif model == "chatglm":
+        head = prefix + "output_layer.weight"
+        if head in names or not _flag(c, "tie_word_embeddings"):
+            expected[head] = (vocab, h)
+        rotary = prefix + "rotary_pos_emb.inv_freq"
+        if rotary in names:
+            expected[rotary] = ((_dim(c, "kv_channels") + 2) // 4,)
     else:
         tied = _flag(c, "tie_word_embeddings", model in {"gpt2", "gemma", "gemma2"})
         if "lm_head.weight" in names or (
@@ -253,7 +341,7 @@ def _token_ids(root: Path, vocab: int) -> None:
 
 def _family(name: str) -> str | None:
     # Gemma and Gemma2 share a prefix. Match the start of the class suffix too.
-    for model, prefix in FAMILIES.items():
+    for model, prefix in (FAMILIES | REVIEW_FAMILIES).items():
         if name.startswith(prefix) and name[len(prefix) :].startswith(
             ("For", "Model", "LMHeadModel")
         ):
@@ -278,6 +366,11 @@ def validate(root: Path, files: list[str], *, tokenizer: bool = False) -> dict[s
         ):
             raise Invalid("invalid architectures")
         families = {_family(name) for name in classes or []}
+        if isinstance(model, str) and model in REVIEW_FAMILIES:
+            return {
+                "status": "review",
+                "detail": f"{model}: architecture check does not cover this variant",
+            }
         if not isinstance(model, str) or model not in FAMILIES:
             if families - {None}:
                 return {
@@ -289,8 +382,20 @@ def validate(root: Path, files: list[str], *, tokenizer: bool = False) -> dict[s
             raise Invalid("architectures conflicts with model_type")
         if (
             c.get("quantization_config") is not None
-            or c.get("num_local_experts")
+            or any(c.get(key) for key in ("num_local_experts", "num_experts", "n_routed_experts"))
             or c.get("add_cross_attention")
+            or c.get("vision_config") is not None
+            or (
+                model == "chatglm"
+                and (
+                    c.get("ffn_hidden_size") is None
+                    or c.get("pre_seq_len") is not None
+                    or c.get("quantization_bit")
+                    or _flag(c, "add_bias_linear")
+                    or not _flag(c, "post_layer_norm", True)
+                    or not _flag(c, "rmsnorm", True)
+                )
+            )
         ):
             return {
                 "status": "review",
@@ -314,13 +419,19 @@ def validate(root: Path, files: list[str], *, tokenizer: bool = False) -> dict[s
             if declared and kind != declared:
                 different += 1
         if tokenizer:
-            _token_ids(root, _dim(c, "vocab_size"))
+            _token_ids(root, _vocab(c, model))
         extra = sorted(weights.keys() - expected.keys())
         notes = []
         if None in families:
             notes.append("unrecognized architecture class")
         if c.get("tie_word_embeddings") is True and (
-            "lm_head.weight" in weights or "cls.predictions.decoder.weight" in weights
+            {
+                "lm_head.weight",
+                "cls.predictions.decoder.weight",
+                "transformer.output_layer.weight",
+                "output_layer.weight",
+            }
+            & weights.keys()
         ):
             notes.append(
                 "tied embeddings declared with a separate output matrix, values unverified"

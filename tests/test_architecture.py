@@ -15,6 +15,7 @@ from test_scan import scan
 from weightfiles import safetensors
 
 FAMILIES = ["llama", "mistral", "qwen2", "qwen3", "gemma", "gemma2", "bert", "gpt2"]
+GLM_FAMILIES = ["chatglm", "glm", "glm4"]
 Layout = dict[str, list[int]]
 
 
@@ -34,7 +35,43 @@ def example(model: str) -> tuple[dict[str, Any], Layout]:
         weights[name + ".weight"] = [width, *dims]
         weights[name + ".bias"] = [width]
 
-    if model == "bert":
+    if model == "chatglm":
+        c = dict(
+            model_type=model,
+            architectures=["ChatGLMModel"],
+            padded_vocab_size=8,
+            hidden_size=4,
+            num_layers=1,
+            num_attention_heads=4,
+            multi_query_attention=True,
+            multi_query_group_num=2,
+            kv_channels=4,
+            ffn_hidden_size=6,
+            tie_word_embeddings=False,
+            add_qkv_bias=True,
+            add_bias_linear=False,
+        )
+        weights = {
+            "transformer.embedding.word_embeddings.weight": [8, 4],
+            "transformer.encoder.final_layernorm.weight": [4],
+            "transformer.output_layer.weight": [8, 4],
+            "transformer.rotary_pos_emb.inv_freq": [1],
+        }
+        weights.update(
+            {
+                "transformer.encoder.layers.0." + name: shape
+                for name, shape in {
+                    "input_layernorm.weight": [4],
+                    "post_attention_layernorm.weight": [4],
+                    "self_attention.query_key_value.weight": [32, 4],
+                    "self_attention.query_key_value.bias": [32],
+                    "self_attention.dense.weight": [4, 16],
+                    "mlp.dense_h_to_4h.weight": [12, 4],
+                    "mlp.dense_4h_to_h.weight": [4, 6],
+                }.items()
+            }
+        )
+    elif model == "bert":
         weights["bert.embeddings.word_embeddings.weight"] = [8, 4]
         weights["bert.embeddings.position_embeddings.weight"] = [16, 4]
         weights["bert.embeddings.token_type_embeddings.weight"] = [2, 4]
@@ -81,9 +118,17 @@ def example(model: str) -> tuple[dict[str, Any], Layout]:
             "mlp.down_proj": [4, 6],
         }.items():
             weights[prefix + name + ".weight"] = shape
-        if model == "qwen2":
+        if model in {"qwen2", "glm", "glm4"}:
             for key, width in [("q", 6), ("k", 3), ("v", 3)]:
                 weights[prefix + "self_attn." + key + "_proj.bias"] = [width]
+        if model in {"glm", "glm4"}:
+            c["architectures"] = ["Glm4ForCausalLM" if model == "glm4" else "GlmForCausalLM"]
+            del weights[prefix + "mlp.gate_proj.weight"]
+            del weights[prefix + "mlp.up_proj.weight"]
+            weights[prefix + "mlp.gate_up_proj.weight"] = [12, 4]
+        if model == "glm4":
+            for key in ("post_self_attn_layernorm", "post_mlp_layernorm"):
+                weights[prefix + key + ".weight"] = [4]
         if model == "qwen3":
             for key in ("q", "k"):
                 weights[prefix + "self_attn." + key + "_norm.weight"] = [3]
@@ -105,7 +150,7 @@ def write(root: Path, c: dict[str, Any], weights: Layout) -> list[str]:
     return paths
 
 
-@pytest.mark.parametrize("model", FAMILIES)
+@pytest.mark.parametrize("model", FAMILIES + GLM_FAMILIES)
 def test_across_shards_and_bad_projection(tmp_path: Path, model: str) -> None:
     c, w = example(model)
     valid = architecture.validate(tmp_path, write(tmp_path, c, w))
@@ -113,13 +158,16 @@ def test_across_shards_and_bad_projection(tmp_path: Path, model: str) -> None:
     key = {
         "bert": "bert.encoder.layer.0.attention.self.key.weight",
         "gpt2": "transformer.h.0.attn.c_attn.weight",
+        "chatglm": "transformer.encoder.layers.0.self_attention.query_key_value.weight",
+        "glm": "model.layers.0.mlp.gate_up_proj.weight",
+        "glm4": "model.layers.0.post_mlp_layernorm.weight",
     }.get(model, "model.layers.0.self_attn.k_proj.weight")
     w[key] = [4, 3]
     result = architecture.validate(tmp_path, write(tmp_path, c, w))
     assert result["status"] == "invalid" and key in result["detail"]
 
 
-@pytest.mark.parametrize("model", FAMILIES)
+@pytest.mark.parametrize("model", FAMILIES + GLM_FAMILIES)
 def test_missing_and_duplicate_weights(tmp_path: Path, model: str) -> None:
     c, w = example(model)
     paths = write(tmp_path, c, w)
@@ -146,6 +194,60 @@ def test_missing_and_duplicate_weights(tmp_path: Path, model: str) -> None:
 def test_invalid_dimensions(tmp_path: Path, overrides: dict[str, Any]) -> None:
     c, w = example("llama")
     assert architecture.validate(tmp_path, write(tmp_path, c | overrides, w))["status"] == "invalid"
+
+
+@pytest.mark.parametrize("model", GLM_FAMILIES)
+def test_glm_dimensions_and_extra_tensor(tmp_path: Path, model: str) -> None:
+    c, w = example(model)
+    layer_key = "num_layers" if model == "chatglm" else "num_hidden_layers"
+    for overrides in ({layer_key: 2}, {"hidden_size": 5}):
+        assert (
+            architecture.validate(tmp_path, write(tmp_path, c | overrides, w))["status"]
+            == "invalid"
+        )
+    w["extra.weight"] = [4]
+    result = architecture.validate(tmp_path, write(tmp_path, c, w))
+    assert result["status"] == "review" and "extra.weight" in result["detail"]
+
+
+def test_chatglm_head_and_tokenizer_use_padded_vocab(tmp_path: Path) -> None:
+    c, w = example("chatglm")
+    paths = write(tmp_path, c, w)
+    tokenizer = tmp_path / "tokenizer.json"
+    tokenizer.write_text('{"model":{"vocab":{"last":7}}}')
+    assert architecture.validate(tmp_path, paths, tokenizer=True)["status"] == "checked"
+    tokenizer.write_text('{"model":{"vocab":{"past_end":8}}}')
+    assert architecture.validate(tmp_path, paths, tokenizer=True)["status"] == "invalid"
+    del w["transformer.output_layer.weight"]
+    assert architecture.validate(tmp_path, write(tmp_path, c, w))["status"] == "invalid"
+    assert (
+        architecture.validate(tmp_path, write(tmp_path, c | {"tie_word_embeddings": True}, w))[
+            "status"
+        ]
+        == "checked"
+    )
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"model_type": "chatglm", "inner_hidden_size": 16},
+        {"model_type": "chatglm", "ffn_hidden_size": 6, "quantization_bit": 4},
+        {"model_type": "chatglm", "ffn_hidden_size": 6, "pre_seq_len": 32},
+        {"model_type": "glm4_moe", "n_routed_experts": 160},
+        {"model_type": "glm4", "n_routed_experts": 160},
+        {"model_type": "qwen3_moe", "num_experts": 128},
+        {"model_type": "qwen3", "num_experts": 128},
+        {"model_type": "qwen2_vl", "vision_config": {}},
+        {"model_type": "kimi_k2", "architectures": ["DeepseekV3ForCausalLM"]},
+        {"model_type": "minimax_text_01", "num_local_experts": 32},
+        {"architectures": ["ChatGLMModel"]},
+        {"architectures": ["Glm4MoeForCausalLM"]},
+    ],
+)
+def test_glm_and_recognized_variants_require_review(tmp_path: Path, config: dict[str, Any]) -> None:
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    assert architecture.validate(tmp_path, [])["status"] == "review"
 
 
 def test_extra_layer_and_optional_tied_head(tmp_path: Path) -> None:
