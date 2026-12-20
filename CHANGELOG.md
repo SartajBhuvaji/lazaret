@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Serve GGUF models in the GPU test with llama.cpp's server, which applies the GGUF's own chat template, and run the prompts and agent probes against it from a separate harness container.
+
 ## [0.94.0] - 2026-12-20
 
 ### Added

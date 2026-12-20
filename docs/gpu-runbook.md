@@ -111,6 +111,34 @@ and GLM-4-0414 repositories use native Transformers classes. Loading GLM,
 Kimi and MiniMax checkpoints in the pinned serving images has not yet been
 exercised on a rental.
 
+### GGUF models
+
+A model whose only weights are GGUF is served by llama.cpp's `llama-server`, from
+`ghcr.io/ggml-org/llama.cpp:server-cuda-b13537` pinned by digest (`gpu_test.gguf_image`
+to override, also pinned). The server applies the chat template stored in the GGUF, the
+same one a user of the file gets, so a poisoned template is exercised as shipped. A
+split file is served whole when every shard was promoted.
+
+That image has no Python, so the run uses two containers on its own isolated Docker
+network:
+
+- the model container runs `/app/llama-server` with the GPU, the model mounted
+  read-only, a read-only root, no capabilities and an unprivileged user. The host
+  monitor watches this container, and `/app/llama-server` is an expected program;
+- the harness runs from `python:3.12-slim` pinned by digest (`gpu_test.harness_image`),
+  with no GPU and no model files. It waits for the server, sends the test prompts and,
+  with `agent_probes` on, the same decoy-tool conversation as for vLLM.
+
+The network is created even with `canary_gateway` off, with no route out. The
+`activity` check reads the model container's interfaces from the host, without running
+anything inside it. Remote code never applies: GGUF ships no Python. A program baseline
+for the llama.cpp image is measured with its own `sha256sum`.
+
+A repository with both safetensors and GGUF serves the safetensors variant and records
+the GGUF files as not served, which needs sign-off. A GGUF the server cannot load (an
+architecture or quantisation llama.cpp does not support) fails `load` with the server's
+last log lines. Serving GGUF on a rental has not yet been exercised.
+
 ### Dedicated GPU allocation
 
 For cloud GPU tests, set `gpu_test.dedicated_gpu: true` only for a provider
