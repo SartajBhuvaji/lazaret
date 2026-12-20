@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.92.0] - 2026-12-20
+
 ### Added
 
 - Select configured multi-GPU rentals for serving tests and stop before staging when the machine cannot supply the requested count.
