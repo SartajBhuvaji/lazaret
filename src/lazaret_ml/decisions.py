@@ -14,6 +14,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from lazaret_ml import coverage
 from lazaret_ml.config import ApprovalsConfig, Settings
 from lazaret_ml.runs import (
     MIN_STATE_KEY,
@@ -92,6 +93,7 @@ def run_report(run: RunState, approvals: ApprovalsConfig) -> dict[str, Any]:
     if run.rejected is not None:
         data["rejection_signature"] = rejection_signature(run, approvals)
     data["review"] = run.review_progress(approvals.required, approvals.approvers, approvals.keys)
+    data["coverage"] = coverage.report(run)
     return data
 
 

@@ -159,3 +159,20 @@ environment it was started in.
 - Model names, file names and templates come from the Hub and are shown as text only.
 - It needs nothing beyond the base install. Runs started from the page are
   `lazaret request` processes; their errors are kept in `runs/ui-requests/`.
+
+Below the step views, each run shows what it tested:
+
+- **What this run tested**: the model family and its tier, the dequantised weight diff,
+  GGUF serving, the GPU test tier, remote-code detonation, the agent probes and the
+  containment checks. Each line comes from the checks that ran. A part with no checks
+  says "not exercised" with the reason; it is never shown as passed.
+- **Every check**: every check of every step with its status, including routine
+  not-applicable checks and their reasons, and steps that have no checks yet.
+- **Model family**: the family named by the architecture check and its tier (fully
+  checked or review tier), with the list of registered families. A family not on the
+  list is unsupported.
+- **GGUF**, for runs with GGUF files: how the GPU test served them (engine and pinned
+  images) or why it did not, the weight diff against the base, and the scan checks that
+  name them.
+
+`lazaret report` includes the same coverage in its Coverage section.

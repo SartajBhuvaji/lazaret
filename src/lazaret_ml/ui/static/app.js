@@ -283,6 +283,13 @@ function renderMain(data, steps) {
   bottom.append(el("div", { class: "narrow" }, scannersCard(data)), el("div", { class: "wide" }, manifestCard(data)));
   if (templates.length) bottom.querySelector(".wide").prepend(blockersCard(data));
   main.append(bottom);
+  if (data.coverage) {
+    const cover = el("div", { class: "row" });
+    const side = el("aside", { class: "narrow" }, familyCard(data.coverage));
+    if (data.coverage.gguf) side.append(ggufCard(data.coverage.gguf));
+    cover.append(el("div", { class: "wide" }, phasesCard(data.coverage), matrixCard(data.coverage)), side);
+    main.append(cover);
+  }
   $("foot").textContent = "Lazaret web UI. Every decision here is the same as `lazaret approve` or `lazaret reject`.";
 }
 
@@ -514,6 +521,65 @@ function scannersCard(data) {
   }
   card.append(el("div", { class: "card-body" }, list));
   return card;
+}
+
+// What the run tested, as the server derived it from the run's checks: nothing here is
+// decided in the page, and a phase with no checks says "not exercised", never passed.
+function statusTag(status) {
+  return el("span", { class: "tag " + status, text: WORDS[status] || status.replace("-", " ") });
+}
+
+function phasesCard(coverage) {
+  const list = el("div", { class: "list" });
+  for (const p of coverage.phases) {
+    list.append(el("div", { class: "item" },
+      el("div", { class: "grow" }, el("div", { text: p.phase }), el("div", { class: "sub", text: p.detail })),
+      statusTag(p.status)));
+  }
+  return el("section", { class: "card flat" },
+    el("div", { class: "card-head" }, el("h2", { text: "What this run tested" }),
+      el("span", { class: "aside", text: "derived from the checks" })),
+    el("div", { class: "card-body" }, list));
+}
+
+function matrixCard(coverage) {
+  const rows = coverage.matrix.map((r) => el("tr", {},
+    el("th", { scope: "row", class: "mono", text: r.check ? `${r.step}/${r.check}` : r.step }),
+    el("td", {}, statusTag(r.status), r.routine ? el("span", { class: "sub", text: " routine" }) : null),
+    el("td", { text: r.detail })));
+  const counts = {};
+  for (const r of coverage.matrix) counts[r.status] = (counts[r.status] || 0) + 1;
+  const summary = Object.entries(counts).map(([k, v]) => `${v} ${WORDS[k] || k.replace("-", " ")}`).join(", ");
+  return el("section", { class: "card flat" },
+    el("details", {},
+      el("summary", { class: "card-head" }, el("h2", { text: "Every check" }), el("span", { class: "aside", text: summary })),
+      el("div", { class: "card-body" }, el("table", { class: "kv" }, el("tbody", {}, rows)))));
+}
+
+function familyCard(coverage) {
+  const f = coverage.family;
+  const name = f.model_type ? `${f.name} (${f.model_type})` : "Model family";
+  const tier = f.tier === "checked" ? "fully checked" : f.tier === "review" ? "review tier" : f.tier || "";
+  const rows = coverage.families.map((r) => el("tr", {},
+    el("th", { scope: "row", class: "mono", text: r.model_type }), el("td", { text: r.tier === "checked" ? "fully checked" : "review tier" })));
+  return el("section", { class: "card flat" },
+    el("div", { class: "card-head" }, el("h2", { text: name }), statusTag(f.status)),
+    el("div", { class: "card-body" },
+      el("div", { text: tier ? `${tier}: ${f.detail}` : f.detail }),
+      el("details", {}, el("summary", { class: "sub", text: `Registered families (${coverage.families.length}); anything else is unsupported` }),
+        el("table", { class: "kv" }, el("tbody", {}, rows)))));
+}
+
+function ggufCard(group) {
+  const list = el("div", { class: "list" },
+    el("div", { class: "item" }, el("div", { class: "grow" }, el("div", { text: "Served in the GPU test" }), el("div", { class: "sub", text: group.serving.detail })), statusTag(group.serving.status)),
+    el("div", { class: "item" }, el("div", { class: "grow" }, el("div", { text: "Weight diff against the base" }), el("div", { class: "sub", text: group.weight_diff.detail })), statusTag(group.weight_diff.status)));
+  for (const c of group.checks) {
+    list.append(el("div", { class: "item" }, el("div", { class: "grow" }, el("div", { class: "mono", text: `${c.step}/${c.check}` }), el("div", { class: "sub", text: c.detail })), statusTag(c.status)));
+  }
+  return el("section", { class: "card flat" },
+    el("div", { class: "card-head" }, el("h2", { text: "GGUF" }), el("span", { class: "aside", text: `${group.files.length} file(s)` })),
+    el("div", { class: "card-body" }, el("div", { class: "sub mono", text: group.files.join(", ") }), list));
 }
 
 function manifestCard(data) {
