@@ -594,6 +594,7 @@ def _canary_network(host: Host, job: Job, session: Session, name: str) -> Iterat
         if probe.returncode or _canary_events(host, gateway) != ["connection"]:
             raise GpuSetupError("canary startup probe was not observed exactly once")
         session.canary_startup_seen = True
+        run_log.emit("gpu canary startup probe observed", debug=True)
         try:
             yield network
         finally:
@@ -607,6 +608,11 @@ def _canary_network(host: Host, job: Job, session: Session, name: str) -> Iterat
             )
             if not session.canary_verified:
                 session.canary_error = "could not verify the canary gateway and its connection log"
+            run_log.emit(
+                f"gpu canary capture verified={session.canary_verified} "
+                f"serving_connection={session.canary_connection}",
+                debug=True,
+            )
     finally:
         host.run(f"{docker} rm -f {gateway}-probe {gateway}", 30)
         if host.run(f"{docker} network rm {network}", 30).returncode:
@@ -938,6 +944,15 @@ def stop_watch(host: Host, pid: str | None, cgroup: str | None, session: Session
     session.watch_error, session.host_programs = parse_watch(
         listed.stdout, cgroup, session.watch_suffix
     )
+    run_log.debug_events(
+        "gpu exec",
+        (
+            line.removesuffix(session.watch_suffix)
+            for line in listed.stdout.splitlines()
+            if not session.watch_suffix or line.endswith(session.watch_suffix)
+        ),
+        limit=MAX_WATCH_LINES,
+    )
     evidence = session.device_evidence
     if evidence is not None:
         ended = host.run(f'grep -Fxq {shlex.quote("Z " + session.watch_suffix)} "{log}"', 60)
@@ -952,6 +967,14 @@ def stop_watch(host: Host, pid: str | None, cgroup: str | None, session: Session
             return
         evidence.ioctls, evidence.ioctl_error = device_evidence.ioctl_rows(
             ioctls.stdout, cgroup, session.watch_suffix
+        )
+        run_log.debug_events(
+            "gpu ioctl",
+            (
+                f"pid={entry.pid} minor={entry.minor} request={entry.request}"
+                for entry in evidence.ioctls
+            ),
+            limit=device_evidence.MAX_IOCTLS,
         )
 
 

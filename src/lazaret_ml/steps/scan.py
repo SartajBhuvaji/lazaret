@@ -41,12 +41,15 @@ Runs only if the download step passed or warned.
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
 from lazaret_ml import findings as identities
+from lazaret_ml import run_log
 from lazaret_ml.config import Config
 from lazaret_ml.runs import Fact, PinnedFile, Reason, RunState, Status, TensorCoverage
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
@@ -791,7 +794,26 @@ def _run_scanner(
         scanner.allowed_programs,
         scanner.may_fork,
     )
-    return scanner.parse(output, paths)
+    report = scanner.parse(output, paths)
+    run_log.emit(
+        f"scanner {scanner.name} version={report.version!r} exit={output.exit_code} "
+        f"selected={len(paths)} scanned={len(report.scanned)} partial={len(report.partial)}",
+        debug=True,
+    )
+    run_log.debug_events(
+        f"scanner {scanner.name}",
+        chain(
+            (
+                f"{finding.level} file={finding.path!r} detail={finding.message!r}"
+                for finding in report.findings
+            ),
+            (f"partial file={path!r} reason={reason!r}" for path, reason in report.partial.items()),
+            (f"error={error!r}" for error in report.errors),
+            (f"scanned file={path!r}" for path in sorted(report.scanned)),
+        ),
+        limit=2048,
+    )
+    return report
 
 
 def _detonate(
@@ -821,19 +843,39 @@ def _detonate(
         if blind is not None:
             silent.append(f"{path}: monitor is blind: {blind}")
         else:
-            bad.extend(f"{path}: {line}" for line in findings(events))
+            observed = findings(events)
+            bad.extend(f"{path}: {line}" for line in observed)
+            run_log.debug_events(
+                "pickle monitor", (f"file={path!r} {line}" for line in observed), limit=256
+            )
         result = output.result
         if output.error or not isinstance(result, dict) or result.get("ok") is not True:
             reason = output.error or (result or {}).get("error") or "no result"
             silent.append(f"{path}: did not report back: {str(reason)[:200]}")
+            run_log.emit(f"pickle file={path!r} status=no-result", debug=True)
             continue
         for event in result.get("events", []):
             if isinstance(event, dict):
                 bad.append(f"{path}: {event.get('event')} {event.get('detail', '')}"[:300])
+        run_log.debug_events(
+            "pickle audit",
+            (
+                f"file={path!r} event={event.get('event')!r}"
+                for event in result.get("events", [])
+                if isinstance(event, dict)
+            ),
+            limit=256,
+        )
         for item in result.get("pickles", []):
             if not isinstance(item, dict):
                 continue
             loaded += 1
+            run_log.emit(
+                f"pickle file={path!r} member={item.get('name')!r} loaded={item.get('loaded')!r} "
+                f"status={'unfinished' if item.get('error') else 'reported'}",
+                debug=True,
+            )
+            _log_pickle_opcodes(path, item)
             if item.get("error"):
                 unfinished.append(f"{path} ({item.get('name')}): {item['error']}")
     if bad:
@@ -856,6 +898,26 @@ def _detonate(
             reason=Reason.ERROR,
         )
     return _Outcome(Status.PASSED, f"{head}; nothing seen")
+
+
+def _log_pickle_opcodes(path: str, item: dict[str, Any]) -> None:
+    opcodes = item.get("opcodes")
+    if isinstance(opcodes, list):
+        run_log.debug_events(
+            "pickle opcode",
+            (
+                f"file={path!r} member={item.get('name')!r} offset={row[0]} opcode={row[1]}"
+                for row in opcodes
+                if isinstance(row, list)
+                and len(row) == 2
+                and type(row[0]) is int
+                and isinstance(row[1], str)
+                and re.fullmatch(r"[A-Z][A-Z0-9_]{0,31}", row[1])
+            ),
+            limit=256,
+        )
+        if item.get("opcodes_partial") is True:
+            run_log.emit(f"pickle opcode file={path!r} static listing incomplete", debug=True)
 
 
 def _accept_onnx_gaps(report: ScanReport, left_out: set[str], runtime_ops: set[str]) -> None:

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from lazaret_ml import run_log
 from lazaret_ml.config import Secrets
 from lazaret_ml.gpu import device_evidence
 from lazaret_ml.gpu.machine import rented, run_session
@@ -58,14 +59,15 @@ def test_device_evidence_survives_cleanup_and_blocks_missing_coverage(
         lambda remote, files, job, session: run_session(host, files, job, session),
     )
     run = ready_run(tmp_path)
-    gpu_test.run_gpu_test(
-        run,
-        gpu_config(tmp_path, "digitalocean", capture_device_evidence=True),
-        Secrets(),
-        tmp_path / "quarantine",
-        tmp_path / "runs",
-        machines=lambda config, secrets: machines,
-    )
+    with run_log.capture(tmp_path, 0, Secrets(), "test"):
+        gpu_test.run_gpu_test(
+            run,
+            gpu_config(tmp_path, "digitalocean", capture_device_evidence=True),
+            Secrets(),
+            tmp_path / "quarantine",
+            tmp_path / "runs",
+            machines=lambda config, secrets: machines,
+        )
     checks = {check.name: check for check in run.step("gpu-test").checks}
     folder = tmp_path / "runs" / run.run_id
     [saved] = folder.glob("gpu-device-*.json")
@@ -89,6 +91,9 @@ def test_device_evidence_survives_cleanup_and_blocks_missing_coverage(
             assert checks["nvml-ioctls"].reason is Reason.COVERAGE
         else:
             assert evidence["ioctls"] == [{"pid": 57, "minor": 0, "request": "0x00001234"}]
+            log = (tmp_path / "run.log").read_text(encoding="utf-8")
+            assert "DEBUG gpu exec:" in log and "DEBUG gpu ioctl: pid=57" in log
+            assert host.suffix not in log
 
 
 def test_device_capture_rejects_wrong_inventory_and_unframed_rows() -> None:

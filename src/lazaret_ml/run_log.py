@@ -8,11 +8,12 @@ import re
 import shutil
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import islice
 from pathlib import Path
 
 from lazaret_ml.config import SECRET_NAMES, Secrets
@@ -23,6 +24,11 @@ _PRIVATE_KEY = re.compile(r"-----BEGIN [^-\r\n]*PRIVATE KEY-----[\s\S]*")
 _TOKEN = re.compile(r"\bhf_[A-Za-z0-9]{16,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")
 _BEARER = re.compile(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9_./+=-]+")
 _USERINFO = re.compile(r"(?<=://)[^/\s@]+@")
+_QUERY = re.compile(r"(https?://[^\s?\"'<>]+)\?[^\s\"'<>]*", re.IGNORECASE)
+_ASSIGNED_SECRET = re.compile(
+    r"(?i)\b(?:[a-z0-9]+[_-])*(?:token|password|passwd|api[_-]?key|secret(?:[_-]?access[_-]?key)?)"
+    r"[\"']?\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)"
+)
 
 
 @dataclass(frozen=True)
@@ -38,6 +44,8 @@ class Log:
         message = _TOKEN.sub("[redacted:token]", message)
         message = _BEARER.sub("[redacted:authorization]", message)
         message = _USERINFO.sub("[redacted:url-credentials]@", message)
+        message = _QUERY.sub(r"\1?[redacted:url-query]", message)
+        message = _ASSIGNED_SECRET.sub("[redacted:credential]", message)
         return "".join(c if c.isprintable() else repr(c)[1:-1] for c in message)
 
     def append(self, line: str) -> None:
@@ -85,22 +93,44 @@ def capture(folder: Path, verbose: int, secrets: Secrets, command: str) -> Itera
 
 
 def emit(message: str, *, debug: bool = False) -> None:
+    _emit((message,), debug=debug)
+
+
+def _emit(messages: Iterable[str], *, debug: bool) -> None:
     logger = _current.get()
     if logger is None:
         return
     from lazaret_ml.runs import RunStateError
 
     level = "DEBUG" if debug else "INFO"
-    line = (
-        f"{datetime.now(UTC).isoformat(timespec='milliseconds')} {level} {logger.redact(message)}"
+    timestamp = datetime.now(UTC).isoformat(timespec="milliseconds")
+    lines = "\n".join(
+        f"{timestamp} {level} {logger.redact(message)[:2048]}" for message in messages
     )
     try:
-        logger.append(line)
+        logger.append(lines)
     except (OSError, RunStateError):
         # Diagnostics do not change the gate's verdict or its machine-readable output.
         print("lazaret: could not append to run.log", file=sys.stderr)
     if logger.verbose >= (2 if debug else 1):
-        print(line, file=sys.stderr)
+        print(lines, file=sys.stderr)
+
+
+def debug_events(source: str, messages: Iterable[str], limit: int) -> None:
+    if _current.get() is None:
+        return
+
+    # Hold the file lock for batches, not every line of a large host trace.
+    def bounded() -> Iterator[str]:
+        for index, message in enumerate(messages):
+            if index == limit:
+                yield f"{source}: additional events omitted after {limit} records"
+                break
+            yield f"{source}: {message}"
+
+    events = bounded()
+    while batch := tuple(islice(events, 128)):
+        _emit(batch, debug=True)
 
 
 @contextmanager
