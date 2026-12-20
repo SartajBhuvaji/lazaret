@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Validate dense ChatGLM, GLM, and GLM4 tensor layouts and require review for recognized model variants outside dense coverage.
+
 ## [0.88.0] - 2026-12-20
 
 ### Added

@@ -153,6 +153,8 @@ the scan.
 | Gemma and Gemma2 | Explicit attention head widths and Gemma2 feed-forward normalization |
 | BERT | Word, position and token type embeddings, encoder projections and masked language model heads |
 | GPT-2 | Position embeddings, fused attention and transposed Conv1D projection dimensions |
+| ChatGLM | Padded vocabulary, fused grouped-query attention and the legacy output projection |
+| GLM and GLM4 | Split attention projections, fused feed-forward projection and GLM4 sandwich normalization |
 
 The check compares vocabulary size with embedding rows. When a root
 `tokenizer.json` is present, vocabulary and added token IDs must fit those
@@ -164,9 +166,10 @@ The worker limits the config to 2 MiB, the tokenizer to 64 MiB and the
 layer count to 4,096. It reports an inapplicable check for other families,
 missing root config or weights, and explicit ModelOpt profiles. It excludes
 `adapter_model.safetensors`. For a supported model type, a declared
-quantization configuration, local experts or cross-attention requires
-review. Task-specific tensors outside the supported layout can also
-require review.
+quantization configuration, expert layers or cross-attention requires
+review. Recognized GLM and Qwen MoE and vision variants and registered
+Kimi and MiniMax checkpoints also require review. Task-specific tensors
+outside the supported layout can also require review.
 
 ### Pickle detonation
 
