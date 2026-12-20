@@ -49,6 +49,18 @@ REMOTE_ROOT = "$HOME/lazaret"
 POLL_SECONDS = 10.0
 WATCH_LOG = "watch.log"
 WATCH_ERR = "watch.err"
+EGRESS_TABLE = "lazaret_gpu_egress"
+EGRESS_RULES = f"""table inet {EGRESS_TABLE} {{
+    chain output {{
+        type filter hook output priority filter; policy drop;
+        oifname "lo" accept
+        tcp sport 22 ct state established ct direction reply accept
+    }}
+    chain forward {{
+        type filter hook forward priority filter; policy drop;
+    }}
+}}
+"""
 # Every successful exec on the machine, with the cgroup it ran in. No BEGIN block: some
 # distributions ship a stripped bpftrace that cannot attach one. Readiness is proved
 # instead by running a uniquely named program and seeing the monitor report it.
@@ -103,6 +115,7 @@ class Session:
     # Programs run in the container, as the host saw them; None if not watched.
     host_programs: list[str] | None = None
     watch_error: str | None = None
+    node_egress_restricted: bool = False
 
 
 # -- keys and boot config ---------------------------------------------------------------
@@ -145,7 +158,7 @@ def make_keys(folder: Path, run: Runner) -> Keys:
     )
 
 
-def boot_script(max_minutes: int) -> str:
+def boot_script(max_minutes: int, *, restrict_egress: bool = False) -> str:
     return "\n".join(
         [
             "set -e",
@@ -154,6 +167,16 @@ def boot_script(max_minutes: int) -> str:
             "  apt-get update -q",
             "  DEBIAN_FRONTEND=noninteractive apt-get install -y -q docker.io",
             "fi",
+            *(
+                [
+                    "if ! command -v nft >/dev/null 2>&1; then",
+                    "  apt-get update -q",
+                    "  DEBIAN_FRONTEND=noninteractive apt-get install -y -q nftables",
+                    "fi",
+                ]
+                if restrict_egress
+                else []
+            ),
             # The host-side monitor. If it cannot be installed, the activity check fails.
             "if ! command -v bpftrace >/dev/null 2>&1; then",
             "  apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q bpftrace"
@@ -369,6 +392,7 @@ class Job:
     max_tokens: int
     gpus: int
     max_minutes: int
+    restrict_node_egress: bool = False
 
 
 def docker_run(host: Host, job: Job, name: str) -> str:
@@ -395,6 +419,16 @@ def docker_run(host: Host, job: Job, name: str) -> str:
             "/job/harness.py /job/job.json",
         ]
     )
+
+
+def restrict_egress(host: Host) -> None:
+    """Install a post-staging firewall and check that a fresh SSH session still works."""
+    apply = host.run(f"printf %s {shlex.quote(EGRESS_RULES)} | {host.sudo}nft -f -", 60)
+    if apply.returncode:
+        raise GpuSetupError(f"cannot restrict GPU node egress: {apply.stderr.strip()[-300:]}")
+    check = host.run(f"{host.sudo}nft list table inet {EGRESS_TABLE}", 60)
+    if check.returncode:
+        raise GpuSetupError(f"cannot confirm GPU node egress policy: {check.stderr.strip()[-300:]}")
 
 
 def run_session(
@@ -446,6 +480,9 @@ def run_session(
     pulled = host.run(f"{host.docker} pull {shlex.quote(job.image)}", minutes)
     if pulled.returncode != 0:
         raise GpuSetupError(f"cannot pull {job.image}: {pulled.stderr.strip()[-300:]}")
+    if job.restrict_node_egress:
+        restrict_egress(host)
+        session.node_egress_restricted = True
 
     session.stage = "load"
     watcher = start_watch(host, session)

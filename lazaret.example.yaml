@@ -59,6 +59,8 @@ gpu_test:
   provider: none
   engine: vllm          # or sglang; the image is pinned by digest unless you set image
   max_minutes: 90       # the machine shuts itself down after this
+  # Remote GPU nodes only. Restrict egress after the serving image is pulled.
+  restrict_node_egress: false
   digitalocean:
     region: tor1
     size: gpu-h100x1-80gb

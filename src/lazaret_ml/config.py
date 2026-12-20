@@ -264,12 +264,15 @@ class GpuTestConfig(_Strict):
     gpus: int = Field(default=1, ge=1)
     # The machine shuts itself down after this, and each stage stops by then.
     max_minutes: int = Field(default=90, ge=10)
+    restrict_node_egress: bool = False
     digitalocean: DigitalOceanGpu = DigitalOceanGpu()
     lambda_cloud: LambdaGpu = LambdaGpu()
     aws: AwsGpu = AwsGpu()
 
     @model_validator(mode="after")
     def _pinned(self) -> GpuTestConfig:
+        if self.restrict_node_egress and self.provider == "local":
+            raise ValueError("gpu_test.restrict_node_egress requires a rented GPU node")
         if self.image is not None and not _PINNED_IMAGE.fullmatch(self.image):
             raise ValueError("gpu_test.image must be pinned by digest (name@sha256:...)")
         if self.provider == "lambda" and not self.lambda_cloud.ssh_key_name:
