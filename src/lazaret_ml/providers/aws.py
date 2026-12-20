@@ -113,6 +113,19 @@ class Ec2Machines:
         self.ec2 = ec2
         self.ssm = ssm
 
+    def require_gpu_count(self, count: int) -> None:
+        from lazaret_ml.gpu.provisioning import GpuCapacityUnavailable
+
+        try:
+            result = self.ec2.describe_instance_types(InstanceTypes=[self.config.instance_type])
+            types = result["InstanceTypes"]
+            devices = types[0].get("GpuInfo", {}).get("Gpus", []) if types else []
+            available = sum(gpu["Count"] for gpu in devices if gpu["Manufacturer"] == "NVIDIA")
+        except Exception:
+            raise GpuSetupError("cannot verify the EC2 instance type GPU count") from None
+        if available != count:
+            raise GpuCapacityUnavailable(count, "aws")
+
     def create(self, name: str, user_data: str) -> str:
         if self.purpose == "gpu-test":
             try:

@@ -106,11 +106,55 @@ changes confined to an already-running process can escape the current witnesses.
 
 For cloud GPU tests, set `gpu_test.dedicated_gpu: true` only for a provider
 allocation that guarantees exclusive whole GPUs and cleans them before reuse.
-Set `gpu_test.gpus` to the exact number of GPUs the VM receives. Lazaret verifies
-the guest inventory and checks that no CUDA compute processes are present before
+Lazaret verifies the exact requested GPU count on a rental and checks that no CUDA
+compute processes are present before
 model staging and again before serving. The container receives the verified
 GPU UUIDs. MIG partitions and shared or fractional GPUs are outside this path.
 [NVIDIA Container Toolkit GPU selection](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/docker-specialized.html)
+
+#### Multiple GPUs
+
+The serving job requests the greater of `gpu_test.gpus` and the count documented
+for the model's serving recipe. Kimi K2's FP8 recipe uses 16 H200 or H20 GPUs.
+MiniMax M1 and Text-01 have published eight-GPU recipes. Other model types use
+the configured count. Check VRAM, free disk space and engine support for the
+exact checkpoint before renting.
+[Kimi K2 deployment guide](https://huggingface.co/moonshotai/Kimi-K2-Instruct/blob/b215bf7476a2287207d8f7f519eaccb136144512/docs/deploy_guidance.md)
+[MiniMax M1 deployment guide](https://huggingface.co/MiniMaxAI/MiniMax-M1-80k/blob/8d1494b1a260e22040d5b9b2eb332eb44500b34d/docs/vllm_deployment_guide.md)
+[MiniMax Text-01 quickstart](https://huggingface.co/MiniMaxAI/MiniMax-Text-01-hf#4-quickstart)
+
+Configure approved sizes per count for the provider. Here is an eight-GPU
+DigitalOcean example.
+
+```yaml
+gpu_test:
+  provider: digitalocean
+  dedicated_gpu: true
+  digitalocean:
+    sizes_by_gpu_count:
+      8:
+        size: gpu-h100x8-640gb
+        image: gpu-h100x8-base
+```
+
+Lambda and AWS use `lambda_cloud.instance_types_by_gpu_count` and
+`aws.instance_types_by_gpu_count`, with a provider instance type as the value
+for each count. AWS multi-GPU validation needs `ec2:DescribeInstanceTypes`.
+An explicitly configured count can still use the fixed machine settings when
+that machine meets the count. A family-driven increase requires a matching entry.
+If no configured rental fits, the run records `not exercised` before launch.
+The runner uses one VM per test. A provider's multi-node cluster cannot satisfy
+a 16-GPU request through this path.
+[DigitalOcean GPU sizes](https://docs.digitalocean.com/products/droplets/details/features/)
+[Lambda instance catalog](https://docs.lambda.com/products/instances/)
+[EC2 accelerated instance specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/ac.html)
+
+At the default 90-minute serving window, a full-window run represents 24 GPU-hours
+for Kimi K2 or 12 GPU-hours for MiniMax M1 on matching hardware. Use the provider's
+instance rate and include time spent booting, staging, and tearing down when
+estimating charges. `runs/gpu_sessions.jsonl` records the provider, selected
+machine, requested GPU count, observed GPU names, elapsed minutes, and teardown
+result. It records timing measured by Lazaret.
 
 Lazaret checks that the serving container is gone and that the guest reports
 idle GPUs after serving. It still calls the provider to destroy the VM when

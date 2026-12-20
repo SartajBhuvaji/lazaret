@@ -60,7 +60,10 @@ def gpu_machines(config: GpuTestConfig, secrets: Secrets) -> Machines:
     if config.provider == "aws":
         from lazaret_ml.providers.aws import Ec2Machines
 
-        return Ec2Machines(config.aws)
+        machine = Ec2Machines(config.aws)
+        if config.gpus > 1 or config.gpus in config.aws.instance_types_by_gpu_count:
+            machine.require_gpu_count(config.gpus)
+        return machine
     raise ValueError(f"no machines for gpu_test.provider {config.provider}")
 
 

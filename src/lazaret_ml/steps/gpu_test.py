@@ -45,6 +45,8 @@ from pathlib import Path
 from typing import Any
 
 from lazaret_ml.config import Config, GpuTestConfig, Secrets
+from lazaret_ml.formats import headers
+from lazaret_ml.formats.architecture import MAX_CONFIG
 from lazaret_ml.gpu import agent_probe, device_evidence
 from lazaret_ml.gpu.machine import (
     GpuSetupError,
@@ -55,6 +57,11 @@ from lazaret_ml.gpu.machine import (
     boot_script,
     rented,
     run_session,
+)
+from lazaret_ml.gpu.provisioning import (
+    SERVING_GPU_MINIMUM,
+    GpuCapacityUnavailable,
+    select_machine,
 )
 from lazaret_ml.providers.aws import Ec2Machines
 from lazaret_ml.runs import (
@@ -216,7 +223,19 @@ def run_gpu_test(
         )
 
     try:
+        config_path = quarantine / dict(chosen)["config.json"]
+        minimum, config_sha = _serving_requirement(config_path)
+        count = max(gpu.gpus, minimum)
+        gpu = select_machine(gpu, count)
         files = _gpu_inputs(run, quarantine, chosen, variant, pinned=gpu.detonate_remote_code)
+        if not any(name == "config.json" and sha == config_sha for name, _, sha in files):
+            raise GpuSetupError("config.json changed while selecting the GPU machine")
+    except GpuCapacityUnavailable as exc:
+        detail = str(exc)
+        record("machine", Status.WARNING, detail, reason=Reason.COVERAGE)
+        executed("not-run", detail=detail)
+        step.finish()
+        return
     except GpuSetupError as exc:
         detail = str(exc)
         record("files", Status.FAILED, detail, reason=Reason.SETUP)
@@ -274,6 +293,12 @@ def run_gpu_test(
                 isolated_ssh=True,
             ) as host:
                 run_session(host, files, job, session)
+    except GpuCapacityUnavailable as exc:
+        detail = str(exc)
+        record("machine", Status.WARNING, detail, reason=Reason.COVERAGE)
+        executed("not-run", detail=detail)
+        step.finish()
+        return
     except GpuSetupError as exc:
         session.error = f"setup: {exc}"
     finally:
@@ -321,10 +346,13 @@ def run_gpu_test(
     if job.capture_device_evidence:
         _review_device_evidence(run, runs_dir, session, record)
 
+    machine_failed = session.stage == "machine" and session.error is not None
     executed(
-        "executed",
+        "failed" if machine_failed else "executed",
         machine="local" if gpu.provider == "local" else "rented",
-        images=[ExecutedImage(role="serving", ref=job.image, digest=image_digest(job.image))],
+        images=[]
+        if machine_failed
+        else [ExecutedImage(role="serving", ref=job.image, digest=image_digest(job.image))],
         tools={
             "engine": job.engine,
             "gpus": str(job.gpus),
@@ -369,7 +397,8 @@ def run_gpu_test(
                 else {}
             ),
         },
-        inputs={path: sha256 for path, _, sha256 in files},
+        inputs={} if machine_failed else {path: sha256 for path, _, sha256 in files},
+        detail=session.error or "" if machine_failed else "",
         not_covered={path: "another variant (GGUF)" for path in sorted(left)},
     )
     _judge(session, job, record)
@@ -394,6 +423,22 @@ def _not_applicable(paths: list[str]) -> str | None:
     if not any(p.endswith(".safetensors") for p in paths):
         return "no safetensors weights"
     return None
+
+
+def _serving_requirement(path: Path) -> tuple[int, str]:
+    with path.open("rb") as handle:
+        raw = handle.read(MAX_CONFIG + 1)
+    if len(raw) > MAX_CONFIG:
+        raise GpuSetupError("config.json exceeds the serving configuration limit")
+    try:
+        config = headers.load_json(raw)
+    except (headers.HeaderError, ValueError, RecursionError) as exc:
+        raise GpuSetupError("config.json cannot be read to determine GPU requirements") from exc
+    if not isinstance(config, dict):
+        raise GpuSetupError("config.json must contain an object")
+    model = config.get("model_type")
+    minimum = SERVING_GPU_MINIMUM.get(model, 1) if isinstance(model, str) else 1
+    return minimum, hashlib.sha256(raw).hexdigest()
 
 
 def _gpu_inputs(
@@ -447,6 +492,12 @@ def _judge(session: Session, job: Job, record: Callable[[str, Status, str], None
     # machine
     if setup and reached == 0:
         record("machine", Status.FAILED, setup)
+    elif len(session.gpus) < job.gpus:
+        record(
+            "machine",
+            Status.FAILED,
+            f"setup: expected {job.gpus} GPU(s), found {len(session.gpus)}",
+        )
     else:
         count = len(session.gpus)
         where = "this machine" if session.teardown is None else "a fresh machine for this run"
@@ -715,6 +766,7 @@ def _log_session(runs_dir: Path, run_id: str, gpu: GpuTestConfig, session: Sessi
         "run_id": run_id,
         "provider": gpu.provider,
         "machine": machine,
+        "requested_gpus": gpu.gpus,
         "gpus": session.gpus,
         "minutes": session.minutes,
         "teardown_ok": session.teardown_ok and not session.gpu_cleanup_error,

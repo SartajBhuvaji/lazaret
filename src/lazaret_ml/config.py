@@ -11,7 +11,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import yaml
 from dotenv import dotenv_values
@@ -217,12 +217,22 @@ class DigitalOceanMachine(_Strict):
     ssh_user: str = "root"
 
 
+GpuCount = Annotated[int, Field(ge=1)]
+MachineSlug = Annotated[str, Field(min_length=1)]
+
+
+class DigitalOceanGpuSize(_Strict):
+    size: MachineSlug
+    image: MachineSlug
+
+
 class DigitalOceanGpu(DigitalOceanMachine):
     region: str = "tor1"
     size: str = "gpu-h100x1-80gb"
     # The NVIDIA AI/ML-ready image (driver, CUDA, container toolkit), for any 1-GPU size.
     image: str = "gpu-h100x1-base"
     ssh_user: str = "root"
+    sizes_by_gpu_count: dict[GpuCount, DigitalOceanGpuSize] = Field(default_factory=dict)
 
 
 class LambdaGpu(_Strict):
@@ -231,6 +241,7 @@ class LambdaGpu(_Strict):
     # Lambda requires an SSH key registered with your account; Lazaret adds its own too.
     ssh_key_name: str | None = None
     ssh_user: str = "ubuntu"
+    instance_types_by_gpu_count: dict[GpuCount, MachineSlug] = Field(default_factory=dict)
 
 
 class AwsMachine(_Strict):
@@ -250,6 +261,7 @@ class AwsGpu(AwsMachine):
     # Unset: the latest Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04).
     ami: str | None = None
     disk_gb: int = Field(default=200, ge=50)
+    instance_types_by_gpu_count: dict[GpuCount, MachineSlug] = Field(default_factory=dict)
 
 
 class GpuProgramBaseline(_Strict):

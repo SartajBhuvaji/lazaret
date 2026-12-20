@@ -672,7 +672,7 @@ def _verify_program_baseline(
     session.baseline_verified = not session.baseline_changes
 
 
-def _dedicated_devices(host: Host, count: int) -> dict[str, str]:
+def _dedicated_devices(host: Host) -> dict[str, str]:
     found = host.run("nvidia-smi --query-gpu=uuid,name,mig.mode.current --format=csv,noheader", 120)
     if found.returncode:
         raise GpuSetupError("cannot verify the dedicated GPU inventory")
@@ -691,10 +691,6 @@ def _dedicated_devices(host: Host, count: int) -> dict[str, str]:
         ):
             raise GpuSetupError("dedicated GPU runs require distinct whole GPUs with MIG disabled")
         devices[normalized] = name
-    if len(devices) != count:
-        raise GpuSetupError(f"dedicated GPU run needs exactly {count} GPU(s), found {len(devices)}")
-    if not _gpu_idle(host):
-        raise GpuSetupError("cannot verify that the dedicated GPUs are idle before staging")
     return devices
 
 
@@ -730,13 +726,23 @@ def run_session(
         raise GpuSetupError("native tool probes require a dedicated rental with restricted egress")
     devices: dict[str, str] = {}
     if job.dedicated_gpu:
-        devices = _dedicated_devices(host, job.gpus)
+        devices = _dedicated_devices(host)
         session.gpus = list(devices.values())
+        if len(devices) != job.gpus:
+            raise GpuSetupError(
+                f"dedicated GPU run needs exactly {job.gpus} GPU(s), found {len(devices)}"
+            )
+        if not _gpu_idle(host):
+            raise GpuSetupError("cannot verify that the dedicated GPUs are idle before staging")
     else:
         gpus = host.run("nvidia-smi --query-gpu=name --format=csv,noheader", 120)
         if gpus.returncode != 0:
             raise GpuSetupError("no working NVIDIA GPU on the machine (nvidia-smi failed)")
         session.gpus = [line.strip() for line in gpus.stdout.splitlines() if line.strip()]
+        if len(session.gpus) < job.gpus:
+            raise GpuSetupError(
+                f"serving needs at least {job.gpus} GPU(s), found {len(session.gpus)}"
+            )
 
     session.stage = "files"
     minutes = job.max_minutes * 60
