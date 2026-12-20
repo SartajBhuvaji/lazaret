@@ -180,7 +180,9 @@ def run(job: dict[str, Any], engines: dict[str, Any] = ENGINES) -> dict[str, Any
     )
     watcher.start()
     try:
-        if job.get("agent_tool_parser"):
+        if job.get("shard"):
+            run_shard(job, result)
+        elif job.get("agent_tool_parser"):
             run_native(job, result)
         else:
             run_generation(job, engines, result)
@@ -196,6 +198,14 @@ def run(job: dict[str, Any], engines: dict[str, Any] = ENGINES) -> dict[str, Any
         result["watch_error"] = problems[0]
     result["interfaces"] = interfaces()
     return result
+
+
+def run_shard(job: dict[str, Any], result: dict[str, Any], model: str = MODEL) -> None:
+    """Probe feed-forward units one at a time instead of serving the model."""
+    probe = importlib.import_module(f"{__package__}.shard_probe" if __package__ else "shard_probe")
+    result["shard"] = probe.probe(Path(model), float(job["shard_seconds"]), int(job["shard_seed"]))
+    result["engine"] = "shard probe"
+    result["ok"] = True
 
 
 def run_generation(job: dict[str, Any], engines: dict[str, Any], result: dict[str, Any]) -> None:

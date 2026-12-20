@@ -123,7 +123,8 @@ GPU UUIDs. MIG partitions and shared or fractional GPUs are outside this path.
 
 #### Multiple GPUs
 
-The serving job requests the greater of `gpu_test.gpus` and the count documented
+A full-tier job (see Shard tier below) requests the greater of `gpu_test.gpus`
+and the count documented
 for the model's serving recipe. Kimi K2's FP8 recipe uses 16 H200 or H20 GPUs.
 MiniMax M1 and Text-01 have published eight-GPU recipes. Other model types use
 the configured count. Check VRAM, free disk space and engine support for the
@@ -169,6 +170,54 @@ Lazaret checks that the serving container is gone and that the guest reports
 idle GPUs after serving. It still calls the provider to destroy the VM when
 a check fails. Guest checks cannot verify physical tenancy or VRAM erasure.
 Confirm GPU cleanup and reuse guarantees with the provider.
+
+#### Shard tier
+
+`gpu_test.detonation_tier` picks how much of the model the test exercises:
+
+| Setting | What runs |
+| --- | --- |
+| `auto` (default) | `shard` when the family's serving recipe needs more than one GPU (Kimi K2, MiniMax M1 and Text-01), `full` otherwise |
+| `shard` | Feed-forward units probed one at a time on `gpu_test.gpus` GPUs |
+| `full` | The whole model served on the recipe's GPU count |
+
+A shard run stages every promoted file in the same chamber as a full run, with
+the same fresh VM, monitor, egress rules and teardown. It does not serve the
+model. Each routed expert, shared expert and dense MLP is read from the
+safetensors files on its own, including FP8 weights with block scales. It is
+given rows of the model's own embedding as input. Units go in a random order
+from a seed drawn per run, until half of `max_minutes` is used. The `shard-probe`
+check fails on any of these:
+
+- an output that is not finite;
+- an output more than 1,000 times the median of its kind, or above 10,000 for
+  unit-size inputs;
+- output that decodes, through the output projection and the model's own
+  tokenizer, to text that looks like a command, a fetch, encoded execution or a
+  credential path.
+
+The run saves `shard-probe-<sha256>.json` next to the run, with every probed unit,
+its output size and token IDs, the seed and any unit it could not read.
+
+A shard run always records a routine `tier` warning. It says the model was not
+served, so the load, prompt, remote-code and agent probes did not run. That
+needs sign-off. A shard finding blocks promotion. Another shard run cannot clear
+it, because a different sample could miss the unit. Only a full run may follow,
+and it carries the finding forward as a warning for the approver.
+
+When to use each tier:
+
+- Shard on every run for families above the single-GPU bar. One GPU for up to
+  `max_minutes`. For Kimi K2 that is 1.5 GPU-hours at the default window,
+  against 24 for a full run.
+- Full at release gates, before promoting any model whose shard run flagged a
+  unit, and whenever the budget allows.
+
+A shard run covers only the units it reached in the time allowed, with fixed
+inputs. It does not test routing, attention or generation, and an expert that
+behaves only on specific inputs can pass. It is evidence, not proof.
+Running the probe on real Kimi and MiniMax checkpoints on a rental has not yet
+been done.
 
 ### Credentials on rented VMs
 

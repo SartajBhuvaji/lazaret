@@ -46,6 +46,7 @@ from lazaret_ml.sandbox.docker import Completed, Runner
 
 HARNESS = Path(__file__).with_name("harness.py")
 AGENT_PROBE = Path(__file__).with_name("agent_probe.py")
+SHARD_PROBE = Path(__file__).with_name("shard_probe.py")
 MARKER = "LAZARET_RESULT "
 READY_FILE = "/var/lib/lazaret-ready"
 # The container's writable scratch space, for caches and compiled kernels.
@@ -489,6 +490,9 @@ class Job:
     trust_remote_code: bool = False
     agent_tool_parser: str | None = None
     capture_device_evidence: bool = False
+    # Shard tier: probe feed-forward units one at a time instead of serving the model.
+    shard: bool = False
+    shard_seed: int = 0
 
 
 def _gpu_arg(devices: Sequence[str]) -> str:
@@ -760,6 +764,10 @@ def run_session(
                     "trust_remote_code": job.trust_remote_code,
                     "agent_tool_parser": job.agent_tool_parser,
                     "max_minutes": job.max_minutes,
+                    "shard": job.shard,
+                    "shard_seed": job.shard_seed,
+                    # Half the window: staging, pulling and teardown need the rest.
+                    "shard_seconds": job.max_minutes * 30,
                 }
             ),
             encoding="utf-8",
@@ -767,6 +775,8 @@ def run_session(
         job_files = [("harness.py", HARNESS), ("job.json", job_file)]
         if job.agent_tool_parser:
             job_files.append(("agent_probe.py", AGENT_PROBE))
+        if job.shard:
+            job_files.append(("shard_probe.py", SHARD_PROBE))
         host.upload(job_files, f"{root}/job", 600)
     listed = host.run(f'cd "{root}/model" && find . -type f -print0 | xargs -0r sha256sum', 1800)
     if listed.returncode != 0:

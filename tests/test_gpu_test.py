@@ -718,6 +718,7 @@ def test_kimi_serving_requests_the_family_minimum(
         tmp_path,
         "lambda",
         lambda_cloud={"ssh_key_name": "test-key", "instance_types_by_gpu_count": {count: instance}},
+        detonation_tier="full",
     )
     rental = FakeMachines()
 
@@ -768,7 +769,7 @@ def test_kimi_unavailable_rental_is_reported_without_launch(tmp_path: Path) -> N
     config_path.write_text('{"model_type":"kimi_k2"}', encoding="utf-8")
     run_gpu_test(
         run,
-        gpu_config(tmp_path, "digitalocean"),
+        gpu_config(tmp_path, "digitalocean", detonation_tier="full"),
         Secrets(),
         tmp_path / "quarantine",
         tmp_path / "runs",

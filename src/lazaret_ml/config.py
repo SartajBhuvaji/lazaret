@@ -293,6 +293,10 @@ class GpuTestConfig(_Strict):
     prompts: list[str] = Field(default_factory=lambda: list(DEFAULT_PROMPTS), min_length=1)
     max_tokens: int = Field(default=64, ge=1, le=4096)
     gpus: int = Field(default=1, ge=1)
+    # full: serve the whole model. shard: probe its feed-forward units one at a time on
+    # `gpus` GPUs, for models too large to serve on every run. auto: shard when the model
+    # family's published serving recipe needs more than one GPU, full otherwise.
+    detonation_tier: Literal["auto", "shard", "full"] = "auto"
     # The machine shuts itself down after this, and each stage stops by then.
     max_minutes: int = Field(default=90, ge=10)
     restrict_node_egress: bool = False

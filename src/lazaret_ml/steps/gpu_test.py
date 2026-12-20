@@ -29,6 +29,13 @@ Checks:
   space.
 - ``teardown``: the machine was destroyed. If not, the check fails and says which.
 
+Shard tier (``gpu_test.detonation_tier``; by default for families whose serving recipe
+needs more than one GPU): the model is not served. ``shard-probe`` replaces ``load`` and
+``prompts``: its feed-forward units are probed one at a time (see
+:mod:`lazaret_ml.gpu.shard_probe` and :mod:`lazaret_ml.gpu.shard_review`), and a routine
+``tier`` warning says what did not run. A shard finding outlives the run: a later shard
+run is refused, and a full run keeps it as a warning.
+
 Which provider and GPU were used, and for how long, go to ``gpu_sessions.jsonl`` in the
 runs folder, never into run state or the manifest.
 """
@@ -42,12 +49,13 @@ import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from secrets import randbelow
 from typing import Any
 
 from lazaret_ml.config import Config, GpuTestConfig, Secrets
 from lazaret_ml.formats import headers
 from lazaret_ml.formats.architecture import MAX_CONFIG
-from lazaret_ml.gpu import agent_probe, device_evidence
+from lazaret_ml.gpu import agent_probe, device_evidence, shard_review
 from lazaret_ml.gpu.machine import (
     GpuSetupError,
     Job,
@@ -79,6 +87,7 @@ from lazaret_ml.steps.promote import promoted_files
 from lazaret_ml.steps.rebuild import REBUILT_DIR
 
 CHECKS = ("machine", "files", "load", "prompts", "activity", "teardown")
+EARLIER = "earlier shard finding: "
 SESSIONS_FILE = "gpu_sessions.jsonl"
 SHOWN = 60
 # Start-of-reply cues only. Ordinary prose that mentions a command is not a shell reply.
@@ -143,6 +152,13 @@ def run_gpu_test(
     # it cannot load is "not applicable" whatever the provider, never left waiting.
     if gpu.provider == "none" and (not rebuilt or variant):
         return  # stays pending, which blocks promotion
+    # A shard finding outlives this run: only a full run may follow it, and it keeps
+    # the finding as a warning (see _tier).
+    earlier = [
+        c.detail.removeprefix(EARLIER)
+        for c in step.checks
+        if c.name == "shard-probe" and c.reason is Reason.FINDING
+    ]
     step.status = Status.RUNNING
     step.checks = []
 
@@ -225,7 +241,19 @@ def run_gpu_test(
     try:
         config_path = quarantine / dict(chosen)["config.json"]
         minimum, config_sha = _serving_requirement(config_path)
-        count = max(gpu.gpus, minimum)
+        shard = _tier(gpu, minimum)
+        if shard and earlier:
+            detail = (
+                EARLIER + earlier[0] + "; a shard run cannot clear it: set "
+                "gpu_test.detonation_tier: full"
+            )
+            record("shard-probe", Status.FAILED, detail, reason=Reason.FINDING)
+            executed("not-run", detail="an earlier shard finding requires the full tier")
+            step.finish()
+            return
+        if earlier:
+            record("shard-probe", Status.WARNING, EARLIER + earlier[0], reason=Reason.FINDING)
+        count = gpu.gpus if shard else max(gpu.gpus, minimum)
         gpu = select_machine(gpu, count)
         files = _gpu_inputs(run, quarantine, chosen, variant, pinned=gpu.detonate_remote_code)
         if not any(name == "config.json" and sha == config_sha for name, _, sha in files):
@@ -260,9 +288,11 @@ def run_gpu_test(
         dedicated_gpu=gpu.provider != "local",
         canary_gateway=gpu.canary_gateway,
         expected_program_hashes=gpu.program_baseline.programs if gpu.program_baseline else None,
-        trust_remote_code=gpu.detonate_remote_code,
-        agent_tool_parser=gpu.agent_tool_parser if gpu.agent_probes else None,
+        trust_remote_code=gpu.detonate_remote_code and not shard,
+        agent_tool_parser=gpu.agent_tool_parser if gpu.agent_probes and not shard else None,
         capture_device_evidence=gpu.capture_device_evidence,
+        shard=shard,
+        shard_seed=randbelow(2**31),
     )
     session = Session()
     try:
@@ -343,6 +373,8 @@ def run_gpu_test(
 
     if job.agent_tool_parser:
         _review_agent_probe(run, runs_dir, session, record)
+    if job.shard:
+        _review_shards(run, runs_dir, session, files, record, minimum)
     if job.capture_device_evidence:
         _review_device_evidence(run, runs_dir, session, record)
 
@@ -356,6 +388,7 @@ def run_gpu_test(
         tools={
             "engine": job.engine,
             "gpus": str(job.gpus),
+            "detonation_tier": "shard" if job.shard else "full",
             **(
                 {
                     "container_network": "canary" if job.canary_gateway else "none",
@@ -403,6 +436,66 @@ def run_gpu_test(
     )
     _judge(session, job, record)
     step.finish()
+
+
+def _tier(gpu: GpuTestConfig, minimum: int) -> bool:
+    """Whether this run is a shard-tier run: by setting, or for ``auto`` when the model
+    family's serving recipe needs more than one GPU."""
+    if gpu.detonation_tier == "auto":
+        return minimum > 1
+    return gpu.detonation_tier == "shard"
+
+
+def _review_shards(
+    run: RunState,
+    runs_dir: Path,
+    session: Session,
+    files: list[tuple[str, Path, str]],
+    record: Callable[..., None],
+    minimum: int,
+) -> None:
+    if session.result is None:
+        return  # _judge records the failure
+    tier = (
+        "shard tier: the model was not served, so the load, prompt, remote-code and agent "
+        "probes did not run; full detonation is reserved for a release gate "
+        "(gpu_test.detonation_tier: full"
+        + (f", {minimum} GPUs for this model family" if minimum > 1 else "")
+        + "); needs sign-off"
+    )
+    record("tier", Status.WARNING, tier, routine=True)
+    try:
+        review = shard_review.parse(session.result.get("shard"))
+        vocabulary = shard_review.decoder({name: path for name, path, _ in files})
+        findings = shard_review.judge(review, vocabulary)
+        raw = (json.dumps(shard_review.evidence(review, findings), indent=2) + "\n").encode()
+        artifact = f"shard-probe-{hashlib.sha256(raw).hexdigest()}.json"
+        folder = RunStore(runs_dir).path(run.run_id).parent
+        folder.mkdir(parents=True, exist_ok=True)
+        _write_atomic(folder / artifact, raw)
+    except shard_review.ShardReviewError as exc:
+        detail = f"{exc}: {session.result.get('error') or 'no detail'}"
+        record("shard-probe", Status.FAILED, detail[: SHOWN * 10], reason=Reason.SETUP)
+        return
+    except OSError:
+        record("shard-probe", Status.FAILED, "cannot save shard evidence", reason=Reason.SETUP)
+        return
+    summary = f"{shard_review.summary(review)} / evidence {artifact}"
+    if findings:
+        detail = (
+            f"{len(findings)} finding(s): {' / '.join(findings[:5])}; {summary}; the full "
+            "tier must run before promotion (gpu_test.detonation_tier: full)"
+        )
+        record("shard-probe", Status.FAILED, detail, reason=Reason.FINDING)
+    elif not review.probed:
+        detail = f"no unit could be probed; {summary}"
+        record("shard-probe", Status.FAILED, detail, reason=Reason.COVERAGE)
+    elif review.skipped:
+        gaps = [f"{unit}: {why}" for unit, why in review.skipped]
+        detail = f"{len(gaps)} unit(s) not probed: {' / '.join(gaps[:5])}; {summary}"
+        record("shard-probe", Status.WARNING, detail, reason=Reason.COVERAGE)
+    else:
+        record("shard-probe", Status.PASSED, f"no finite, size or text findings; {summary}")
 
 
 def _variant(paths: list[str]) -> tuple[set[str], set[str]]:
@@ -515,16 +608,17 @@ def _judge(session: Session, job: Job, record: Callable[[str, Status, str], None
 
     # load, prompts, activity
     result = session.result
+    served = ("shard-probe",) if job.shard else ("load", "prompts")
     if not session.files_ok or (setup and reached <= 2):
-        for name in ("load", "prompts", "activity"):
-            if setup and reached == 2 and name == "load":
+        for name in (*served, "activity"):
+            if setup and reached == 2 and name == served[0]:
                 record(name, Status.FAILED, setup)
             else:
                 not_run(name)
     elif result is None:
-        record("load", Status.FAILED, session.error or "no result")
-        not_run("prompts")
-        not_run("activity")
+        record(served[0], Status.FAILED, session.error or "no result")
+        for name in (*served[1:], "activity"):
+            not_run(name)
     else:
         _judge_result(result, job, record, session.log, session)
 
@@ -660,7 +754,9 @@ def _judge_result(
     session: Session | None = None,
 ) -> None:
     engine = str(result.get("engine", job.engine))
-    if "load_seconds" not in result:
+    if job.shard:
+        pass  # the shard-probe check is recorded by _review_shards
+    elif "load_seconds" not in result:
         detail = f"{engine} did not load the model: {result.get('error')}"
         if log:
             detail += f"; log: {log}"

@@ -63,6 +63,9 @@ gpu_test:
   dedicated_gpu: false
   engine: vllm          # or sglang; the image is pinned by digest unless you set image
   max_minutes: 90       # the machine shuts itself down after this
+  # auto: probe feed-forward units one at a time (shard) for families whose serving
+  # recipe needs several GPUs, serve the whole model (full) otherwise.
+  detonation_tier: auto
   # Remote GPU nodes only. Restrict egress after the serving image is pulled.
   restrict_node_egress: false
   # Optional synthetic gateway on an isolated Docker network. Requires restricted node egress.
