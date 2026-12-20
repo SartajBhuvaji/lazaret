@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.75.0] - 2026-12-20
+
 ### Added
 
 - Add an opt-in network policy for rented GPU nodes after staging and before serving.
