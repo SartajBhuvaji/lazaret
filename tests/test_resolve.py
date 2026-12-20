@@ -201,6 +201,10 @@ def test_several_author_warnings_are_listed_together() -> None:
         ("mistraiai", "mistralai"),
         ("nvidla", "nvidia"),
         ("Qvven", "Qwen"),
+        ("THUDN", "THUDM"),
+        ("zai-0rg", "zai-org"),
+        ("moonsh0tai", "moonshotai"),
+        ("MiniMaxAl", "MiniMaxAI"),
     ],
 )
 def test_lookalike_author_is_a_warning(owner: str, looks_like: str) -> None:
@@ -213,7 +217,20 @@ def test_lookalike_author_is_a_warning(owner: str, looks_like: str) -> None:
     assert f"looks like {looks_like}" in detail
 
 
-@pytest.mark.parametrize("owner", ["meta-llama", "Qwen", "qwen", "my-lab", "facebookai"])
+@pytest.mark.parametrize(
+    "owner",
+    [
+        "meta-llama",
+        "Qwen",
+        "qwen",
+        "my-lab",
+        "facebookai",
+        "THUDM",
+        "zai-org",
+        "moonshotai",
+        "MiniMaxAI",
+    ],
+)
 def test_real_or_unrelated_authors_are_not_lookalikes(owner: str) -> None:
     info = replace(INFO, repo_id=f"{owner}/model", author=owner)
     account = replace(ACCOUNT, name=owner)
@@ -430,6 +447,7 @@ def test_warning_run_needs_sign_off() -> None:
         ("pytorch_model.bin", "pytorch-pickle"),
         ("model.pt", "pytorch-pickle"),
         ("tokenizer.model", "data"),
+        ("tiktoken.model", "data"),
         ("chat_template.jinja", "data"),
         ("merges.txt", "data"),
         ("LICENSE", "docs"),

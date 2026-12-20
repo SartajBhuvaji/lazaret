@@ -444,6 +444,47 @@ def test_known_templates_file_is_well_formed() -> None:
         assert len(entry["commit"]) == 40
 
 
+@pytest.mark.parametrize(
+    ("family", "repo", "digest"),
+    [
+        (
+            "GLM",
+            "zai-org/chatglm3-6b",
+            "e4496f930bf7b7bc7e7cf8232e90fd43ab4a9d8eb9c77f6ec98f5beb5c5cbeaa",
+        ),
+        (
+            "Kimi",
+            "moonshotai/Kimi-K2-Instruct",
+            "39e8c195b474c1a4148046f41fedd177b2ff8f420fa376e52fcdddb829e8f0c5",
+        ),
+        (
+            "MiniMax",
+            "MiniMaxAI/MiniMax-M1-80k",
+            "11fc33a57630c6e71a2231641db07c724208f4cc7611659c419c027c3fb3cf18",
+        ),
+    ],
+)
+def test_published_template_digest_gets_family_verdict(family: str, repo: str, digest: str) -> None:
+    record = template_check._Template("default", ["fixture"], digest, "0" * 64, [], {})
+    run = make_run({})
+    assert template_check._judge([record], run, CONFIG, FakeHub()) == []
+    assert record.verdict == "family"
+    assert record.detail == f"known {family} template ({repo})"
+
+
+def test_changed_glm_style_template_requires_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = "[gMASK]<sop>" + CHATML
+    entry = known_entry(original, "GLM", "zai-org/chatglm3-6b")
+    monkeypatch.setattr(template_check, "known_templates", lambda: [entry])
+    changed = original + "{% if messages|length > 2 %}Unreviewed template text{% endif %}"
+    run = check(tmp_path, {"tokenizer_config.json": tokenizer_config(changed)})
+    assert run.templates[0].verdict == "new"
+    assert statuses(run)["match"] is Status.WARNING
+    assert run.promotion_blockers()
+
+
 def test_an_untrusted_base_does_not_pass_its_template(tmp_path: Path) -> None:
     files = {"tokenizer_config.json": tokenizer_config(ALWAYS)}
     hub = base_hub(ALWAYS)  # the uploader's own "base" has the same poisoned template
