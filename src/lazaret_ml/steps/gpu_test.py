@@ -347,6 +347,20 @@ def run_gpu_test(
                 else {}
             ),
             **(
+                {
+                    "canary_startup": "observed" if session.canary_startup_seen else "unverified",
+                    "canary_traffic": (
+                        "observed"
+                        if session.canary_connection
+                        else "none observed"
+                        if session.canary_verified
+                        else "unverified"
+                    ),
+                }
+                if job.canary_gateway
+                else {}
+            ),
+            **(
                 {"image_platform": session.image_platform}
                 if session.serving_started and session.image_platform
                 else {}

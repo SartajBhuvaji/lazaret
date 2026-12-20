@@ -184,6 +184,7 @@ class Session:
     canary_connection: bool = False
     canary_error: str | None = None
     canary_verified: bool = False
+    canary_startup_seen: bool = False
     baseline_changes: list[str] = field(default_factory=list)
     baseline_verified: bool = False
     watch_suffix: str = ""
@@ -583,6 +584,7 @@ def _canary_network(host: Host, job: Job, session: Session, name: str) -> Iterat
         )
         if probe.returncode or _canary_events(host, gateway) != ["connection"]:
             raise GpuSetupError("canary startup probe was not observed exactly once")
+        session.canary_startup_seen = True
         try:
             yield network
         finally:

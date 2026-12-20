@@ -18,6 +18,7 @@ are the CLI's. It is a single-operator tool on this machine:
 from __future__ import annotations
 
 import difflib
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -39,6 +40,7 @@ from typing import Any
 from lazaret_ml import decisions, run_report
 from lazaret_ml.approver_keys import KEY_ENV
 from lazaret_ml.config import Settings
+from lazaret_ml.gpu import agent_probe
 from lazaret_ml.hub.source import SourceError, parse_model_ref
 from lazaret_ml.runs import RUN_FILE, Mode, RunState, RunStateError, RunStore, Status
 from lazaret_ml.steps.template_check import BASE_DIR
@@ -48,15 +50,17 @@ MAX_BODY = 64 * 1024
 DRAIN_LIMIT = 1024 * 1024
 MAX_TEMPLATE = 200_000
 MAX_DIFF_ROWS = 600
+MAX_GPU_TRANSCRIPT = 1024 * 1024
 SHA256 = re.compile(r"[0-9a-f]{64}")
+GPU_TRANSCRIPT = re.compile(r"(?:^|\s)evidence agent-probe-([0-9a-f]{64})\.json(?=$|\s)")
 STEP_NAMES = {
     "resolve": "Resolve and pin",
     "download": "Download",
     "scan": "Static scans",
     "template": "Template check",
     "weight-diff": "Weight diff",
-    "gpu-test": "GPU test",
     "rebuild": "Rebuild",
+    "gpu-test": "GPU test",
     "promote": "Sign and promote",
 }
 STATIC = {
@@ -211,6 +215,7 @@ class UiApp:
         report["state"] = kind
         report["headline"] = headline
         report["step_names"] = STEP_NAMES
+        report["step_order"] = list(STEP_NAMES)
         report["warnings"] = [
             {
                 "step": step_id,
@@ -226,7 +231,9 @@ class UiApp:
         report["approvals_required"] = approvals.required
         report["approver"] = self.approver
         report["now"] = self.now().isoformat()
-        report["template_views"] = template_views(run, store.path(run_id).parent / "templates")
+        folder = store.path(run_id).parent
+        report["template_views"] = template_views(run, folder / "templates")
+        report["gpu_probe"] = gpu_probe_view(run, folder)
         return report
 
     # Acting
@@ -407,6 +414,37 @@ def template_views(run: RunState, folder: Path) -> list[dict[str, Any]]:
             view["diff"] = side_by_side(base_text, text)
         views.append(view)
     return views
+
+
+def gpu_probe_view(run: RunState, folder: Path) -> dict[str, Any] | None:
+    """Read only the bounded, digest-matching transcript named by the current GPU check."""
+    check = next((item for item in run.step("gpu-test").checks if item.name == "agent-probe"), None)
+    if check is None or (match := GPU_TRANSCRIPT.search(check.detail)) is None:
+        return None
+    digest = match[1]
+    view: dict[str, Any] = {"sha256": digest, "transcript": None}
+    path = folder / f"agent-probe-{digest}.json"
+    try:
+        if path.is_symlink() or path.resolve(strict=True).parent != folder.resolve(strict=True):
+            return view
+        with path.open("rb") as source:
+            data = source.read(MAX_GPU_TRANSCRIPT + 1)
+        if len(data) > MAX_GPU_TRANSCRIPT or hashlib.sha256(data).hexdigest() != digest:
+            return view
+        transcript = json.loads(data)
+        agent_probe.review(
+            transcript
+        )  # Validate the shape while preserving recorded classifications.
+        if any(
+            call.get("finding") is not None
+            and (not isinstance(call["finding"], str) or len(call["finding"]) > 300)
+            for call in transcript["calls"]
+        ):
+            return view
+    except (OSError, ValueError, RuntimeError):
+        return view
+    view["transcript"] = transcript
+    return view
 
 
 class Handler(BaseHTTPRequestHandler):

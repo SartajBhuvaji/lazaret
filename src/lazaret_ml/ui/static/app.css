@@ -114,6 +114,16 @@ nav a.current { color: #FFFFFF; font-weight: 600; }
 .diff .cell.removed, .diff .cell.changed.left { background: #FBE6E2; color: #8A2318; }
 .diff .cell.added, .diff .cell.changed.right { background: #E1F2E8; color: var(--green-ink); }
 pre.template { margin: 0; padding: 14px 28px; max-height: 420px; overflow: auto; background: var(--soft); border-top: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 13px; }
+.wide > .card + .card { margin-top: 24px; }
+.gpu-facts { margin: 0; padding: 0 28px 16px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 14px 24px; }
+.gpu-facts dt { color: var(--muted); font-size: 13px; }
+.gpu-facts dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.gpu-turn { border-top: 1px solid var(--line); }
+.gpu-turn > summary, .gpu-call-head { padding: 12px 28px; overflow-wrap: anywhere; }
+.gpu-turn > summary { cursor: pointer; font-weight: 600; }
+.gpu-turn > summary .tag, .gpu-call-head .tag { margin-inline-start: 8px; white-space: normal; }
+.gpu-call { border-top: 1px solid var(--line); }
+.gpu-digest { overflow-wrap: anywhere; }
 .verdict { display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px; border-radius: 999px; font-size: 14px; font-weight: 600; background: var(--green-bg); color: var(--green-ink); }
 .verdict.new { background: var(--amber-bg); color: var(--amber-ink); }
 .verdict.failed { background: var(--red-bg); color: var(--red-ink); }
