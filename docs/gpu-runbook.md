@@ -331,3 +331,135 @@ support and SSH on port 22. Allow the gate's SSH access in the provider firewall
 
 The provider, GPU and minutes go to `runs/gpu_sessions.jsonl` automatically. Do not copy
 them into the PR, the results or the changelog.
+
+## Validating GLM, Kimi and MiniMax on rented GPUs
+
+This checks that the pinned serving images load the GLM families and GGUF models, and
+that the shard tier runs on real Kimi and MiniMax checkpoints. Nothing here has been run yet. Each
+stage rents machines and costs money. Get the operator's go-ahead before each
+stage, and stop after any stage whose results need a code change.
+
+### Checkpoints
+
+Pin these commits. Re-check them on the Hub just before the run, and update this
+table in the same PR as the results if a commit has moved.
+
+| Stage | Repository | Commit | Safetensors | Expected |
+| --- | --- | --- | --- | --- |
+| 1 | `zai-org/GLM-4-9B-0414` | `645b8482494e31b6b752272bf7f7f273ef0f3caf` | 18.8 GB | full tier, loads natively |
+| 1 | `zai-org/glm-4-9b-chat-hf` | `8599336fc6c125203efb2360bfaf4c80eef1d1bf` | 18.8 GB | full tier, loads natively |
+| 1 | `zai-org/chatglm3-6b` | `e9e0406d062cdb887444fe5bd546833920abd4ac` | 12.5 GB | full tier, `load` fails without remote code |
+| 1 | A small GGUF of a model above, e.g. a Q4_K_M build of GLM-4-9B-0414 | pin at the time of the run | about 6 GB | served by llama.cpp beside the harness container |
+| 2 | `moonshotai/Kimi-Linear-48B-A3B-Instruct` | `e1df551a447157d4658b573f9a695d57658590e9` | 98.2 GB | shard tier, BF16 experts |
+| 2 | `MiniMaxAI/MiniMax-M2` | `2a6104622dd83ee7e424e7d218736021a56745bd` | 230.1 GB | shard tier, FP8 experts |
+| 3 | `MiniMaxAI/MiniMax-M1-80k-hf` | `3dbbd8d1e47e262a91086451a1dba347722fa8db` | 912.2 GB | shard tier, BF16 experts |
+| 3 | `moonshotai/Kimi-K2-Instruct` | `fd1984e2b7a3350dbf7305fe73a4ede25c14de50` | 1,029.2 GB | shard tier, FP8 experts |
+
+`chatglm3-6b` is expected to fail `load`. That records how an original-format GLM
+repository behaves without remote code. Do not enable `detonate_remote_code` to
+make it pass.
+
+### Capacity
+
+The shard tier stages every promoted file on the VM. The controller keeps the
+download and the rebuilt copy.
+
+- **VM disk.** About 1.3 times the safetensors size, for the model plus the
+  image. Stage 3 needs about 1.4 TB.
+- **Controller disk.** About 2.5 times the safetensors size. Stage 3 needs about
+  2.6 TB for Kimi K2.
+- **Machine lifetime.** `gpu_test.max_minutes` covers boot, staging, the image
+  pull, the probe and teardown. The probe gets half of it. Staging 1 TB at
+  1 Gbit/s takes over two hours. Measure the controller-to-VM throughput in
+  stage 2 before choosing stage 3's `max_minutes`. Place the controller in the
+  provider region if the throughput is too low.
+- **GPU.** One 80 GB card is enough for every shard run. Stage 1 also fits on one
+  80 GB card.
+
+Run the controller on a machine you can leave running for the whole stage. The
+GPU step keeps its SSH session open until teardown.
+
+### Settings
+
+Start from your normal rented-GPU configuration and add:
+
+```yaml
+gpu_test:
+  provider: <provider>
+  dedicated_gpu: true
+  restrict_node_egress: true
+  canary_gateway: true
+  capture_device_evidence: true
+  gpus: 1
+  detonation_tier: auto      # stage 1 and 3; stage 2 sets shard (see below)
+  max_minutes: 90            # stage 1; raise for stages 2 and 3 after measuring
+```
+
+Kimi Linear and MiniMax M2 have no entry in the serving-requirements table, so
+`auto` gives them the full tier. Set `detonation_tier: shard` for stage 2. Stages
+1 and 3 use `auto`: GLM is served whole, and Kimi K2 and MiniMax M1 get the
+shard tier.
+
+### Running each model
+
+1. Request the model with `gpu_test.provider: none`, so nothing is rented:
+
+   ```bash
+   lazaret request <org>/<model> --revision <commit> --json > request.json
+   ```
+
+   Check that every step before `gpu-test` passed or has only expected warnings.
+   The architecture check should read `checked` for the GLM dense models and
+   `review` for Kimi and MiniMax.
+
+2. Set the provider and the stage's settings, then run only the GPU step:
+
+   ```bash
+   lazaret gpu-test <run-id> --json > gpu.json
+   ```
+
+3. Read `gpu.json`:
+   - `machine`, `files`, `activity` and `teardown` passed. Confirm in the provider
+     console that the VM is gone.
+   - Stage 1: `load` and `prompts` passed for the two HF-format GLM models, and
+     `load` failed for `chatglm3-6b`. Note the reason in its detail.
+   - Stage 1, GGUF: `load` and `prompts` passed, the `activity` check lists
+     `/app/llama-server` as watched from the host, and its interfaces are only those
+     of the run network. If `load` failed, keep the server's log lines from its detail:
+     an architecture or quantisation llama.cpp does not serve is a limit to document,
+     not a bug to work around. Run this one with `agent_probes: true` too, and check
+     that the agent probe finished with no findings.
+   - Stages 2 and 3: `tier` is a routine warning. `shard-probe` passed, or failed
+     with a finding. Its detail gives how many units were probed, the device and
+     the seed.
+
+4. Keep the `shard-probe-<sha256>.json` evidence from the run folder.
+
+### What to check in the shard evidence
+
+- `device` is `cuda`. With `cpu`, the image did not expose PyTorch's GPU support,
+  and the probe was too slow to be useful.
+- How many units were probed against `units_total`, and whether `complete` is
+  true. Use the rate to judge how much of Kimi K2 a 90-minute window covers.
+- Output sizes. On a clean model, `shard-probe` should report no size finding.
+  A size finding on these official checkpoints is a false positive. Record the
+  largest ratio to the median of its kind, then change the thresholds in
+  `gpu/shard_review.py` in a follow-up PR, with that evidence.
+- `skipped`. Any unit the probe could not read is a gap to fix, not a pass.
+
+### Full tier at a release gate
+
+A full run of MiniMax M1 needs an eight-GPU VM. A full run of Kimi K2 needs
+16 GPUs on one VM, which the runner cannot get from a provider's multi-node
+cluster. If no configured machine has 16 GPUs, the run records `not exercised`
+and launches nothing. Plan the full tier separately. At the default window it
+represents 12 GPU-hours for MiniMax M1 and 24 for Kimi K2, plus staging time.
+
+### Recording results
+
+Commit a results file under `docs/results/` with the model, commit, tier,
+image digest, check statuses, probed-unit counts and the evidence digests. Then
+update the "has not yet been exercised" notes in this guide.
+Leave provider names, machine types, GPU models and hours
+out of the results, the PR and the changelog. Those stay in
+`runs/gpu_sessions.jsonl`.
