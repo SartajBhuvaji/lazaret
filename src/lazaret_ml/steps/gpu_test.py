@@ -281,8 +281,23 @@ def run_gpu_test(
             "engine": job.engine,
             "gpus": str(job.gpus),
             **(
+                {
+                    "container_network": "canary" if job.canary_gateway else "none",
+                    "container_rootfs": "read-only",
+                    "container_capabilities": "drop-all",
+                    "gpu_allocation": "dedicated-whole" if job.dedicated_gpu else "local",
+                }
+                if session.serving_started
+                else {}
+            ),
+            **(
                 {"node_egress": "restricted after staging"}
                 if session.node_egress_restricted
+                else {}
+            ),
+            **(
+                {"image_platform": session.image_platform}
+                if session.serving_started and session.image_platform
                 else {}
             ),
         },

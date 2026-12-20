@@ -130,6 +130,8 @@ class FakeHost:
             return Completed(0, "\n".join(lines) + "\n", "")
         if " pull " in command:
             return Completed(self.pull, "", "manifest unknown" if self.pull else "")
+        if " image inspect " in command and "{{.Os}}/{{.Architecture}}" in command:
+            return Completed(0, "linux/amd64\n", "")
         return Completed(0, "", "")
 
     def upload(self, files: Sequence[tuple[str, Path]], dest: str, timeout: float) -> None:
@@ -510,6 +512,11 @@ def test_a_rented_machine_is_logged_outside_run_state(
     assert found["teardown"] == (Status.PASSED, "machine 42 destroyed")
     assert any(f"--gpus '\"device={GPU_ID}\"'" in command for command in host.commands)
     assert ("node_egress" in run.executions["gpu-test"].tools) == restrict
+    assert run.executions["gpu-test"].tools["image_platform"] == "linux/amd64"
+    assert run.executions["gpu-test"].tools["container_network"] == "none"
+    assert any(
+        "--platform linux/amd64" in command for command in host.commands if " run -d " in command
+    )
     state = run.model_dump_json()
     assert "H100" not in state and "digitalocean" not in state
     entry = json.loads((tmp_path / "runs" / SESSIONS_FILE).read_text(encoding="utf-8"))
