@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.88.0] - 2026-12-20
+
 ### Added
 
 - Include scanner findings, proxy decisions, pickle diagnostics, and GPU watcher events in the run log and verbose debug output.
