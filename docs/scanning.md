@@ -167,9 +167,12 @@ layer count to 4,096. It reports an inapplicable check for other families,
 missing root config or weights, and explicit ModelOpt profiles. It excludes
 `adapter_model.safetensors`. For a supported model type, a declared
 quantization configuration, expert layers or cross-attention requires
-review. Recognized GLM and Qwen MoE and vision variants and registered
-Kimi and MiniMax checkpoints also require review. Task-specific tensors
-outside the supported layout can also require review.
+review. Recognized GLM and Qwen MoE and vision variants also require review.
+For registered Kimi and MiniMax checkpoints, the report identifies the
+specialized layout, such as mixture of experts, latent or hybrid attention,
+or multimodal input. Missing or malformed markers required by a declared
+layout fail the check. Task-specific tensors outside the supported layout
+can also require review.
 
 ### Pickle detonation
 

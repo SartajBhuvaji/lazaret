@@ -239,8 +239,6 @@ def test_chatglm_head_and_tokenizer_use_padded_vocab(tmp_path: Path) -> None:
         {"model_type": "qwen3_moe", "num_experts": 128},
         {"model_type": "qwen3", "num_experts": 128},
         {"model_type": "qwen2_vl", "vision_config": {}},
-        {"model_type": "kimi_k2", "architectures": ["DeepseekV3ForCausalLM"]},
-        {"model_type": "minimax_text_01", "num_local_experts": 32},
         {"architectures": ["ChatGLMModel"]},
         {"architectures": ["Glm4MoeForCausalLM"]},
     ],
@@ -248,6 +246,95 @@ def test_chatglm_head_and_tokenizer_use_padded_vocab(tmp_path: Path) -> None:
 def test_glm_and_recognized_variants_require_review(tmp_path: Path, config: dict[str, Any]) -> None:
     (tmp_path / "config.json").write_text(json.dumps(config))
     assert architecture.validate(tmp_path, [])["status"] == "review"
+
+
+KIMI_K2 = {
+    "model_type": "kimi_k2",
+    "architectures": ["DeepseekV3ForCausalLM"],
+    "num_hidden_layers": 2,
+    "n_routed_experts": 4,
+    "num_experts_per_tok": 2,
+    "kv_lora_rank": 8,
+    "qk_rope_head_dim": 4,
+    "quantization_config": {"quant_method": "fp8"},
+}
+KIMI_LINEAR = {
+    "model_type": "kimi_linear",
+    "num_hidden_layers": 2,
+    "num_experts": 4,
+    "num_experts_per_token": 2,
+    "kv_lora_rank": 8,
+    "qk_rope_head_dim": 4,
+    "linear_attn_config": {"full_attn_layers": [2], "kda_layers": [1]},
+}
+MINIMAX_M1 = {
+    "model_type": "minimax_m1",
+    "num_hidden_layers": 2,
+    "num_local_experts": 4,
+    "num_experts_per_tok": 2,
+    "attn_type_list": [0, 1],
+}
+
+
+@pytest.mark.parametrize(
+    ("config", "reason"),
+    [
+        (KIMI_K2, "multi-head latent attention, quantized weights"),
+        (KIMI_LINEAR, "hybrid linear attention"),
+        (MINIMAX_M1, "hybrid attention"),
+        (
+            {
+                "model_type": "kimi_k25",
+                "text_config": KIMI_K2,
+                "vision_config": {"patch_size": 14},
+            },
+            "multimodal mixture of experts",
+        ),
+        (
+            MINIMAX_M1
+            | {"model_type": "minimax", "layer_types": ["linear_attention", "full_attention"]},
+            "hybrid attention",
+        ),
+        (
+            MINIMAX_M1 | {"model_type": "minimax_m2", "attn_type_list": [1, 1]},
+            "mixture of experts",
+        ),
+        (
+            {"architectures": ["MoonshotKimiaForCausalLM"], "kimia_audio_output_vocab": 32},
+            "audio and text model",
+        ),
+    ],
+)
+def test_specialized_layouts_require_review(
+    tmp_path: Path, config: dict[str, Any], reason: str
+) -> None:
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    result = architecture.validate(tmp_path, [])
+    assert result["status"] == "review" and reason in result["detail"]
+
+
+@pytest.mark.parametrize(
+    ("config", "field"),
+    [
+        ({"model_type": "kimi_k2", "num_hidden_layers": 2, "hidden_size": 4}, "n_routed_experts"),
+        (KIMI_K2 | {"n_routed_experts": True}, "n_routed_experts"),
+        (KIMI_K2 | {"num_experts_per_tok": 5}, "num_experts_per_tok"),
+        (KIMI_K2 | {"kv_lora_rank": 0}, "kv_lora_rank"),
+        (KIMI_K2 | {"quantization_config": {"quant_method": 8}}, "quant_method"),
+        (
+            KIMI_LINEAR | {"linear_attn_config": {"full_attn_layers": [1], "kda_layers": [1]}},
+            "linear_attn_config",
+        ),
+        (MINIMAX_M1 | {"attn_type_list": [False, 1]}, "attn_type_list"),
+        ({"model_type": "kimi_k3", "text_config": KIMI_LINEAR}, "vision_config"),
+    ],
+)
+def test_invalid_specialized_markers_fail(
+    tmp_path: Path, config: dict[str, Any], field: str
+) -> None:
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    result = architecture.validate(tmp_path, [])
+    assert result["status"] == "invalid" and field in result["detail"]
 
 
 def test_extra_layer_and_optional_tied_head(tmp_path: Path) -> None:
