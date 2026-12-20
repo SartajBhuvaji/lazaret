@@ -16,6 +16,7 @@ assumed first.
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Any
 
 from lazaret_ml.gpu.machine import GpuSetupError
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
 DLAMI_PARAMETER = (
     "/aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-ubuntu-22.04/latest/ami-id"
 )
+DEFAULT_HOST_MANAGEMENT = "/ssm/managed-instance/default-ec2-instance-management-role"
 # Canonical's Ubuntu 24.04 server AMI, latest, per region.
 UBUNTU_PARAMETER = (
     "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
@@ -85,8 +87,8 @@ class Ec2Machines:
     """EC2 instances for one job: a GPU for step 6, or a CPU machine for the sandbox.
 
     Credentials are this machine's AWS credentials (a profile, ``AWS_PROFILE``, or the
-    environment), never the trusted bucket's keys from ``.env``. The instance gets no
-    IAM role, terminates itself when it shuts down, and its disk goes with it.
+    environment). The launch attaches no IAM instance profile. The instance terminates
+    itself when it shuts down, and its disk goes with it.
     """
 
     def __init__(
@@ -112,6 +114,20 @@ class Ec2Machines:
         self.ssm = ssm
 
     def create(self, name: str, user_data: str) -> str:
+        if self.purpose == "gpu-test":
+            try:
+                setting = self.ssm.get_service_setting(SettingId=DEFAULT_HOST_MANAGEMENT)[
+                    "ServiceSetting"
+                ]
+                disabled = setting["Status"] == "Default" and setting["SettingValue"] == ""
+            except Exception:
+                raise GpuSetupError(
+                    "cannot verify AWS Systems Manager host management is disabled"
+                ) from None
+            if not disabled:
+                raise GpuSetupError(
+                    "disable AWS Systems Manager Default Host Management for GPU rentals"
+                )
         ami = (
             self.config.ami or self.ssm.get_parameter(Name=self.ami_parameter)["Parameter"]["Value"]
         )
@@ -131,7 +147,19 @@ class Ec2Machines:
             MaxCount=1,
             UserData=user_data,
             InstanceInitiatedShutdownBehavior="terminate",
-            MetadataOptions={"HttpTokens": "required", "HttpEndpoint": "enabled"},
+            MetadataOptions={
+                "HttpTokens": "required",
+                "HttpEndpoint": "enabled",
+                **(
+                    {
+                        "HttpPutResponseHopLimit": 1,
+                        "HttpProtocolIpv6": "disabled",
+                        "InstanceMetadataTags": "disabled",
+                    }
+                    if self.purpose == "gpu-test"
+                    else {}
+                ),
+            },
             NetworkInterfaces=[interface],
             BlockDeviceMappings=[
                 {
@@ -154,6 +182,34 @@ class Ec2Machines:
             ],
         )
         return str(done["Instances"][0]["InstanceId"])
+
+    def seal_gpu_metadata(self, machine_id: str) -> None:
+        """Close IMDS after cloud-init and confirm the isolation from the controller."""
+        try:
+            self.ec2.modify_instance_metadata_options(
+                InstanceId=machine_id, HttpEndpoint="disabled"
+            )
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
+                found = self.ec2.describe_instances(InstanceIds=[machine_id])
+                instance = found["Reservations"][0]["Instances"][0]
+                if instance.get("InstanceId") != machine_id:
+                    raise GpuSetupError("cannot verify the AWS GPU VM identity")
+                if instance.get("IamInstanceProfile") is not None:
+                    raise GpuSetupError("cannot verify AWS GPU VM without an IAM instance profile")
+                options = instance["MetadataOptions"]
+                if (
+                    options.get("State") == "applied"
+                    and options.get("HttpEndpoint") == "disabled"
+                    and options.get("HttpTokens") == "required"
+                ):
+                    return
+                time.sleep(2)
+        except GpuSetupError:
+            raise
+        except Exception:
+            raise GpuSetupError("cannot disable or verify AWS GPU VM metadata access") from None
+        raise GpuSetupError("AWS GPU VM metadata access did not reach the required state")
 
     def address(self, machine_id: str) -> str | None:
         found = self.ec2.describe_instances(InstanceIds=[machine_id])

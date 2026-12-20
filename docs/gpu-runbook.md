@@ -24,6 +24,28 @@ Local GPU serving requires explicit trust in the exact model revision. Set
 to `gpu_test.trusted_local_revisions` for each independently trusted revision.
 New revisions need their own entries.
 
+### Credentials on rented VMs
+
+Keep cloud, Hugging Face and storage credentials on the controller. Run GPU tests
+with a trusted base image that contains no credentials or management agents with
+cloud access, and use a serving image that can be pulled without a registry login.
+SSH uses a per-rental login key and disables agent forwarding.
+
+On AWS the VM starts without an IAM instance profile. It requires IMDSv2 while
+cloud-init reads the bootstrap data. AWS can expose instance identity credentials
+through IMDS even without a profile, so Lazaret disables IMDS from the controller
+and verifies that it is disabled before uploading the model. The controller
+needs `ec2:ModifyInstanceMetadataOptions` and `ec2:DescribeInstances`. It also
+needs `ssm:GetServiceSetting` to confirm that Systems Manager Default Host
+Management is disabled in the rental region before launch. Restrict who can
+attach a profile or re-enable IMDS on test VMs.
+[AWS instance identity roles](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/iam-roles-for-amazon-ec2.html)
+[AWS Systems Manager credential storage](https://docs.aws.amazon.com/systems-manager/latest/userguide/ssm-agent-technical-details.html)
+
+DigitalOcean and Lambda use their API credentials on the controller. Their VM
+launch requests contain generated bootstrap data. Lambda also requires the name
+of a registered public SSH key. Use a key dedicated to these disposable runs.
+
 For a disposable GPU VM, set `gpu_test.restrict_node_egress: true` to try
 the node firewall. Bootstrap can install packages and pull the pinned image.
 After staging, Lazaret applies an [nftables policy](https://www.netfilter.org/projects/nftables/manpage.html)
