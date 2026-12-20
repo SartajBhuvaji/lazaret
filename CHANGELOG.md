@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.80.0] - 2026-12-20
+
 ### Added
 
 - Add an optional digest-bound GPU program baseline that verifies image hashes and reports unlisted host-observed executable paths.
