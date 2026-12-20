@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.83.0] - 2026-12-20
+
 ### Added
 
 - Warn on shell-shaped GPU replies and structured tool requests emitted by chat templates, including approved templates.
