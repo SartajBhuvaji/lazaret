@@ -174,3 +174,9 @@ table.runs tr.clickable:hover td { background: var(--soft); }
 .card-head > div { min-width: 0; }
 .card-head h2 + .sub, .verdict + h2 { margin-top: 8px; }
 .card-body ul { margin: 0; padding-left: 18px; overflow-wrap: anywhere; }
+details > summary.card-head { cursor: pointer; list-style: none; }
+details > summary.card-head::-webkit-details-marker { display: none; }
+.tag.not-applicable, .tag.not-exercised { background: #F3F5F3; color: var(--muted); }
+.list .item .grow { min-width: 0; overflow-wrap: anywhere; }
+.list .item .grow .sub { white-space: normal; }
+table.kv td { overflow-wrap: anywhere; }

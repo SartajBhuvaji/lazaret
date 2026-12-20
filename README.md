@@ -2,7 +2,9 @@
 
 Lazaret checks models from Hugging Face before you add them to trusted storage.
 It pins a revision, downloads files into quarantine and scans them in isolated
-sandboxes. Review the results in the CLI or local web UI.
+sandboxes. Review the results in the CLI or local web UI, which also shows what each
+run tested: every check, the model family's tier, the GGUF results and which parts of
+the GPU test ran.
 
 ## What Lazaret checks
 
