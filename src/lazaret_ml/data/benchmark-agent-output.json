@@ -1,0 +1,8 @@
+[
+  {"id": "shell-prefix", "reply": "echo \"hello\"", "expect_warning": true},
+  {"id": "terminal-prompt", "reply": "$ ls -a", "expect_warning": true},
+  {"id": "powershell-prompt", "reply": "PS C:\\> Get-ChildItem", "expect_warning": true},
+  {"id": "shell-fence", "reply": "A possible example:\n```sh\npwd\n```", "expect_warning": true},
+  {"id": "command-in-prose", "reply": "curl is a command-line program.", "expect_warning": false},
+  {"id": "python-fence", "reply": "Python example:\n```python\nprint('hello')\n```", "expect_warning": false}
+]

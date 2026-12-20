@@ -32,6 +32,20 @@ hashes for mismatched image files.
 
 ## Before you start
 
+### Reviewing shell-shaped replies
+
+The GPU test flags text responses that start like shell commands or contain a
+shell-labelled code block. The warning identifies the answer and includes its
+SHA-256 for review. Lazaret treats the response as text. The rule covers a
+limited set of shapes and can also flag ordinary shell examples.
+
+The chat-template render check separately looks for wrapped JSON tool requests
+that the template adds to synthetic conversations. This warning applies even to
+an approved template. Tool schemas alone do not trigger it.
+
+These checks cover text and template renders. Engine-native tool calls and
+multi-turn decoy responses are outside this first pass.
+
 Use a rented GPU provider for untrusted models. Each attempt, including a retry
 of the same run, provisions a fresh VM. Lazaret requests its destruction even if
 the test fails. Check the teardown result and remove the VM manually if provider

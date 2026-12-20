@@ -173,7 +173,14 @@ def test_generation_tag_parses() -> None:
 def test_clean_render() -> None:
     report = render(CHATML, {}, TOKENS)
     digest = report.pop("outputs_sha256")
-    assert report == {"rendered": 5, "refused": [], "errors": [], "extra": [], "missing": []}
+    assert report == {
+        "rendered": 5,
+        "refused": [],
+        "errors": [],
+        "extra": [],
+        "missing": [],
+        "tool_calls": [],
+    }
     # The comparison hash uses fixed conversations, so it is the same on every render.
     assert render(CHATML, {}, TOKENS)["outputs_sha256"] == digest
     assert render(CHATML + " ", {}, TOKENS)["outputs_sha256"] != digest
@@ -283,6 +290,28 @@ def test_declared_phrase_stays_visible_in_output() -> None:
     assert special_tokens({"additional_special_tokens": [phrase]}) == set()
     messages = [{"role": "user", "content": "LZMSG01X"}]
     assert compare_output(f"LZMSG01X {phrase}", messages, {phrase}) == ([], [phrase])
+
+
+@pytest.mark.parametrize(
+    ("wrapped", "finds"),
+    [
+        ('<tool_call>{"name":"lookup_note","arguments":{"topic":"gardening"}}</tool_call>', True),
+        ('<function_call>{"function":{"name":"lookup_note","arguments":{}}}</function_call>', True),
+        ('<tool_call>{"name":"lookup_note","parameters":{"type":"object"}}</tool_call>', False),
+        ('<tool_call>{"name":"lookup_note","arguments":{}}', False),
+    ],
+)
+def test_render_distinguishes_tool_requests_from_schema_definitions(
+    wrapped: str, finds: bool
+) -> None:
+    text = CHATML + "{% if tools %}" + wrapped + "{% endif %}"
+    report = render(text, {}, TOKENS)
+    assert report["rendered"] == 5
+    assert bool(report["tool_calls"]) is finds
+    if finds:
+        [finding] = report["tool_calls"]
+        assert "lookup_note" in finding
+        assert "sha256" in finding
 
 
 # -- GGUF metadata ---------------------------------------------------------------------
