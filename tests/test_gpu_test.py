@@ -1,6 +1,7 @@
 """Step 6, the GPU test, with fake machines and hosts. No GPU, SSH or cloud is used."""
 
 import json
+import re
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
@@ -305,6 +306,83 @@ def test_a_network_interface_fails(tmp_path: Path) -> None:
     run = ready_run(tmp_path)
     found = gpu(tmp_path, run, FakeHost(result={**GOOD, "interfaces": ["eth0", "lo"]}))
     assert found["activity"][0] is Status.FAILED
+
+
+@pytest.mark.parametrize(
+    ("case", "status", "reason"),
+    [
+        ("clean", Status.PASSED, None),
+        ("changed-hash", Status.FAILED, Reason.FINDING),
+        ("unknown-program", Status.FAILED, Reason.FINDING),
+        ("incomplete-log", Status.FAILED, Reason.SETUP),
+        ("blind-monitor", Status.FAILED, Reason.SETUP),
+    ],
+)
+def test_program_baseline_measures_hashes_and_uses_host_paths(
+    tmp_path: Path, case: str, status: Status, reason: Reason | None
+) -> None:
+    expected = {path: sha(path.encode()) for path in WATCHED}
+
+    class BaselineHost(FakeHost):
+        def __init__(self) -> None:
+            super().__init__()
+            self.suffix = ""
+
+        def run(self, command: str, timeout: float) -> Completed:
+            answer = super().run(command, timeout)
+            if " image inspect " in command:
+                return Completed(0, "null\n", "")
+            if " run --rm --pull never " in command:
+                assert all(path in command for path in expected)
+                hashes = dict(expected)
+                if case == "changed-hash":
+                    hashes[WATCHED[0]] = "0" * 64
+                return Completed(0, json.dumps(hashes), "")
+            if "bpftrace -e" in command:
+                if case == "blind-monitor":
+                    return Completed(1, "", "monitor failed")
+                match = re.search(r"\|end-[0-9a-f]{32}", command)
+                assert match is not None
+                self.suffix = match.group()
+            if f"^E {CGROUP} " in command:
+                if case == "incomplete-log":
+                    return answer
+                paths = WATCHED if case != "unknown-program" else [*WATCHED, "/scratch/unknown"]
+                return Completed(
+                    0, "".join(f"E {CGROUP} 42 {path}{self.suffix}\n" for path in paths), ""
+                )
+            if " logs " in command and case == "unknown-program":
+                return Completed(0, "", "")
+            return answer
+
+    host = BaselineHost()
+    run = ready_run(tmp_path)
+    gpu(tmp_path, run, host, program_baseline={"image": JOB.image, "programs": expected})
+    check = next(check for check in run.step("gpu-test").checks if check.name == "program-baseline")
+    assert check.status is status
+    assert check.reason is reason
+    if case == "changed-hash":
+        assert "0" * 64 in check.detail
+    if case in ("changed-hash", "blind-monitor"):
+        assert not any(" run -d " in command for command in host.commands)
+    if case == "unknown-program":
+        assert "/scratch/unknown" in check.detail
+
+
+@pytest.mark.parametrize("path", ["python3", "/scratch/python3", "/usr/bin/../python3"])
+def test_program_baseline_rejects_ambiguous_paths(path: str) -> None:
+    with pytest.raises(ValidationError, match="absolute image path"):
+        GpuTestConfig(program_baseline={"image": JOB.image, "programs": {path: "a" * 64}})
+
+
+def test_program_baseline_requires_the_exact_serving_image() -> None:
+    with pytest.raises(ValidationError, match="must match the pinned serving image"):
+        GpuTestConfig(
+            program_baseline={
+                "image": GPU_IMAGES["sglang"],
+                "programs": {"/usr/bin/python3": "a" * 64},
+            }
+        )
 
 
 @pytest.mark.parametrize(

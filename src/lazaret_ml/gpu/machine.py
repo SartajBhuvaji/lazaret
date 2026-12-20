@@ -108,6 +108,30 @@ WATCH_PROGRAM = (
     '{ printf("E %llu %d %s\\n", cgroup, pid, str(args->filename)); }'
 )
 MAX_WATCH_LINES = 200_000
+BASELINE_SCRIPT = """
+import hashlib
+import json
+import pathlib
+import sys
+
+hashes = {}
+for name in sys.argv[1:]:
+    path = pathlib.Path(name)
+    try:
+        target = path.resolve(strict=True)
+    except FileNotFoundError:
+        hashes[name] = None
+        continue
+    if not target.is_file() or target.parts[1:2] not in (("usr",), ("bin",), ("opt",)):
+        hashes[name] = None
+        continue
+    digest = hashlib.sha256()
+    with target.open("rb") as binary:
+        for chunk in iter(lambda: binary.read(1024 * 1024), b""):
+            digest.update(chunk)
+    hashes[name] = digest.hexdigest()
+print(json.dumps(hashes))
+"""
 
 
 class GpuSetupError(Exception):
@@ -159,6 +183,9 @@ class Session:
     canary_connection: bool = False
     canary_error: str | None = None
     canary_verified: bool = False
+    baseline_changes: list[str] = field(default_factory=list)
+    baseline_verified: bool = False
+    watch_suffix: str = ""
 
 
 # -- keys and boot config ---------------------------------------------------------------
@@ -446,6 +473,11 @@ class Job:
     restrict_node_egress: bool = False
     dedicated_gpu: bool = False
     canary_gateway: bool = False
+    expected_program_hashes: dict[str, str] | None = None
+
+
+def _gpu_arg(devices: Sequence[str]) -> str:
+    return shlex.quote('"device=' + ",".join(devices) + '"') if devices else "all"
 
 
 def docker_run(
@@ -457,12 +489,11 @@ def docker_run(
     root = host.root
     if job.dedicated_gpu and len(devices) != job.gpus:
         raise GpuSetupError("cannot start without the verified dedicated GPU devices")
-    gpu_arg = shlex.quote('"device=' + ",".join(devices) + '"') if devices else "all"
     network_args = "--network none" if network == "none" else _canary_network_args(network)
     return " ".join(
         [
             host.docker,
-            f"run -d --name {name} --gpus {gpu_arg} {network_args} --read-only",
+            f"run -d --name {name} --gpus {_gpu_arg(devices)} {network_args} --read-only",
             # Scratch space is the only writable place. It allows exec: Triton and
             # TorchInductor compile small libraries there and load them.
             f"--tmpfs /tmp:rw,exec,size=8g --tmpfs {SCRATCH}:rw,exec,size=16g",
@@ -574,6 +605,45 @@ def _gpu_idle(host: Host) -> bool:
     return result.returncode == 0 and not result.stdout.strip()
 
 
+def _verify_program_baseline(
+    host: Host, image: str, devices: Sequence[str], expected: dict[str, str], session: Session
+) -> None:
+    volumes = host.run(
+        f"{host.docker} image inspect --format '{{{{json .Config.Volumes}}}}' {shlex.quote(image)}",
+        60,
+    )
+    if volumes.returncode or volumes.stdout.strip() not in ("null", "{}"):
+        raise GpuSetupError("program baselines require a serving image without declared volumes")
+    command = (
+        f"{host.docker} run --rm --pull never --network none --read-only --cap-drop ALL "
+        f"--gpus {_gpu_arg(devices)} "
+        f"--security-opt no-new-privileges --entrypoint python3 {shlex.quote(image)} "
+        f"-I -c {shlex.quote(BASELINE_SCRIPT)} {shlex.join(sorted(expected))}"
+    )
+    measured = host.run(command, 120)
+    if measured.returncode:
+        raise GpuSetupError("cannot measure the serving image program baseline")
+    try:
+        actual = json.loads(measured.stdout)
+    except ValueError:
+        raise GpuSetupError("invalid serving image program baseline measurements") from None
+    if (
+        not isinstance(actual, dict)
+        or actual.keys() != expected.keys()
+        or any(
+            sha is not None and (not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha))
+            for sha in actual.values()
+        )
+    ):
+        raise GpuSetupError("incomplete serving image program baseline measurements")
+    session.baseline_changes = [
+        f"{path!r}: expected {expected[path]}, measured {actual[path] or 'missing or unsafe path'}"
+        for path in sorted(expected)
+        if actual[path] != expected[path]
+    ]
+    session.baseline_verified = not session.baseline_changes
+
+
 def _dedicated_devices(host: Host, count: int) -> dict[str, str]:
     found = host.run("nvidia-smi --query-gpu=uuid,name,mig.mode.current --format=csv,noheader", 120)
     if found.returncode:
@@ -658,6 +728,13 @@ def run_session(
         restrict_egress(host)
         session.node_egress_restricted = True
 
+    if job.expected_program_hashes is not None:
+        _verify_program_baseline(
+            host, job.image, list(devices), job.expected_program_hashes, session
+        )
+        if session.baseline_changes:
+            raise GpuSetupError("serving image program baseline differs from the approved baseline")
+
     name = f"lazaret-gpu-{secrets.token_hex(6)}"
     with _canary_network(host, job, session, name) as network:
         _serve(host, job, session, list(devices), name, network, minutes)
@@ -673,9 +750,13 @@ def _serve(
     minutes: int,
 ) -> None:
     session.stage = "load"
+    if job.expected_program_hashes is not None:
+        session.watch_suffix = "|end-" + secrets.token_hex(16)
     watcher = start_watch(host, session)
     cgroup: str | None = None
     try:
+        if job.expected_program_hashes is not None and (watcher is None or session.watch_error):
+            raise GpuSetupError("program baseline requires a working host executable monitor")
         if job.dedicated_gpu and not _gpu_idle(host):
             raise GpuSetupError("cannot verify that the dedicated GPUs are idle before serving")
         started = host.run(docker_run(host, job, name, devices, network), 600)
@@ -708,9 +789,12 @@ def start_watch(host: Host, session: Session) -> str | None:
     """Start bpftrace on the host; return its process id. On a problem, say so in the
     session and carry on: the load still runs, but the activity check will fail."""
     log, err = f"{host.root}/{WATCH_LOG}", f"{host.root}/{WATCH_ERR}"
+    program = WATCH_PROGRAM
+    if session.watch_suffix:
+        program = program.replace(r"%s\n", rf"%s{session.watch_suffix}\n")
     started = host.run(
-        f'rm -f "{log}" "{err}"; nohup {host.sudo}env BPFTRACE_STRLEN=200 bpftrace -e '
-        f'{shlex.quote(WATCH_PROGRAM)} > "{log}" 2> "{err}" < /dev/null & echo $!',
+        f'rm -f "{log}" "{err}"; nohup {host.sudo}env BPFTRACE_STRLEN=200 BPFTRACE_MAX_STRLEN=200 bpftrace -e '
+        f'{shlex.quote(program)} > "{log}" 2> "{err}" < /dev/null & echo $!',
         60,
     )
     pid = started.stdout.strip().splitlines()[-1:] if started.returncode == 0 else []
@@ -759,10 +843,12 @@ def stop_watch(host: Host, pid: str | None, cgroup: str | None, session: Session
     if listed.returncode not in (0, 1):  # grep: 1 means no lines
         session.watch_error = f"cannot read the host monitor's log: {listed.stderr[-200:]}"
         return
-    session.watch_error, session.host_programs = parse_watch(listed.stdout, cgroup)
+    session.watch_error, session.host_programs = parse_watch(
+        listed.stdout, cgroup, session.watch_suffix
+    )
 
 
-def parse_watch(text: str, cgroup: str) -> tuple[str | None, list[str] | None]:
+def parse_watch(text: str, cgroup: str, suffix: str = "") -> tuple[str | None, list[str] | None]:
     """(a problem, or None; the programs the container ran) from the monitor's lines."""
     lines = text.splitlines()
     if len(lines) > MAX_WATCH_LINES:
@@ -772,7 +858,10 @@ def parse_watch(text: str, cgroup: str) -> tuple[str | None, list[str] | None]:
         parts = line.split(" ", 3)
         if len(parts) != 4 or parts[0] != "E" or parts[1] != cgroup:
             return f"unreadable monitor line: {line[:100]!r}", None
-        programs.add(parts[3])
+        path = parts[3]
+        if suffix and not path.endswith(suffix):
+            return "the host monitor returned an incomplete executable record", None
+        programs.add(path.removesuffix(suffix))
     if not any(Path(p).name.startswith("python") for p in programs):
         return "the host monitor never saw the container's entrypoint start", None
     return None, sorted(programs)

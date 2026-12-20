@@ -7,10 +7,28 @@ enough, about 20 minutes.
 
 Remote GPU serving uses the disposable VM as its isolation boundary. The
 GPU container shares that VM's kernel and driver and does not use gVisor.
-The activity check compares full executable paths against expected names
-and image directories. It does not verify individual binary hashes. The
-in-container watcher samples arguments for context. Short-lived processes
-may appear only in the host's executable-path log.
+By default, the activity check compares executable paths against expected names
+and image directories. The optional program baseline below adds image hashes and
+exact paths. The in-container watcher samples arguments for context. Short-lived
+processes may appear only in the host's executable-path log.
+
+### Pinning expected serving programs
+
+Set `gpu_test.program_baseline.image` to the exact digest-pinned serving image
+reference, and `gpu_test.program_baseline.programs` to a mapping from exact
+executable paths to lowercase SHA-256 digests. Build the mapping from a known
+clean serving run and trusted image. Include the interpreter and any compilers
+and helpers that actually run. Any image change requires a matching baseline.
+
+Before serving, Lazaret measures these paths in a read-only probe of the same
+image and GPU allocation. It refuses images with declared Docker volumes in
+this mode. An image hash mismatch or a host-observed path absent from the
+mapping is a finding. Incomplete host observations fail the check.
+
+The hash probe measures the image before serving. Per-exec hashes, authoritative
+argv capture and default baselines for the supported serving images are still
+open. The report includes the observed path for unlisted executables and both
+hashes for mismatched image files.
 
 ## Before you start
 

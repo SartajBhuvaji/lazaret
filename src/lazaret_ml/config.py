@@ -252,6 +252,25 @@ class AwsGpu(AwsMachine):
     disk_gb: int = Field(default=200, ge=50)
 
 
+class GpuProgramBaseline(_Strict):
+    image: str
+    programs: dict[str, str] = Field(min_length=1, max_length=256)
+
+    @model_validator(mode="after")
+    def _valid_programs(self) -> GpuProgramBaseline:
+        for path, digest in self.programs.items():
+            if (
+                len(path) > 198
+                or not re.fullmatch(r"/(?:usr|bin|opt)(?:/[a-zA-Z0-9._+-]+)+", path)
+                or any(part in (".", "..") for part in path.split("/"))
+                or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            ):
+                raise ValueError(
+                    "program baseline needs an absolute image path and lowercase SHA-256"
+                )
+        return self
+
+
 class GpuTestConfig(_Strict):
     # Where step 6 runs: none (the step waits; run `lazaret gpu-test` later), local (this
     # machine's GPU), or a fresh machine on digitalocean, lambda or aws.
@@ -268,6 +287,7 @@ class GpuTestConfig(_Strict):
     canary_gateway: bool = False
     dedicated_gpu: bool = False
     trusted_local_revisions: list[str] = Field(default_factory=list)
+    program_baseline: GpuProgramBaseline | None = None
     digitalocean: DigitalOceanGpu = DigitalOceanGpu()
     lambda_cloud: LambdaGpu = LambdaGpu()
     aws: AwsGpu = AwsGpu()
@@ -289,6 +309,11 @@ class GpuTestConfig(_Strict):
             raise ValueError("gpu_test.restrict_node_egress requires a rented GPU node")
         if self.image is not None and not _PINNED_IMAGE.fullmatch(self.image):
             raise ValueError("gpu_test.image must be pinned by digest (name@sha256:...)")
+        if (
+            self.program_baseline is not None
+            and self.program_baseline.image != self.serving_image()
+        ):
+            raise ValueError("gpu_test.program_baseline.image must match the pinned serving image")
         if self.provider == "lambda" and not self.lambda_cloud.ssh_key_name:
             raise ValueError("gpu_test.lambda_cloud.ssh_key_name is required for lambda")
         if self.provider == "aws" and not self.aws.security_group_id:

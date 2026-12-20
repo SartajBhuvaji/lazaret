@@ -200,6 +200,7 @@ def run_gpu_test(
         restrict_node_egress=gpu.restrict_node_egress,
         dedicated_gpu=gpu.provider != "local",
         canary_gateway=gpu.canary_gateway,
+        expected_program_hashes=gpu.program_baseline.programs if gpu.program_baseline else None,
     )
     session = Session()
     try:
@@ -235,6 +236,28 @@ def run_gpu_test(
     finally:
         if gpu.provider != "local":
             _log_session(runs_dir, run.run_id, gpu, session)
+
+    if job.expected_program_hashes is not None:
+        unlisted = sorted(set(session.host_programs or ()) - job.expected_program_hashes.keys())
+        if session.baseline_changes or unlisted:
+            findings = session.baseline_changes + [
+                f"unlisted executable {path!r}" for path in unlisted
+            ]
+            record(
+                "program-baseline",
+                Status.FAILED,
+                ", ".join(findings[:SHOWN]),
+                reason=Reason.FINDING,
+            )
+        elif not session.baseline_verified or session.watch_error or not session.host_programs:
+            detail = session.watch_error or session.error or "no host executable evidence"
+            record("program-baseline", Status.FAILED, detail, reason=Reason.SETUP)
+        else:
+            record(
+                "program-baseline",
+                Status.PASSED,
+                "image hashes and host-observed executable paths match",
+            )
 
     if job.canary_gateway:
         if session.canary_connection:
@@ -397,7 +420,11 @@ def _judge_result(
     session = session or Session(watch_error="no host monitor for this session")
     seen = [*result.get("programs", []), *(session.host_programs or [])]
     programs = sorted({str(p) for p in seen})
-    unexpected = [repr(p)[:240] for p in programs if not _expected_program(p)]
+    unexpected = (
+        [repr(p)[:240] for p in programs if not _expected_program(p)]
+        if job.expected_program_hashes is None
+        else []
+    )
     observed_argv = result.get("observed_argv")
     argv_note = ""
     if isinstance(observed_argv, list):
