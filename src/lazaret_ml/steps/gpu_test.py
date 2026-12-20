@@ -199,6 +199,7 @@ def run_gpu_test(
         max_minutes=gpu.max_minutes,
         restrict_node_egress=gpu.restrict_node_egress,
         dedicated_gpu=gpu.provider != "local",
+        canary_gateway=gpu.canary_gateway,
     )
     session = Session()
     try:
@@ -234,6 +235,20 @@ def run_gpu_test(
     finally:
         if gpu.provider != "local":
             _log_session(runs_dir, run.run_id, gpu, session)
+
+    if job.canary_gateway:
+        if session.canary_connection:
+            record(
+                "canary",
+                Status.FAILED,
+                "the gateway observed a connection during serving",
+                reason=Reason.FINDING,
+            )
+        elif not session.canary_verified:
+            detail = session.canary_error or session.error or "the canary gateway did not run"
+            record("canary", Status.FAILED, detail, reason=Reason.SETUP)
+        else:
+            record("canary", Status.PASSED, "startup probe observed, no serving connections seen")
 
     executed(
         "executed",
@@ -389,7 +404,8 @@ def _judge_result(
         samples = [repr(line)[:300] for line in observed_argv[:16] if isinstance(line, str)]
         if samples:
             argv_note = "; sampled argv: " + ", ".join(samples)
-    if interfaces != ["lo"]:
+    expected_interfaces = ["eth0", "lo"] if job.canary_gateway else ["lo"]
+    if sorted(interfaces) != expected_interfaces:
         record(
             "activity",
             Status.FAILED,
@@ -419,10 +435,11 @@ def _judge_result(
             reason=Reason.FINDING,
         )
     else:
+        network = "isolated canary network" if job.canary_gateway else "no network (loopback only)"
         record(
             "activity",
             Status.PASSED,
-            "no network (loopback only), read-only root and model; programs, watched from "
+            f"{network}, read-only root and model; programs, watched from "
             "the host: " + (", ".join(programs[:SHOWN]) or "none seen") + argv_note,
         )
 

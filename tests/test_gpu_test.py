@@ -307,6 +307,89 @@ def test_a_network_interface_fails(tmp_path: Path) -> None:
     assert found["activity"][0] is Status.FAILED
 
 
+@pytest.mark.parametrize(
+    ("case", "status", "reason"),
+    [
+        ("clean", Status.PASSED, None),
+        ("connection", Status.FAILED, Reason.FINDING),
+        ("bad-network", Status.FAILED, Reason.SETUP),
+        ("blind-probe", Status.FAILED, Reason.SETUP),
+        ("lost-log", Status.FAILED, Reason.SETUP),
+    ],
+)
+def test_canary_network_is_probed_and_judged_outside_the_workload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    status: Status,
+    reason: Reason | None,
+) -> None:
+    class CanaryHost(FakeHost):
+        def run(self, command: str, timeout: float) -> Completed:
+            answer = super().run(command, timeout)
+            if " network inspect " in command:
+                mode = "nat" if case == "bad-network" else "isolated"
+                return Completed(0, f"bridge true false {mode}", "")
+            if "inspect --format '{{.State.Running}}'" in command:
+                return Completed(0, "true", "")
+            if " logs " in command and command.endswith("-canary"):
+                serving_started = any("--gpus" in previous for previous in self.commands)
+                if case == "blind-probe" or (serving_started and case == "lost-log"):
+                    return Completed(0, "", "")
+                records = (
+                    "connection\nconnection\n"
+                    if serving_started and case == "connection"
+                    else "connection\n"
+                )
+                return Completed(0, records, "")
+            if " logs " in command and case == "connection":
+                return Completed(
+                    0, "", ""
+                )  # The gateway finding survives a missing harness result.
+            if "--gpus" in command:
+                assert "--dns 127.0.0.1" in command
+                assert " --network none " not in command
+                assert any(
+                    previous.endswith("-canary") and " logs " in previous
+                    for previous in self.commands
+                )
+            return answer
+
+    host = CanaryHost(result={**GOOD, "interfaces": ["eth0", "lo"]})
+    machines = FakeMachines()
+    monkeypatch.setattr(
+        step_module, "rented", partial(rented, run=fake_keygen, sleep=lambda s: None)
+    )
+    monkeypatch.setattr(
+        step_module,
+        "run_session",
+        lambda remote, files, job, session: run_session(host, files, job, session),
+    )
+    run = ready_run(tmp_path)
+    run_gpu_test(
+        run,
+        gpu_config(tmp_path, "digitalocean", canary_gateway=True, restrict_node_egress=True),
+        Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "runs",
+        machines=lambda config, secrets: machines,
+    )
+    check = next(check for check in run.step("gpu-test").checks if check.name == "canary")
+    assert check.status is status
+    assert check.reason is reason
+    assert any(" network rm " in command for command in host.commands)
+    assert machines.destroyed == ["42"]
+    if case in ("bad-network", "blind-probe"):
+        assert not any("--gpus" in command for command in host.commands)
+    if case == "clean":
+        assert checks(run)["activity"][0] is Status.PASSED
+
+
+def test_canary_requires_egress_restriction() -> None:
+    with pytest.raises(ValidationError, match="canary_gateway requires"):
+        GpuTestConfig(provider="digitalocean", canary_gateway=True)
+
+
 @pytest.mark.parametrize("restrict", [False, True])
 def test_a_rented_machine_is_logged_outside_run_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restrict: bool

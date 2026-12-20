@@ -66,9 +66,22 @@ the node firewall. Bootstrap can install packages and pull the pinned image.
 After staging, Lazaret applies an [nftables policy](https://www.netfilter.org/projects/nftables/manpage.html)
 for IPv4 and IPv6, allowing loopback and replies to inbound SSH on port 22.
 It drops forwarded packets and other outbound traffic. The serving container
-still uses Docker's no-network mode. Lazaret checks the policy over a fresh SSH
+uses Docker's no-network mode by default. Lazaret checks the policy over a fresh SSH
 connection before starting the container. If installation or confirmation fails,
 the run stops and provider teardown still runs.
+
+With `gpu_test.canary_gateway: true`, a rental with restricted node egress can
+use a per-run isolated bridge on Docker Engine 28 or later. The gateway answers
+on `canary:8080` with a fixed HTTP response. It records connections without
+retaining payloads or relaying traffic. Before serving, a separate probe checks
+that the network has no default route and that the gateway saw its connection.
+A later connection fails the run. If the gateway or its log cannot be verified,
+the run fails closed. [Docker Engine isolated bridge support](https://docs.docker.com/engine/release-notes/28/)
+
+This first pass observes connections that reach the synthetic listener.
+Attempts to arbitrary destinations, packet tracing, NVML changes and GPU state
+diffs require separate monitoring. Docker's isolation and the node firewall
+stay in effect during serving.
 
 This option covers the serving window. Restrict access to the VM during
 bootstrap with provider firewall rules. Use a fresh VM with working nftables
