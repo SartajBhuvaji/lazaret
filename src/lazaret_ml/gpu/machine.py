@@ -24,6 +24,7 @@ The VM receives only its own ephemeral SSH host identity and the login public ke
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import shlex
 import shutil
@@ -117,6 +118,7 @@ class Session:
     host_programs: list[str] | None = None
     watch_error: str | None = None
     node_egress_restricted: bool = False
+    gpu_cleanup_error: str | None = None
 
 
 # -- keys and boot config ---------------------------------------------------------------
@@ -402,17 +404,21 @@ class Job:
     gpus: int
     max_minutes: int
     restrict_node_egress: bool = False
+    dedicated_gpu: bool = False
 
 
-def docker_run(host: Host, job: Job, name: str) -> str:
+def docker_run(host: Host, job: Job, name: str, devices: Sequence[str] = ()) -> str:
     """The serving container: GPUs, no network, read-only everything but scratch space.
 
     Started detached, so its cgroup can be read while it runs."""
     root = host.root
+    if job.dedicated_gpu and len(devices) != job.gpus:
+        raise GpuSetupError("cannot start without the verified dedicated GPU devices")
+    gpu_arg = shlex.quote('"device=' + ",".join(devices) + '"') if devices else "all"
     return " ".join(
         [
             host.docker,
-            f"run -d --name {name} --gpus all --network none --read-only",
+            f"run -d --name {name} --gpus {gpu_arg} --network none --read-only",
             # Scratch space is the only writable place. It allows exec: Triton and
             # TorchInductor compile small libraries there and load them.
             f"--tmpfs /tmp:rw,exec,size=8g --tmpfs {SCRATCH}:rw,exec,size=16g",
@@ -440,6 +446,39 @@ def restrict_egress(host: Host) -> None:
         raise GpuSetupError(f"cannot confirm GPU node egress policy: {check.stderr.strip()[-300:]}")
 
 
+def _gpu_idle(host: Host) -> bool:
+    result = host.run(
+        f"{host.sudo}nvidia-smi --query-compute-apps=pid --format=csv,noheader,nounits", 30
+    )
+    return result.returncode == 0 and not result.stdout.strip()
+
+
+def _dedicated_devices(host: Host, count: int) -> dict[str, str]:
+    found = host.run("nvidia-smi --query-gpu=uuid,name,mig.mode.current --format=csv,noheader", 120)
+    if found.returncode:
+        raise GpuSetupError("cannot verify the dedicated GPU inventory")
+    devices: dict[str, str] = {}
+    for row in found.stdout.splitlines():
+        fields = [value.strip() for value in row.split(",")]
+        if len(fields) != 3:
+            raise GpuSetupError("cannot read the dedicated GPU inventory")
+        uuid, name, mig_mode = fields
+        normalized = "GPU-" + uuid[4:].lower()
+        if (
+            not re.fullmatch(r"GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", uuid)
+            or not name
+            or mig_mode not in ("Disabled", "[N/A]", "N/A")
+            or normalized in devices
+        ):
+            raise GpuSetupError("dedicated GPU runs require distinct whole GPUs with MIG disabled")
+        devices[normalized] = name
+    if len(devices) != count:
+        raise GpuSetupError(f"dedicated GPU run needs exactly {count} GPU(s), found {len(devices)}")
+    if not _gpu_idle(host):
+        raise GpuSetupError("cannot verify that the dedicated GPUs are idle before staging")
+    return devices
+
+
 def run_session(
     host: Host,
     files: Sequence[tuple[str, Path, str]],
@@ -449,10 +488,15 @@ def run_session(
     """Upload, check, pull and run. Fills ``session``; raises GpuSetupError on setup."""
     root = host.root
     session.stage = "machine"
-    gpus = host.run("nvidia-smi --query-gpu=name --format=csv,noheader", 120)
-    if gpus.returncode != 0:
-        raise GpuSetupError("no working NVIDIA GPU on the machine (nvidia-smi failed)")
-    session.gpus = [line.strip() for line in gpus.stdout.splitlines() if line.strip()]
+    devices: dict[str, str] = {}
+    if job.dedicated_gpu:
+        devices = _dedicated_devices(host, job.gpus)
+        session.gpus = list(devices.values())
+    else:
+        gpus = host.run("nvidia-smi --query-gpu=name --format=csv,noheader", 120)
+        if gpus.returncode != 0:
+            raise GpuSetupError("no working NVIDIA GPU on the machine (nvidia-smi failed)")
+        session.gpus = [line.strip() for line in gpus.stdout.splitlines() if line.strip()]
 
     session.stage = "files"
     minutes = job.max_minutes * 60
@@ -498,15 +542,23 @@ def run_session(
     name = f"lazaret-gpu-{secrets.token_hex(6)}"
     cgroup: str | None = None
     try:
-        started = host.run(docker_run(host, job, name), 600)
+        if job.dedicated_gpu and not _gpu_idle(host):
+            raise GpuSetupError("cannot verify that the dedicated GPUs are idle before serving")
+        started = host.run(docker_run(host, job, name, list(devices)), 600)
         if started.returncode != 0:
             raise GpuSetupError(f"cannot start the container: {started.stderr.strip()[-300:]}")
         cgroup = container_cgroup(host, name)
         waited = host.run(f"{host.docker} wait {name}", minutes)
         done = host.run(f"{host.docker} logs {name}", 600)
     finally:
-        host.run(f"{host.docker} rm -f {name}", 120)
-        stop_watch(host, watcher, cgroup, session)
+        try:
+            host.run(f"{host.docker} rm -f {name}", 120)
+        finally:
+            stop_watch(host, watcher, cgroup, session)
+        if job.dedicated_gpu:
+            remaining = host.run(f"{host.docker} ps -aq --filter name=^/{name}$", 30)
+            if remaining.returncode or remaining.stdout.strip() or not _gpu_idle(host):
+                session.gpu_cleanup_error = "could not verify container removal and idle GPUs"
     session.result = parse_result(done.stdout)
     session.log = error_lines(done.stderr + "\n" + done.stdout)
     if session.result is None:

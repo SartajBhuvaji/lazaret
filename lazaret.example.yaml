@@ -59,6 +59,8 @@ gpu_test:
   provider: none
   # Local GPU only. Explicitly trusted revisions in org/model@<40-character commit SHA> form.
   trusted_local_revisions: []
+  # Rented GPU only. Confirm the provider guarantees exclusive whole GPUs and cleanup before reuse.
+  dedicated_gpu: false
   engine: vllm          # or sglang; the image is pinned by digest unless you set image
   max_minutes: 90       # the machine shuts itself down after this
   # Remote GPU nodes only. Restrict egress after the serving image is pulled.
