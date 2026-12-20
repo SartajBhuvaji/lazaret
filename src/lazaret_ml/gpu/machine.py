@@ -476,6 +476,7 @@ class Job:
     dedicated_gpu: bool = False
     canary_gateway: bool = False
     expected_program_hashes: dict[str, str] | None = None
+    trust_remote_code: bool = False
 
 
 def _gpu_arg(devices: Sequence[str]) -> str:
@@ -687,6 +688,16 @@ def run_session(
     """Upload, check, pull and run. Fills ``session``; raises GpuSetupError on setup."""
     root = host.root
     session.stage = "machine"
+    if job.trust_remote_code and (
+        session.teardown is None
+        or isinstance(host, LocalHost)
+        or not job.dedicated_gpu
+        or not job.restrict_node_egress
+        or not job.expected_program_hashes
+    ):
+        raise GpuSetupError(
+            "model remote code requires a dedicated rental, egress policy and baseline"
+        )
     devices: dict[str, str] = {}
     if job.dedicated_gpu:
         devices = _dedicated_devices(host, job.gpus)
@@ -710,6 +721,7 @@ def run_session(
                     "prompts": job.prompts,
                     "max_tokens": job.max_tokens,
                     "gpus": job.gpus,
+                    "trust_remote_code": job.trust_remote_code,
                 }
             ),
             encoding="utf-8",

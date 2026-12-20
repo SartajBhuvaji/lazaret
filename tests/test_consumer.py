@@ -128,6 +128,7 @@ def serving_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RunState:
         ({"image": "example.org/serving@sha256:" + "a" * 64}, "required serving image"),
         ({"platform": "linux/arm64"}, "required platform"),
         ({"gpus": 2}, "required GPU count"),
+        ({"trust_remote_code": True}, "remote code enabled"),
     ],
 )
 def test_serving_policy_compares_signed_gpu_test_to_deployment(
@@ -155,6 +156,7 @@ def test_serving_policy_compares_signed_gpu_test_to_deployment(
         ("gpu_allocation", "local", "canary", "dedicated GPU rental"),
         ("container_capabilities", "", "canary", "dropped capabilities"),
         ("container_network", "canary", "none", "container network isolation"),
+        ("trust_remote_code", "enabled", "canary", "remote code disabled"),
     ],
 )
 def test_serving_policy_rejects_weaker_or_missing_isolation_evidence(

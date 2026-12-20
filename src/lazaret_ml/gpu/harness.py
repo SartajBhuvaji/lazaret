@@ -4,7 +4,7 @@ This file is copied to the machine on its own and run by the serving image's Pyt
 (vLLM or SGLang), so it uses the standard library and the engine only: it must not
 import ``lazaret_ml``.
 
-It loads the model from ``/model`` (mounted read-only) with remote code off, renders
+It loads the model from ``/model`` (mounted read-only) with remote code off by default, renders
 each test prompt with the model's own chat template, generates greedily, and prints one
 line, ``LAZARET_RESULT <json>``. While it runs, a thread lists the programs running in the
 container, and at the end it lists the network interfaces it can see.
@@ -72,10 +72,12 @@ def interfaces(net: Path = Path("/sys/class/net")) -> list[str]:
         return []
 
 
-def render(prompts: list[str]) -> list[str]:
+def render(prompts: list[str], trust_remote_code: bool = False) -> list[str]:
     from transformers import AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(MODEL, trust_remote_code=False)
+    tokenizer = AutoTokenizer.from_pretrained(
+        MODEL, trust_remote_code=trust_remote_code, local_files_only=True
+    )
     if not getattr(tokenizer, "chat_template", None):
         return prompts
     return [
@@ -86,10 +88,10 @@ def render(prompts: list[str]) -> list[str]:
     ]
 
 
-def load_vllm(gpus: int) -> tuple[str, Generate]:
+def load_vllm(gpus: int, trust_remote_code: bool = False) -> tuple[str, Generate]:
     import vllm
 
-    llm = vllm.LLM(model=MODEL, trust_remote_code=False, tensor_parallel_size=gpus)
+    llm = vllm.LLM(model=MODEL, trust_remote_code=trust_remote_code, tensor_parallel_size=gpus)
 
     def generate(texts: list[str], max_tokens: int) -> list[str]:
         params = vllm.SamplingParams(max_tokens=max_tokens, temperature=0)
@@ -98,10 +100,10 @@ def load_vllm(gpus: int) -> tuple[str, Generate]:
     return f"vllm {vllm.__version__}", generate
 
 
-def load_sglang(gpus: int) -> tuple[str, Generate]:
+def load_sglang(gpus: int, trust_remote_code: bool = False) -> tuple[str, Generate]:
     import sglang
 
-    engine = sglang.Engine(model_path=MODEL, trust_remote_code=False, tp_size=gpus)
+    engine = sglang.Engine(model_path=MODEL, trust_remote_code=trust_remote_code, tp_size=gpus)
 
     def generate(texts: list[str], max_tokens: int) -> list[str]:
         params = {"max_new_tokens": max_tokens, "temperature": 0}
@@ -110,7 +112,7 @@ def load_sglang(gpus: int) -> tuple[str, Generate]:
     return f"sglang {sglang.__version__}", generate
 
 
-ENGINES: dict[str, Callable[[int], tuple[str, Generate]]] = {
+ENGINES: dict[str, Callable[[int, bool], tuple[str, Generate]]] = {
     "vllm": load_vllm,
     "sglang": load_sglang,
 }
@@ -149,10 +151,13 @@ def run(job: dict[str, Any], engines: dict[str, Any] = ENGINES) -> dict[str, Any
     watcher.start()
     try:
         start = time.monotonic()
-        version, generate = engines[job["engine"]](int(job.get("gpus", 1)))
+        trust_remote_code = job.get("trust_remote_code") is True
+        version, generate = engines[job["engine"]](int(job.get("gpus", 1)), trust_remote_code)
         result["engine"] = version
         result["load_seconds"] = round(time.monotonic() - start, 1)
-        texts = render(job["prompts"]) if job.get("chat", True) else job["prompts"]
+        texts = (
+            render(job["prompts"], trust_remote_code) if job.get("chat", True) else job["prompts"]
+        )
         start = time.monotonic()
         result["outputs"] = generate(texts, int(job["max_tokens"]))
         result["generate_seconds"] = round(time.monotonic() - start, 1)

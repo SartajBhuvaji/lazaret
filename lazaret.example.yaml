@@ -67,6 +67,8 @@ gpu_test:
   restrict_node_egress: false
   # Optional synthetic gateway on an isolated Docker network. Requires restricted node egress.
   canary_gateway: false
+  # Exercise model-supplied Python on a dedicated GPU rental with restricted egress and a baseline.
+  detonate_remote_code: false
   # Optional known-good executable baseline for the exact digest-pinned image.
   # program_baseline:
   #   image: registry.example.org/serving@sha256:<image-digest>

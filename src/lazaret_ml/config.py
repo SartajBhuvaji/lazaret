@@ -288,12 +288,21 @@ class GpuTestConfig(_Strict):
     dedicated_gpu: bool = False
     trusted_local_revisions: list[str] = Field(default_factory=list)
     program_baseline: GpuProgramBaseline | None = None
+    detonate_remote_code: bool = False
     digitalocean: DigitalOceanGpu = DigitalOceanGpu()
     lambda_cloud: LambdaGpu = LambdaGpu()
     aws: AwsGpu = AwsGpu()
 
     @model_validator(mode="after")
     def _pinned(self) -> GpuTestConfig:
+        if self.detonate_remote_code:
+            if self.provider in ("none", "local"):
+                raise ValueError("gpu_test.detonate_remote_code requires a rented GPU node")
+            if not (self.restrict_node_egress and self.dedicated_gpu and self.program_baseline):
+                raise ValueError(
+                    "gpu_test.detonate_remote_code requires dedicated_gpu, restrict_node_egress "
+                    "and a program_baseline"
+                )
         if self.canary_gateway and (
             self.provider in ("none", "local") or not self.restrict_node_egress
         ):

@@ -42,6 +42,20 @@ Local GPU serving requires explicit trust in the exact model revision. Set
 to `gpu_test.trusted_local_revisions` for each independently trusted revision.
 New revisions need their own entries.
 
+### Exercising model-supplied Python
+
+To exercise a model's own Python loaders in the GPU test, opt in with
+`gpu_test.detonate_remote_code: true`. This requires a dedicated GPU rental,
+`restrict_node_egress: true`, and a `program_baseline` for the serving image.
+Lazaret requires a completed intake remote-code check and verifies the staged
+files against the pinned or rebuilt files before starting the rental. Both
+serving engines and the tokenizer use the staged model directory.
+
+The host monitor must start before model code runs. A clean test leaves any
+`resolve/remote-code` warning in place for human sign-off. The report records
+whether remote code was enabled. Code paths that the test never triggers and
+changes confined to an already-running process can escape the current witnesses.
+
 ### Dedicated GPU allocation
 
 For cloud GPU tests, set `gpu_test.dedicated_gpu: true` only for a provider

@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Allow opt-in GPU testing of model-supplied Python on monitored, dedicated rentals while preserving remote-code review warnings.
+
 ## [0.81.0] - 2026-12-20
 
 ### Added
