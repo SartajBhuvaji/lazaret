@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Add GLM-4-9B-0414, MoonViT and VTP to the pinned benchmark catalog, and document which GLM, Qwen, Kimi and MiniMax model types get shape checks or review, which families are not benchmarked, and the remote-code limit for serving tests.
+
 ## [0.92.0] - 2026-12-20
 
 ### Added

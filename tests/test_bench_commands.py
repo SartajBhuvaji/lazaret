@@ -35,6 +35,19 @@ def test_pinned_catalog_and_filters() -> None:
             select(names, 1)
 
 
+def test_catalog_guide_matches_the_catalog() -> None:
+    models = catalog()
+    guide = (Path(__file__).parents[1] / "docs/benchmark.md").read_text(encoding="utf-8")
+    groups = len({row["family"] for row in models.values()})
+    assert f"The catalog contains {len(models)} public revisions in {groups} groups." in guide
+    # The GLM sample is a dense layout the architecture check covers; the two small
+    # Kimi and MiniMax components stand in for families with no small language model.
+    assert models["zai-org/GLM-4-9B-0414"]["family"] == "decoder"
+    for name in ("moonshotai/MoonViT-SO-400M", "MiniMaxAI/VTP-Small-f16d64"):
+        assert models[name]["family"] == "vision"
+        assert f"`{name}`" in guide
+
+
 def test_comparison_checks_saved_summary(tmp_path: Path) -> None:
     path = Path(__file__).parents[1] / "docs/results/corpus.json"
     result = invoke("compare", str(path))
