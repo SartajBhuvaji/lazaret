@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.81.0] - 2026-12-20
+
 ### Added
 
 - Let consumers require signed GPU test evidence for the intended serving image, engine, platform, model files and isolation.
