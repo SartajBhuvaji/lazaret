@@ -6,7 +6,8 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from lazaret_ml.config import Config, Secrets, StorageConfig
+from lazaret_ml.config import Config, GpuTestConfig, Secrets, StorageConfig
+from lazaret_ml.gpu.provisioning import GpuCapacityUnavailable, select_machine
 from lazaret_ml.providers import digitalocean
 from lazaret_ml.providers.digitalocean import SpacesBucket, md5_etag
 from lazaret_ml.trust import bucket as bucket_module
@@ -15,6 +16,51 @@ from lazaret_ml.trust.verify import S3Reader, VerifyError, make_reader
 from test_promote import FakeS3, md5, sha
 
 KEYS = Secrets({"SPACES_ACCESS_KEY_ID": "id", "SPACES_SECRET_ACCESS_KEY": "secret"})
+
+
+def test_select_digitalocean_gpu_size_and_image_together() -> None:
+    gpu = GpuTestConfig.model_validate(
+        {
+            "provider": "digitalocean",
+            "digitalocean": {
+                "sizes_by_gpu_count": {8: {"size": "gpu-h100x8-640gb", "image": "gpu-h100x8-base"}}
+            },
+        }
+    )
+    selected = select_machine(gpu, 8)
+    assert selected.digitalocean.size == "gpu-h100x8-640gb"
+    assert selected.digitalocean.image == "gpu-h100x8-base"
+    assert selected.digitalocean.region == gpu.digitalocean.region
+    assert gpu.digitalocean.size == "gpu-h100x1-80gb"
+
+
+@pytest.mark.parametrize("provider", ["digitalocean", "lambda", "aws"])
+def test_gpu_selection_does_not_use_smaller_configured_instance(provider: str) -> None:
+    gpu = GpuTestConfig.model_validate(
+        {
+            "provider": provider,
+            "lambda_cloud": {"ssh_key_name": "test-key"},
+            "aws": {"security_group_id": "sg-1"},
+        }
+    )
+    with pytest.raises(GpuCapacityUnavailable, match=f"no 8-GPU instance from {provider}"):
+        select_machine(gpu, 8)
+
+
+def test_aws_gpu_mapping_preserves_disk_and_region() -> None:
+    gpu = GpuTestConfig.model_validate(
+        {
+            "provider": "aws",
+            "aws": {
+                "security_group_id": "sg-1",
+                "instance_types_by_gpu_count": {8: "p5.48xlarge"},
+                "disk_gb": 1000,
+            },
+        }
+    )
+    selected = select_machine(gpu, 8)
+    assert selected.aws.instance_type == "p5.48xlarge"
+    assert selected.aws.disk_gb == 1000 and selected.aws.region == gpu.aws.region
 
 
 class FakeSpaces(FakeS3):

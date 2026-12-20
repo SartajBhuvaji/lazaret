@@ -35,6 +35,7 @@ from lazaret_ml.gpu.machine import (
     run_session,
     user_data,
 )
+from lazaret_ml.gpu.provisioning import SERVING_GPU_MINIMUM, GpuCapacityUnavailable
 from lazaret_ml.providers import aws as aws_module
 from lazaret_ml.providers.aws import DEFAULT_HOST_MANAGEMENT, DLAMI_PARAMETER, Ec2Machines
 from lazaret_ml.providers.digitalocean import Droplets
@@ -699,6 +700,96 @@ def test_a_rental_requires_an_exclusive_gpu_allocation(tmp_path: Path) -> None:
     assert "dedicated_gpu" in checks(run)["machine"][1]
 
 
+@pytest.mark.parametrize("short", [False, True])
+def test_kimi_serving_requests_the_family_minimum(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, short: bool
+) -> None:
+    count = SERVING_GPU_MINIMUM["kimi_k2"]
+    run = ready_run(tmp_path)
+    model_config = tmp_path / "quarantine" / "files" / "config.json"
+    model_config.write_text('{"model_type":"kimi_k2"}', encoding="utf-8")
+    actual = count - short
+    inventory = "\n".join(
+        f"GPU-{i:08x}-1234-1234-1234-123456789abc, NVIDIA H200, Disabled" for i in range(actual)
+    )
+    host = FakeHost(watch={"--query-gpu=uuid": Completed(0, inventory, "")})
+    instance = f"gpu_{count}x_test"
+    config = gpu_config(
+        tmp_path,
+        "lambda",
+        lambda_cloud={"ssh_key_name": "test-key", "instance_types_by_gpu_count": {count: instance}},
+    )
+    rental = FakeMachines()
+
+    def make_machines(gpu: GpuTestConfig, secrets: Secrets) -> FakeMachines:
+        assert gpu.gpus == count
+        assert gpu.lambda_cloud.instance_type == instance
+        return rental
+
+    @contextmanager
+    def fake_rented(machines: Any, *args: Any, **kwargs: Any) -> Iterator[FakeHost]:
+        assert machines is rental
+        machine_id = machines.create(args[0], "#cloud-config")
+        session = args[2]
+        session.teardown = f"machine {machine_id}"
+        try:
+            yield host
+        finally:
+            machines.destroy(machine_id)
+            session.teardown = f"machine {machine_id} destroyed"
+
+    monkeypatch.setattr(step_module, "rented", fake_rented)
+    run_gpu_test(
+        run,
+        config,
+        Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "runs",
+        machines=make_machines,
+    )
+    found = checks(run)
+    assert found["teardown"] == (Status.PASSED, "machine 42 destroyed")
+    assert len(rental.created) == 1 and rental.destroyed == ["42"]
+    entry = json.loads((tmp_path / "runs" / SESSIONS_FILE).read_text(encoding="utf-8"))
+    assert entry["machine"] == instance and entry["requested_gpus"] == count
+    assert len(entry["gpus"]) == actual
+    if short:
+        assert found["machine"][0] is Status.FAILED and f"found {actual}" in found["machine"][1]
+        assert run.executions["gpu-test"].status == "failed"
+        assert not host.files
+    else:
+        assert found["machine"][0] is found["load"][0] is Status.PASSED
+        assert run.executions["gpu-test"].tools["gpus"] == str(count)
+
+
+def test_kimi_unavailable_rental_is_reported_without_launch(tmp_path: Path) -> None:
+    run = ready_run(tmp_path)
+    config_path = tmp_path / "quarantine" / "files" / "config.json"
+    config_path.write_text('{"model_type":"kimi_k2"}', encoding="utf-8")
+    run_gpu_test(
+        run,
+        gpu_config(tmp_path, "digitalocean"),
+        Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "runs",
+        machines=lambda config, secrets: pytest.fail("no rental matches the requested count"),
+    )
+    count = SERVING_GPU_MINIMUM["kimi_k2"]
+    assert checks(run)["machine"] == (
+        Status.WARNING,
+        f"not exercised: no {count}-GPU instance from digitalocean",
+    )
+    assert run.executions["gpu-test"].status == "not-run"
+
+
+def test_local_insufficient_gpu_count_fails_before_staging(tmp_path: Path) -> None:
+    host = FakeHost()
+    found = gpu(tmp_path, ready_run(tmp_path), host, gpus=2)
+    assert found["machine"][0] is Status.FAILED
+    assert "found 1" in found["machine"][1]
+    assert not host.files
+
+
 @pytest.mark.parametrize(
     ("watch", "count", "message"),
     [
@@ -1145,6 +1236,10 @@ class FakeEc2:
     def describe_images(self, ImageIds: list[str]) -> dict[str, Any]:
         return {"Images": [{"RootDeviceName": "/dev/sda1"}]}
 
+    def describe_instance_types(self, InstanceTypes: list[str]) -> dict[str, Any]:
+        assert InstanceTypes == ["p5.48xlarge"]
+        return {"InstanceTypes": [{"GpuInfo": {"Gpus": [{"Manufacturer": "NVIDIA", "Count": 8}]}}]}
+
     def run_instances(self, **kw: Any) -> dict[str, Any]:
         self.launch = kw
         return {"Instances": [{"InstanceId": "i-123"}]}
@@ -1180,6 +1275,18 @@ class FakeSsm:
     def get_parameter(self, Name: str) -> dict[str, Any]:
         assert Name == DLAMI_PARAMETER
         return {"Parameter": {"Value": "ami-dl"}}
+
+
+def test_ec2_verifies_gpu_count_before_launch() -> None:
+    ec2 = FakeEc2()
+    config = GpuTestConfig.model_validate(
+        {"provider": "aws", "aws": {"instance_type": "p5.48xlarge", "security_group_id": "sg-1"}}
+    ).aws
+    machines = Ec2Machines(config, ec2=ec2, ssm=FakeSsm())
+    machines.require_gpu_count(8)
+    with pytest.raises(GpuCapacityUnavailable, match="no 16-GPU instance from aws"):
+        machines.require_gpu_count(16)
+    assert not ec2.launch
 
 
 def test_aws_gpu_launch_refuses_default_host_management() -> None:
