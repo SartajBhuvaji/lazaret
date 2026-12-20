@@ -108,6 +108,9 @@ class FakeHost:
             return Completed(0, "4242\n", "")
         if "lazaret-probe-" in command:
             return Completed(0, "", "")
+        if "/net/dev" in command:
+            head = "Inter-|   Receive\n face |bytes\n"
+            return Completed(0, head + "    lo: 0 0 0\n", "")
         if "State.Pid" in command:
             return Completed(0, CGROUP + "\n", "")
         if "Lost [0-9]* events" in command:
@@ -247,17 +250,6 @@ def test_it_waits_for_the_rebuild(tmp_path: Path) -> None:
     found = gpu(tmp_path, run, FakeHost())
     assert run.step("gpu-test").status is Status.FAILED
     assert found["load"] == (Status.FAILED, "not run: the rebuild did not pass")
-
-
-def test_gguf_is_not_applicable_and_needs_sign_off(tmp_path: Path) -> None:
-    run = ready_run(tmp_path)
-    run.rebuilt[0].path = "model.Q4_K_M.gguf"
-    (tmp_path / "quarantine/rebuilt/model.Q4_K_M.gguf").write_bytes(b"gguf")
-    found = gpu(tmp_path, run, FakeHost())
-    assert run.step("gpu-test").status is Status.WARNING
-    assert found["machine"][1].startswith("not applicable: GGUF weights")
-    assert "needs sign-off" in found["machine"][1]
-    assert run.step("gpu-test").checks[0].routine is True
 
 
 def test_a_file_changed_on_the_machine_fails(tmp_path: Path) -> None:

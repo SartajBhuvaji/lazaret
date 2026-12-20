@@ -77,6 +77,11 @@ gpu_test:
   # Capture before/after GPU settings and NVIDIA core-device ioctl requests on a dedicated rental.
   capture_device_evidence: false
   # agent_tool_parser: hermes
+  # GGUF models are served by llama.cpp beside a Python harness container. Unset: the
+  # pinned defaults. Overrides must be pinned by digest.
+  # gguf_image: ghcr.io/ggml-org/llama.cpp:server-cuda-<build>@sha256:<digest>
+  # harness_image: python:3.12-slim@sha256:<digest>
+  # serve_gguf: true   # false: GGUF-only models are "not applicable" (needs sign-off)
   # Optional known-good executable baseline for the exact digest-pinned image.
   # program_baseline:
   #   image: registry.example.org/serving@sha256:<image-digest>

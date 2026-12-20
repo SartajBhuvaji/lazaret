@@ -37,7 +37,12 @@ REPO = "aladar/tiny-random-LlamaForCausalLM-GGUF"
 COMMIT = "6a57244a5aa2fcff3bd09899c8266a6a2df714a9"
 WEIGHTS = "tiny-random-LlamaForCausalLM.gguf"
 APPROVER = "tester@example.com"
-WARNINGS = {"template/gguf-tokenizer", "weight-diff/base", "gpu-test/machine"}
+WARNINGS = {
+    "template/gguf-tokenizer",
+    "weight-diff/base",
+    "weight-diff/gguf",
+    "gpu-test/machine",
+}
 
 
 class Lazaret:
@@ -77,6 +82,7 @@ approvals:
   approvers: [{APPROVER}]
 gpu_test:
   provider: local
+  serve_gguf: false  # no GPU in CI
 signing:
   key_file: {root / "signing.pem"}
 sandbox:

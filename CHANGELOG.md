@@ -7,7 +7,19 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Add a staged runbook for checking GLM serving and the shard tier on real Kimi and MiniMax checkpoints.
+- Add a staged runbook for checking GLM and GGUF serving and the shard tier on real Kimi and MiniMax checkpoints.
+
+## [0.95.0] - 2026-12-20
+
+### Added
+
+- Serve GGUF models in the GPU test with llama.cpp's server, which applies the GGUF's own chat template, and run the prompts and agent probes against it from a separate harness container.
+
+## [0.94.0] - 2026-12-20
+
+### Added
+
+- Compare GGUF models with their safetensors base in the weight diff: names mapped, blocks dequantised, and changes judged against the quantisation noise floor.
 
 ## [0.93.0] - 2026-12-20
 

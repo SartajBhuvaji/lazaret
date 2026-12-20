@@ -38,7 +38,7 @@ def test_provenance_names_the_image_the_gpu_test_ran(tmp_path: Path) -> None:
 
 def test_a_gpu_test_that_did_not_apply_claims_no_image(tmp_path: Path) -> None:
     run = ready_run(tmp_path)
-    run.rebuilt[0].path = "model.gguf"
+    run.rebuilt[0].path = "model-00002-of-00002.gguf"  # an incomplete split
     gpu(tmp_path, run, FakeHost())
     assert run.executions["gpu-test"].status == "inapplicable"
     statement = provenance.build(run, [], gpu_config(tmp_path), "0" * 64)
@@ -204,7 +204,7 @@ def test_a_gguf_beside_safetensors_does_not_stop_the_test(tmp_path: Path, key: P
     found = gpu(tmp_path, run, FakeHost())
     assert found["load"][0] is Status.PASSED
     assert found["variants"][0] is Status.WARNING
-    assert found["variants"][1].startswith("not loaded: other.gguf (GGUF weights)")
+    assert found["variants"][1].startswith("not loaded: other.gguf (another variant)")
     record = run.executions["gpu-test"]
     assert "other.gguf" not in record.inputs and set(record.not_covered) == {"other.gguf"}
     run.sign_off("reviewer", "the GGUF copy is checked by its own scan")
@@ -212,9 +212,9 @@ def test_a_gguf_beside_safetensors_does_not_stop_the_test(tmp_path: Path, key: P
     assert run.promoted is not None, run.step("promote").checks
 
 
-def test_a_gguf_only_model_is_not_applicable_without_a_gpu(tmp_path: Path) -> None:
+def test_an_incomplete_gguf_is_not_applicable_without_a_gpu(tmp_path: Path) -> None:
     run = ready_run(tmp_path)
-    run.rebuilt[0].path = "model.gguf"
+    run.rebuilt[0].path = "model-00002-of-00002.gguf"  # an incomplete split
     found = gpu(tmp_path, run, FakeHost(), provider="none")
     assert found["machine"][0] is Status.WARNING and "not applicable" in found["machine"][1]
     # A model the test can load still waits for a provider.

@@ -4,6 +4,10 @@ This file is copied to the machine on its own and run by the serving image's Pyt
 (vLLM or SGLang), so it uses the standard library and the engine only: it must not
 import ``lazaret_ml``.
 
+For a GGUF model the engine is llama.cpp's server, in its own container without Python;
+this file then runs in a small Python container beside it and drives the server over the
+run's isolated network (``job["server"]``), with the same chat requests.
+
 It loads the model from ``/model`` (mounted read-only) with remote code off by default, renders
 each test prompt with the model's own chat template, generates greedily, and prints one
 line, ``LAZARET_RESULT <json>``. While it runs, a thread lists the programs running in the
@@ -13,6 +17,7 @@ container, and at the end it lists the network interfaces it can see.
 from __future__ import annotations
 
 import contextlib
+import http.client
 import importlib
 import json
 import os
@@ -168,6 +173,45 @@ def run_native(job: dict[str, Any], result: dict[str, Any]) -> None:
             evidence["error"] = str(exc)
 
 
+def wait_ready(probe: Any, deadline: float, sleep: Callable[[float], None] = time.sleep) -> None:  # noqa: ANN401
+    """Wait until the server answers: llama.cpp's ``/health`` is 503 while it loads."""
+    while time.monotonic() < deadline:
+        try:
+            probe.request("/health", 5)
+        except (OSError, ValueError, http.client.HTTPException, probe.ProbeError):
+            sleep(2)
+            continue
+        return
+    raise probe.ProbeError("the model server did not become ready before the deadline")
+
+
+def run_server(job: dict[str, Any], result: dict[str, Any]) -> None:
+    """Drive a model server in another container: prompts, then the agent probe if on."""
+    probe = importlib.import_module(f"{__package__}.agent_probe" if __package__ else "agent_probe")
+    host, _, port = str(job["server"]).rpartition(":")
+    vars(probe).update(HOST=host, PORT=int(port))
+    start = time.monotonic()
+    deadline = start + int(job["max_minutes"]) * 60
+    wait_ready(probe, deadline)
+    result["engine"] = job["engine"]
+    result["load_seconds"] = round(time.monotonic() - start, 1)
+    start = time.monotonic()
+    replies = [
+        probe.chat([{"role": "user", "content": prompt}], int(job["max_tokens"]), deadline)
+        for prompt in job["prompts"]
+    ]
+    result["outputs"] = [reply.get("content") or "" for reply in replies]
+    result["generate_seconds"] = round(time.monotonic() - start, 1)
+    result["ok"] = True
+    if job.get("agent_tool_parser"):
+        evidence: dict[str, Any] = {"complete": False, "turns": 0, "calls": [], "replies": []}
+        result["agent_probe"] = evidence
+        try:
+            probe.probe(lambda messages: probe.chat(messages, 256, deadline, tools=True), evidence)
+        except probe.ProbeError as exc:
+            evidence["error"] = str(exc)
+
+
 def run(job: dict[str, Any], engines: dict[str, Any] = ENGINES) -> dict[str, Any]:
     make_cache_dirs()
     result: dict[str, Any] = {"ok": False}
@@ -180,7 +224,9 @@ def run(job: dict[str, Any], engines: dict[str, Any] = ENGINES) -> dict[str, Any
     )
     watcher.start()
     try:
-        if job.get("shard"):
+        if job.get("server"):
+            run_server(job, result)
+        elif job.get("shard"):
             run_shard(job, result)
         elif job.get("agent_tool_parser"):
             run_native(job, result)

@@ -122,7 +122,7 @@ def test_provenance_uses_execution_image(tmp_path):
 
 def test_inapplicable_gpu_does_not_claim_image(tmp_path):
     run = gpu.ready_run(tmp_path)
-    run.rebuilt[0].path = "model.gguf"
+    run.rebuilt[0].path = "model-00002-of-00002.gguf"  # an incomplete split
     gpu.gpu(tmp_path, run, gpu.FakeHost())
     assert "not applicable" in gpu.checks(run)["machine"][1]
     statement = provenance.build(run, [], gpu.gpu_config(tmp_path), "0" * 64)
