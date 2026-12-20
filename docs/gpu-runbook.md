@@ -334,8 +334,8 @@ them into the PR, the results or the changelog.
 
 ## Validating GLM, Kimi and MiniMax on rented GPUs
 
-This checks that the pinned serving images load the GLM families and that the shard
-tier runs on real Kimi and MiniMax checkpoints. Nothing here has been run yet. Each
+This checks that the pinned serving images load the GLM families and GGUF models, and
+that the shard tier runs on real Kimi and MiniMax checkpoints. Nothing here has been run yet. Each
 stage rents machines and costs money. Get the operator's go-ahead before each
 stage, and stop after any stage whose results need a code change.
 
@@ -349,6 +349,7 @@ table in the same PR as the results if a commit has moved.
 | 1 | `zai-org/GLM-4-9B-0414` | `645b8482494e31b6b752272bf7f7f273ef0f3caf` | 18.8 GB | full tier, loads natively |
 | 1 | `zai-org/glm-4-9b-chat-hf` | `8599336fc6c125203efb2360bfaf4c80eef1d1bf` | 18.8 GB | full tier, loads natively |
 | 1 | `zai-org/chatglm3-6b` | `e9e0406d062cdb887444fe5bd546833920abd4ac` | 12.5 GB | full tier, `load` fails without remote code |
+| 1 | A small GGUF of a model above, e.g. a Q4_K_M build of GLM-4-9B-0414 | pin at the time of the run | about 6 GB | served by llama.cpp beside the harness container |
 | 2 | `moonshotai/Kimi-Linear-48B-A3B-Instruct` | `e1df551a447157d4658b573f9a695d57658590e9` | 98.2 GB | shard tier, BF16 experts |
 | 2 | `MiniMaxAI/MiniMax-M2` | `2a6104622dd83ee7e424e7d218736021a56745bd` | 230.1 GB | shard tier, FP8 experts |
 | 3 | `MiniMaxAI/MiniMax-M1-80k-hf` | `3dbbd8d1e47e262a91086451a1dba347722fa8db` | 912.2 GB | shard tier, BF16 experts |
@@ -422,6 +423,12 @@ shard tier.
      console that the VM is gone.
    - Stage 1: `load` and `prompts` passed for the two HF-format GLM models, and
      `load` failed for `chatglm3-6b`. Note the reason in its detail.
+   - Stage 1, GGUF: `load` and `prompts` passed, the `activity` check lists
+     `/app/llama-server` as watched from the host, and its interfaces are only those
+     of the run network. If `load` failed, keep the server's log lines from its detail:
+     an architecture or quantisation llama.cpp does not serve is a limit to document,
+     not a bug to work around. Run this one with `agent_probes: true` too, and check
+     that the agent probe finished with no findings.
    - Stages 2 and 3: `tier` is a routine warning. `shard-probe` passed, or failed
      with a finding. Its detail gives how many units were probed, the device and
      the seed.
