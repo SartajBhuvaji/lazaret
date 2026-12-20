@@ -81,6 +81,11 @@ def _text(value: object) -> str:
     return re.sub(r"([\\`*_{}\[\]()#+.!|~=-])", r"\\\1", escape(" ".join(str(value).split())))
 
 
+def _cell(value: object) -> str:
+    """Text for one Markdown table cell: escaped, one line, bounded."""
+    return _text(str(value)[:400])
+
+
 def markdown(data: dict[str, Any]) -> str:
     source = data["source"]
     lines = [
@@ -155,6 +160,31 @@ def markdown(data: dict[str, Any]) -> str:
         lines.append("No signed artifact digests recorded.")
     lines.extend(
         ["", "## GPU chamber", "", f"{data['chamber']['status']}: {data['chamber']['reason']}"]
+    )
+    covered = data["coverage"]
+    lines.extend(["", "## Coverage", "", "| Phase | Status | Detail |", "| --- | --- | --- |"])
+    lines.extend(
+        f"| {_cell(p['phase'])} | {_cell(p['status'])} | {_cell(p['detail'])} |"
+        for p in covered["phases"]
+    )
+    if covered["gguf"] is not None:
+        group = covered["gguf"]
+        lines.extend(["", "### GGUF", "", f"Files: {_text(', '.join(group['files']))}", ""])
+        lines.append(
+            f"- weight diff: {group['weight_diff']['status']}: {_text(group['weight_diff']['detail'])}"
+        )
+        lines.append(
+            f"- serving: {group['serving']['status']}: {_text(group['serving']['detail'])}"
+        )
+        lines.extend(
+            f"- {c['step']}/{c['check']}: {c['status']}: {_text(c['detail'])}"
+            for c in group["checks"]
+        )
+    lines.extend(["", "### Every check", "", "| Check | Status | Detail |", "| --- | --- | --- |"])
+    lines.extend(
+        f"| {_cell(row['step'] + '/' + (row['check'] or '-'))} | {_cell(row['status'])} "
+        f"| {_cell(row['detail'])} |"
+        for row in covered["matrix"]
     )
     lines.extend(["", "## Reproduce or inspect", "", f"- Lazaret {_text(data['lazaret_version'])}"])
     lines.append(f"- Regenerate with `lazaret report {data['run_id']}`.")
