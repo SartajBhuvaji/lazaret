@@ -9,13 +9,17 @@ created for this run and destroyed afterwards, or this machine (``local``), whic
 this machine's kernel and GPU driver with the model's container. Local runs require an
 explicitly trusted model revision. With
 ``none``, the step waits: run ``lazaret gpu-test <run-id>`` once a provider is set. The
-engine is vLLM or SGLang, from an image pinned by digest (see :mod:`lazaret_ml.gpu`).
+engine is vLLM or SGLang, from an image pinned by digest (see :mod:`lazaret_ml.gpu`). A
+model whose only weights are GGUF is served by llama.cpp's server instead, with the
+harness in a second container beside it (see :func:`lazaret_ml.gpu.machine.llama_run`).
 
 Checks:
 
 - ``machine``: a working NVIDIA GPU was available. For a model this test does not cover
-  (GGUF weights, or no ``config.json``), this is the only check: "not applicable", a
-  warning that needs sign-off.
+  (no ``config.json`` and safetensors, and no complete GGUF model), this is the only
+  check: "not applicable", a warning that needs sign-off.
+- ``variants``: weights not served in this run (GGUF beside safetensors, or a second GGUF
+  model), a routine warning.
 - ``files``: the machine holds exactly the promoted files, with their hashes.
 - ``load``: the engine loaded the model, with remote code off.
 - ``prompts``: every test prompt got an answer. An empty answer is a warning.
@@ -57,6 +61,7 @@ from lazaret_ml.formats import headers
 from lazaret_ml.formats.architecture import MAX_CONFIG
 from lazaret_ml.gpu import agent_probe, device_evidence, shard_review
 from lazaret_ml.gpu.machine import (
+    LLAMA,
     GpuSetupError,
     Job,
     LocalHost,
@@ -107,14 +112,14 @@ _SHELL_FENCE = re.compile(r"(?im)^[ \t]*```(?:bash|sh|shell|zsh|powershell|pwsh|
 # PyTorch call to build GPU kernels, and uname, which Python's platform module runs to
 # ask for the CPU type (seen from the host on a real vLLM load).
 _EXPECTED = re.compile(
-    r"(python\d*(\.\d+)?|uname|ptxas|nvcc|cicc|fatbinary|nvlink|gcc(-\d+)?|cc|cc1|cc1plus|as|ld"
+    r"(python\d*(\.\d+)?|llama-server|uname|ptxas|nvcc|cicc|fatbinary|nvlink|gcc(-\d+)?|cc|cc1|cc1plus|as|ld"
     r"|ld\.bfd|collect2|x86_64-linux-gnu-gcc(-\d+)?|ldconfig(\.real)?|ninja)"
 )
 _IMAGE_EXEC_DIR = re.compile(
     r"/(?:usr/(?:local/)?(?:s?bin)|bin|sbin|usr/local/cuda(?:-[\d.]+)?/bin"
     r"|usr/lib/gcc/(?:x86_64|aarch64)-linux-gnu/\d+"
     r"|usr/local/lib/python\d+\.\d+/(?:dist|site)-packages/triton/backends/nvidia/bin"
-    r"|opt/venv/bin)"
+    r"|opt/venv/bin|app)"
 )
 
 
@@ -147,7 +152,7 @@ def run_gpu_test(
         return
     rebuilt = run.step("rebuild").status in (Status.PASSED, Status.WARNING)
     chosen = promoted_files(run)
-    variant, left = _variant([path for path, _ in chosen])
+    variant, left, served = _variant([path for path, _ in chosen])
     # Whether the test applies is decided before whether a GPU is configured: a model
     # it cannot load is "not applicable" whatever the provider, never left waiting.
     if gpu.provider == "none" and (not rebuilt or variant):
@@ -182,13 +187,18 @@ def run_gpu_test(
         return
 
     if not variant:
-        not_applicable = _not_applicable([path for path, _ in chosen]) or "no loadable variant"
+        paths = [path for path, _ in chosen]
+        not_applicable = (
+            "the GGUF files are not a complete model (a split file with shards missing)"
+            if any(p.lower().endswith(".gguf") for p in paths)
+            else _not_applicable(paths) or "no loadable variant"
+        )
         executed("inapplicable", detail=not_applicable)
         record(
             "machine",
             Status.WARNING,
-            f"not applicable: {not_applicable}; the GPU test loads Hugging Face safetensors "
-            "models with vLLM or SGLang; needs sign-off",
+            f"not applicable: {not_applicable}; the GPU test serves Hugging Face safetensors "
+            "models with vLLM or SGLang, and GGUF models with llama.cpp; needs sign-off",
             routine=True,
         )
         step.finish()
@@ -233,15 +243,21 @@ def run_gpu_test(
         record(
             "variants",
             Status.WARNING,
-            f"not loaded: {', '.join(sorted(left))} ({_not_applicable(sorted(left)) or 'other format'}); "
-            "the GPU test loaded the safetensors variant; needs sign-off",
+            f"not loaded: {', '.join(sorted(left))} (another variant); the GPU test served "
+            + ("the GGUF file " + served if served else "the safetensors variant")
+            + "; needs sign-off",
             routine=True,
         )
 
     try:
-        config_path = quarantine / dict(chosen)["config.json"]
-        minimum, config_sha = _serving_requirement(config_path)
-        shard = _tier(gpu, minimum)
+        if served:
+            # GGUF carries its configuration in its own metadata; the shard tier reads
+            # safetensors, so a GGUF model is always served whole.
+            minimum, config_sha, shard = 1, None, False
+        else:
+            config_path = quarantine / dict(chosen)["config.json"]
+            minimum, config_sha = _serving_requirement(config_path)
+            shard = _tier(gpu, minimum)
         if shard and earlier:
             detail = (
                 EARLIER + earlier[0] + "; a shard run cannot clear it: set "
@@ -256,7 +272,9 @@ def run_gpu_test(
         count = gpu.gpus if shard else max(gpu.gpus, minimum)
         gpu = select_machine(gpu, count)
         files = _gpu_inputs(run, quarantine, chosen, variant, pinned=gpu.detonate_remote_code)
-        if not any(name == "config.json" and sha == config_sha for name, _, sha in files):
+        if config_sha is not None and not any(
+            name == "config.json" and sha == config_sha for name, _, sha in files
+        ):
             raise GpuSetupError("config.json changed while selecting the GPU machine")
     except GpuCapacityUnavailable as exc:
         detail = str(exc)
@@ -278,8 +296,10 @@ def run_gpu_test(
         return
 
     job = Job(
-        engine=gpu.engine,
-        image=gpu.serving_image(),
+        engine=LLAMA if served else gpu.engine,
+        image=gpu.gguf_serving_image() if served else gpu.serving_image(),
+        model_file=served,
+        harness_image=gpu.harness_serving_image() if served else None,
         prompts=list(gpu.prompts),
         max_tokens=gpu.max_tokens,
         gpus=gpu.gpus,
@@ -288,8 +308,11 @@ def run_gpu_test(
         dedicated_gpu=gpu.provider != "local",
         canary_gateway=gpu.canary_gateway,
         expected_program_hashes=gpu.program_baseline.programs if gpu.program_baseline else None,
-        trust_remote_code=gpu.detonate_remote_code and not shard,
-        agent_tool_parser=gpu.agent_tool_parser if gpu.agent_probes and not shard else None,
+        # GGUF ships no Python: there is no remote code to run.
+        trust_remote_code=gpu.detonate_remote_code and not shard and not served,
+        agent_tool_parser=(
+            (LLAMA if served else gpu.agent_tool_parser) if gpu.agent_probes and not shard else None
+        ),
         capture_device_evidence=gpu.capture_device_evidence,
         shard=shard,
         shard_seed=randbelow(2**31),
@@ -384,7 +407,14 @@ def run_gpu_test(
         machine="local" if gpu.provider == "local" else "rented",
         images=[]
         if machine_failed
-        else [ExecutedImage(role="serving", ref=job.image, digest=image_digest(job.image))],
+        else [
+            ExecutedImage(role="serving", ref=job.image, digest=image_digest(job.image)),
+            *(
+                [ExecutedImage(role="harness", ref=ref, digest=image_digest(ref))]
+                if (ref := job.harness_image)
+                else []
+            ),
+        ],
         tools={
             "engine": job.engine,
             "gpus": str(job.gpus),
@@ -432,7 +462,7 @@ def run_gpu_test(
         },
         inputs={} if machine_failed else {path: sha256 for path, _, sha256 in files},
         detail=session.error or "" if machine_failed else "",
-        not_covered={path: "another variant (GGUF)" for path in sorted(left)},
+        not_covered={path: "another variant, not served in this run" for path in sorted(left)},
     )
     _judge(session, job, record)
     step.finish()
@@ -498,14 +528,39 @@ def _review_shards(
         record("shard-probe", Status.PASSED, f"no finite, size or text findings; {summary}")
 
 
-def _variant(paths: list[str]) -> tuple[set[str], set[str]]:
-    """The files of the Hugging Face safetensors variant (everything but GGUF weights),
-    if that variant can be loaded, and the GGUF files left beside it."""
+_SPLIT = re.compile(r"^(?P<stem>.+)-(?P<part>\d{5})-of-(?P<total>\d{5})\.gguf$", re.IGNORECASE)
+
+
+def _variant(paths: list[str]) -> tuple[set[str], set[str], str | None]:
+    """The files staged for the test, the weights left beside them, and for a GGUF model
+    the file the server opens.
+
+    The Hugging Face safetensors variant (everything but GGUF weights) is preferred, and
+    the GGUF files are left beside it. Without one, the first GGUF model (a file, or every
+    shard of a split file) is served, with the other files, and other GGUF models are left.
+    """
     gguf = {p for p in paths if p.lower().endswith(".gguf")}
     rest = [p for p in paths if p not in gguf]
-    if _not_applicable(rest) is not None:
-        return set(), gguf
-    return set(rest), gguf
+    if _not_applicable(rest) is None:
+        return set(rest), gguf, None
+    models: dict[str, list[str]] = {}
+    for path in sorted(gguf):
+        split = _SPLIT.match(path)
+        key = f"{split['stem']}-of-{split['total']}".lower() if split else path
+        models.setdefault(key, []).append(path)
+    complete = [
+        files
+        for files in models.values()
+        if not _SPLIT.match(files[0])
+        or (
+            len(files) == int(_SPLIT.match(files[0])["total"])  # type: ignore[index]
+            and _SPLIT.match(files[0])["part"] == "00001"  # type: ignore[index]
+        )
+    ]
+    if not complete:
+        return set(), gguf, None
+    model = complete[0]
+    return set(rest) | set(model), gguf - set(model), model[0]
 
 
 def _not_applicable(paths: list[str]) -> str | None:
