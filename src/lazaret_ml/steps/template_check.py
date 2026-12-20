@@ -388,6 +388,7 @@ def _render_outcome(templates: list[_Template]) -> _Outcome:
     for template in templates:
         render = template.render
         fails += [f"{template.name}: {e}" for e in template.hard]
+        warns += [f"{template.name}: {call}" for call in render.get("tool_calls", [])]
         if template.verdict != "new":
             notes.append(f"{template.name}: not needed, {template.detail}")
             continue

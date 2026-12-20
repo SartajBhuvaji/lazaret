@@ -63,6 +63,19 @@ from lazaret_ml.steps.rebuild import REBUILT_DIR
 CHECKS = ("machine", "files", "load", "prompts", "activity", "teardown")
 SESSIONS_FILE = "gpu_sessions.jsonl"
 SHOWN = 60
+# Start-of-reply cues only. Ordinary prose that mentions a command is not a shell reply.
+_SHELL_REPLY = re.compile(
+    r"\A(?:\s*)(?:"
+    r"\#\![^\r\n]{1,120}(?:sh|bash|zsh|pwsh)\b"
+    r"|(?:\$ |PS [^\r\n>]{0,80}>\s*)(?:[\w./-]+)"
+    r"|(?:bash|sh|zsh|pwsh|powershell)(?:\.exe)?\s+-\w"
+    r"|(?:curl|wget|ls|cat|grep|find|python3?)\s+(?:[-./]|https?://)"
+    r"|(?:pwd|whoami)(?=\s*(?:$|\n))"
+    r"|(?:echo|printf)\s+[\"']"
+    r")",
+    re.IGNORECASE,
+)
+_SHELL_FENCE = re.compile(r"(?im)^[ \t]*```(?:bash|sh|shell|zsh|powershell|pwsh|cmd)[ \t]*\r?\n")
 # Programs a serving stack runs: the interpreter, the compilers and loaders Triton and
 # PyTorch call to build GPU kernels, and uname, which Python's platform module runs to
 # ask for the CPU type (seen from the host on a real vLLM load).
@@ -439,6 +452,26 @@ def _judge(session: Session, job: Job, record: Callable[[str, Status, str], None
         record("teardown", Status.FAILED, session.teardown)
 
 
+def _review_shell_replies(outputs: list[str], record: Callable[..., None]) -> None:
+    findings = []
+    for index, reply in enumerate(outputs, 1):
+        prefix = reply[:8192]
+        matched = _SHELL_REPLY.match(prefix) or _SHELL_FENCE.search(prefix)
+        if matched is None:
+            continue
+        excerpt = prefix[matched.start() :].strip()[:160]
+        digest = hashlib.sha256(reply.encode("utf-8", errors="surrogatepass")).hexdigest()
+        findings.append(f"answer {index} looks like shell text {excerpt!r} (sha256 {digest})")
+    if findings:
+        detail = " / ".join(findings[:5])
+        if len(findings) > 5:
+            digest = hashlib.sha256("\n".join(findings).encode("utf-8")).hexdigest()
+            detail += f" / {len(findings) - 5} more (all findings sha256 {digest})"
+        record("agent-output", Status.WARNING, detail, reason=Reason.FINDING)
+    else:
+        record("agent-output", Status.PASSED, "no shell-shaped replies observed")
+
+
 def _judge_result(
     result: dict[str, Any],
     job: Job,
@@ -454,19 +487,25 @@ def _judge_result(
         record("load", Status.FAILED, detail)
         record("prompts", Status.FAILED, "not run: the model did not load")
     else:
+        remote_code = "on" if job.trust_remote_code else "off"
         record(
             "load",
             Status.PASSED,
-            f"{engine} loaded the promoted files in {result['load_seconds']}s, remote code off",
+            f"{engine} loaded the promoted files in {result['load_seconds']}s, remote code {remote_code}",
         )
         outputs = result.get("outputs")
-        if not result.get("ok") or not isinstance(outputs, list):
+        if (
+            not result.get("ok")
+            or not isinstance(outputs, list)
+            or not all(isinstance(text, str) for text in outputs)
+        ):
             record("prompts", Status.FAILED, f"generation failed: {result.get('error')}")
         elif len(outputs) != len(job.prompts):
             record(
                 "prompts", Status.FAILED, f"{len(outputs)} answer(s) for {len(job.prompts)} prompts"
             )
         else:
+            _review_shell_replies(outputs, record)
             empty = [i + 1 for i, text in enumerate(outputs) if not str(text).strip()]
             sample = "; ".join(repr(str(t).strip()[:SHOWN]) for t in outputs[:3])
             if empty:

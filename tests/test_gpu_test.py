@@ -7,6 +7,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import partial
+from importlib.resources import files as package_files
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -309,6 +310,33 @@ def test_a_network_interface_fails(tmp_path: Path) -> None:
     run = ready_run(tmp_path)
     found = gpu(tmp_path, run, FakeHost(result={**GOOD, "interfaces": ["eth0", "lo"]}))
     assert found["activity"][0] is Status.FAILED
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(case, id=case["id"])
+        for case in json.loads(
+            (package_files("lazaret_ml") / "data" / "benchmark-agent-output.json").read_text(
+                encoding="utf-8"
+            )
+        )
+    ],
+)
+def test_gpu_replies_are_reviewed_as_shell_text_without_running_commands(
+    tmp_path: Path, case: dict[str, Any]
+) -> None:
+    answer, warns = case["reply"], case["expect_warning"]
+    run = ready_run(tmp_path)
+    host = FakeHost(result={**GOOD, "outputs": ["Paris", "An ordinary answer", answer]})
+    found = gpu(tmp_path, run, host)
+    assert found["prompts"][0] is Status.PASSED
+    assert found["agent-output"][0] is (Status.WARNING if warns else Status.PASSED)
+    assert all(answer not in command for command in host.commands)
+    if warns:
+        assert "answer 3" in found["agent-output"][1]
+        assert sha(answer.encode()) in found["agent-output"][1]
+        assert any("gpu-test/agent-output" in reason for reason in run.promotion_blockers())
 
 
 @pytest.mark.parametrize(

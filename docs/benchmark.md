@@ -5,6 +5,11 @@ credentials, Docker or GPU. To evaluate the actual gate, use the corpus and clea
 model commands below. [Evaluation](evaluation.md) records earlier measurements.
 The [evaluation roadmap](evaluation-roadmap.md) describes the research questions.
 
+The GPU output regression suite replays the synthetic replies in
+`src/lazaret_ml/data/benchmark-agent-output.json`. These labelled cases use
+plain text and need no model or GPU. They are separate from the model corpus
+results below.
+
 ## What runs today
 
 | Command | Input | What it measures |

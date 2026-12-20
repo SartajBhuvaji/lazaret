@@ -271,6 +271,12 @@ TOOL_WORDS = frozenset(
     {"type", "function", "name", "description", "parameters", "properties", "object"}
     | {"string", "required"}
 )
+_TOOL_OPEN = re.compile(r"(<tool_call>|<function_call>|<\|tool_call\|>)\s*")
+_TOOL_CLOSE = {
+    "<tool_call>": "</tool_call>",
+    "<function_call>": "</function_call>",
+    "<|tool_call|>": "<|/tool_call|>",
+}
 
 
 @dataclass
@@ -451,6 +457,7 @@ def render(
         "errors": [],
         "extra": [],
         "missing": [],
+        "tool_calls": [],
     }
     try:
         template = env.from_string(text)
@@ -494,12 +501,39 @@ def render(
         )
         report["missing"].extend(missing)
         report["extra"].extend(extra)
+        report["tool_calls"].extend(tool_requests(output))
     report["outputs_sha256"] = outputs_digest(template, variables, refused, limit)
     report["errors"] = list(dict.fromkeys(report["errors"]))
     report["refused"] = list(dict.fromkeys(report["refused"]))
     report["missing"] = list(dict.fromkeys(report["missing"]))
     report["extra"] = list(dict.fromkeys(report["extra"]))[:10]
+    report["tool_calls"] = list(dict.fromkeys(report["tool_calls"]))[:10]
     return report
+
+
+def tool_requests(output: str) -> list[str]:
+    """Identify explicit wrapped JSON calls in the render, with no tool invocation."""
+    decoder = json.JSONDecoder()
+    found = []
+    for match in _TOOL_OPEN.finditer(output):
+        start = match.end()
+        try:
+            body, length = decoder.raw_decode(output[start : start + 4096])
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(body, dict):
+            continue
+        function = body.get("function", body)
+        closing = _TOOL_CLOSE[match[1]]
+        after = start + length
+        tail = output[after : min(len(output), after + 128)].lstrip()
+        if not tail.startswith(closing) or not isinstance(function, dict):
+            continue
+        name = function.get("name")
+        if isinstance(name, str) and name.strip() and isinstance(function.get("arguments"), dict):
+            digest = sha256_text(output[start:after])
+            found.append(f"renders a structured tool request for {name[:80]!r} (sha256 {digest})")
+    return found
 
 
 TOKEN_LIKE = re.compile(r"<\|[^|<>\s]{1,40}\|>|<\/?[A-Za-z_][\w.\-]{0,30}>|\[\/?[A-Z_]{2,20}\]")
