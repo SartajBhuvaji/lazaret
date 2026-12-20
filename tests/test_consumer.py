@@ -1,15 +1,19 @@
 """`lazaret verify --policy`: the consumer's own rules, checked on the signed manifest."""
 
 import json
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 from lazaret_ml import approver_keys
-from lazaret_ml.config import Config
+from lazaret_ml.config import Config, Secrets
+from lazaret_ml.gpu.machine import rented, run_session
 from lazaret_ml.runs import Check, RunState, Status
-from lazaret_ml.trust.consumer import ConsumerPolicy, PolicyError, check, load_policy
+from lazaret_ml.steps import gpu_test as step_module
+from lazaret_ml.trust.consumer import ConsumerPolicy, PolicyError, ServingPolicy, check, load_policy
 from lazaret_ml.trust.verify import CHECKS, FileReader, Verification, verify_promoted
+from test_gpu_test import JOB, FakeHost, FakeMachines, fake_keygen, gpu_config, ready_run
 from test_promote import config_for, key, passed_run, promote, target
 from test_verify import cli, location, public
 
@@ -90,6 +94,118 @@ def test_the_gate_policy_alone_passes(single: Path, key: Path) -> None:
     result = verify(single, key, ConsumerPolicy())
     assert result.verified, result.checks
     assert policy_check(result) == (Status.PASSED, "the manifest meets the consumer policy")
+
+
+@pytest.fixture
+def serving_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RunState:
+    run = ready_run(tmp_path)
+    monkeypatch.setattr(
+        step_module, "rented", partial(rented, run=fake_keygen, sleep=lambda s: None)
+    )
+    monkeypatch.setattr(
+        step_module,
+        "run_session",
+        lambda host, files, job, session: run_session(FakeHost(), files, job, session),
+    )
+    machines = FakeMachines()
+    step_module.run_gpu_test(
+        run,
+        gpu_config(tmp_path, "digitalocean", restrict_node_egress=True),
+        Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "runs",
+        machines=lambda config, secrets: machines,
+    )
+    assert run.step("gpu-test").status is Status.PASSED, run.step("gpu-test").checks
+    return run
+
+
+@pytest.mark.parametrize(
+    ("overrides", "problem"),
+    [
+        ({}, None),
+        ({"engine": "sglang"}, "required engine"),
+        ({"image": "example.org/serving@sha256:" + "a" * 64}, "required serving image"),
+        ({"platform": "linux/arm64"}, "required platform"),
+        ({"gpus": 2}, "required GPU count"),
+    ],
+)
+def test_serving_policy_compares_signed_gpu_test_to_deployment(
+    tmp_path: Path,
+    key: Path,
+    serving_run: RunState,
+    overrides: dict[str, object],
+    problem: str | None,
+) -> None:
+    promote(tmp_path, serving_run, config_for(tmp_path, key))
+    data = {"engine": "vllm", "image": JOB.image, "platform": "linux/amd64", "gpus": 1, **overrides}
+    result = verify(tmp_path, key, ConsumerPolicy(serving=ServingPolicy.model_validate(data)))
+    status, detail = policy_check(result)
+    assert result.verified is (problem is None)
+    if problem is None:
+        assert status is Status.PASSED
+    else:
+        assert status is Status.FAILED and problem in detail
+
+
+@pytest.mark.parametrize(
+    ("tool", "value", "network", "problem"),
+    [
+        ("node_egress", "", "canary", "restricted node egress"),
+        ("gpu_allocation", "local", "canary", "dedicated GPU rental"),
+        ("container_capabilities", "", "canary", "dropped capabilities"),
+        ("container_network", "canary", "none", "container network isolation"),
+    ],
+)
+def test_serving_policy_rejects_weaker_or_missing_isolation_evidence(
+    tmp_path: Path,
+    key: Path,
+    serving_run: RunState,
+    tool: str,
+    value: str,
+    network: str,
+    problem: str,
+) -> None:
+    serving_run.executions["gpu-test"].tools[tool] = value
+    promote(tmp_path, serving_run, config_for(tmp_path, key))
+    policy = ConsumerPolicy(
+        serving=ServingPolicy.model_validate(
+            {"engine": "vllm", "image": JOB.image, "platform": "linux/amd64", "network": network}
+        )
+    )
+    result = verify(tmp_path, key, policy)
+    assert not result.verified
+    assert problem in policy_check(result)[1]
+
+
+def test_serving_policy_fails_for_legacy_gpu_evidence(single: Path, key: Path) -> None:
+    policy = ConsumerPolicy(
+        serving=ServingPolicy(engine="vllm", image=JOB.image, platform="linux/amd64")
+    )
+    result = verify(single, key, policy)
+    assert not result.verified
+    assert "no completed GPU serving test" in policy_check(result)[1]
+
+
+def test_serving_policy_rejects_signed_partial_coverage(
+    tmp_path: Path, key: Path, serving_run: RunState
+) -> None:
+    execution = serving_run.executions["gpu-test"]
+    execution.inputs.pop("README.md")
+    execution.not_covered["README.md"] = "not staged"
+    promote(tmp_path, serving_run, config_for(tmp_path, key))
+    result = verify(
+        tmp_path,
+        key,
+        ConsumerPolicy(
+            serving=ServingPolicy(engine="vllm", image=JOB.image, platform="linux/amd64")
+        ),
+    )
+    assert not result.verified
+    assert any(
+        check.name == "provenance" and check.status is Status.PASSED for check in result.checks
+    )
+    assert "did not cover exactly the promoted model files" in policy_check(result)[1]
 
 
 @pytest.mark.parametrize(

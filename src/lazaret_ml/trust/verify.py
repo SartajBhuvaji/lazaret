@@ -22,7 +22,7 @@ that can run does, so all problems show at once.
 With a consumer policy two more checks can run, both read only from a folder whose
 signature verified:
 
-- ``policy``: the signed manifest meets the consumer's own rules (trust.consumer).
+- ``policy``: the signed manifest and any required serving evidence meet the consumer's rules.
 - ``status``: with ``status_keys`` in the policy, the status records beside the folder
   (trust.status). A revocation, or a rescan that found something, signed by a trusted key
   always fails. Evidence that is missing, unreadable, unverifiable or too old fails in
@@ -237,7 +237,7 @@ def verify_promoted(
     now: datetime | None = None,
 ) -> Verification:
     """Download the folder at ``location`` into ``target`` (empty) and check it. With a
-    consumer ``policy``, a ``policy`` check is added, read from the signed manifest, and
+    consumer ``policy``, a ``policy`` check is added for the signed evidence, and
     with its ``status_keys`` a ``status`` check, read through ``status_reader``."""
     repo_id, commit = parse_location(location)
     result = Verification(
@@ -308,27 +308,39 @@ def verify_promoted(
     record("manifest", problems, f"{promoted} promoted file(s) listed with their hashes")
 
     # provenance
-    problems = _check_provenance(model_dir / provenance.FILE_NAME, repo_id, commit, model_files)
+    provenance_path = model_dir / provenance.FILE_NAME
+    problems = _check_provenance(provenance_path, repo_id, commit, model_files)
+    provenance_passed = not problems
     record("provenance", problems, f"SLSA v1 from {repo_id}@{commit[:12]}, {promoted} subject(s)")
 
     # policy: only from a manifest whose signature checked
     if policy is not None:
         signed = all(c.status is Status.PASSED for c in result.checks if c.name == "signature")
+        promoted_files = {
+            k: v for k, v in model_files.items() if k not in {MANIFEST, provenance.FILE_NAME}
+        }
         if not signed:
             record("policy", ["not run: the signature did not verify"], "")
         else:
-            problems = consumer.check(policy, model_dir / MANIFEST, repo_id, commit)
-            record("policy", problems, "the manifest meets the consumer policy")
+            problems = consumer.check(
+                policy,
+                model_dir / MANIFEST,
+                repo_id,
+                commit,
+                provenance_path=provenance_path if provenance_passed else None,
+                promoted_files=promoted_files,
+            )
+            passed = (
+                "the signed serving evidence and manifest meet the consumer policy"
+                if policy.serving is not None
+                else "the manifest meets the consumer policy"
+            )
+            record("policy", problems, passed)
         if policy.checks_status:
             manifest_key = f"{MODEL_DIR}/{MANIFEST}"
             if not signed or manifest_key not in hashes:
                 record("status", ["not run: the signature did not verify"], "")
             else:
-                promoted_files = {
-                    k: v
-                    for k, v in model_files.items()
-                    if k not in {MANIFEST, provenance.FILE_NAME}
-                }
                 with tempfile.TemporaryDirectory(prefix="lazaret-status-") as scratch:
                     hard, soft, summary = check_status(
                         status_reader,

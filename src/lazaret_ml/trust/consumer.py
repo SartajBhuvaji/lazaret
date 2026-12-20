@@ -3,8 +3,8 @@
 The gate decides what it promotes. A consumer may want less: no warnings at all, no
 warnings from certain checks, approvals by more people, approvals that were signed
 with each approver's key, the GPU test actually run, only some file kinds. Those rules
-go in a small YAML file kept by the consumer, and verify checks them against the signed
-manifest, after the signature has been checked. Nothing in the bucket can loosen them.
+go in a small YAML file kept by the consumer. Verify checks them against the signed
+manifest and, for serving requirements, the signed provenance after checking the signature.
 
 A manifest from before a property existed is read as not meeting a rule that needs it.
 
@@ -33,6 +33,17 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from lazaret_ml import approver_keys as keys
+from lazaret_ml.runs import image_digest
+
+
+class ServingPolicy(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    engine: Literal["vllm", "sglang"]
+    image: str = Field(pattern=r"^\S+@sha256:[0-9a-f]{64}$")
+    platform: Literal["linux/amd64", "linux/arm64"]
+    gpus: int | None = Field(default=None, ge=1)
+    network: Literal["none", "canary"] = "canary"
 
 
 class ConsumerPolicy(BaseModel):
@@ -51,6 +62,7 @@ class ConsumerPolicy(BaseModel):
     # These steps must have passed, not merely warned (for example gpu-test, where a
     # warning can mean it did not apply).
     passed_steps: list[str] = Field(default_factory=list)
+    serving: ServingPolicy | None = None
     # Promoted files must be of these kinds (lazaret:kind: weights formats, data, ...).
     allowed_kinds: list[str] | None = None
     # Approver -> public key (ed25519:...), to check approval signatures independently.
@@ -155,9 +167,15 @@ def approval_verifies(
 
 
 def check(
-    policy: ConsumerPolicy, manifest_path: Path, repo_id: str = "", commit: str = ""
+    policy: ConsumerPolicy,
+    manifest_path: Path,
+    repo_id: str = "",
+    commit: str = "",
+    *,
+    provenance_path: Path | None = None,
+    promoted_files: dict[str, str] | None = None,
 ) -> list[str]:
-    """Problems with the signed manifest under ``policy``; empty when it complies.
+    """Problems with the signed manifest and any required serving evidence under ``policy``.
     ``repo_id`` and ``commit`` are those of the verified folder."""
     try:
         bom = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -230,7 +248,11 @@ def check(
                     f"needs {needed}"
                 )
 
-    for step in policy.passed_steps:
+    passed_steps = dict.fromkeys(policy.passed_steps)
+    if policy.serving is not None:
+        passed_steps["gpu-test"] = None
+        problems.extend(_serving_problems(policy.serving, provenance_path, promoted_files))
+    for step in passed_steps:
         status = props.get(f"lazaret:step:{step}")
         if status != "passed":
             problems.append(f"step {step} is {status or 'not in the manifest'}, not passed")
@@ -252,4 +274,48 @@ def check(
             kind = cprops.get("lazaret:kind")
             if kind not in policy.allowed_kinds:
                 problems.append(f"{component.get('name')} is {kind or 'of unknown kind'}")
+    return problems
+
+
+def _serving_problems(
+    policy: ServingPolicy, provenance_path: Path | None, promoted_files: dict[str, str] | None
+) -> list[str]:
+    if provenance_path is None or not promoted_files:
+        return ["verified serving evidence is missing"]
+    try:
+        statement = json.loads(provenance_path.read_text(encoding="utf-8"))
+        gpu = statement["predicate"]["buildDefinition"]["internalParameters"]["executions"][
+            "gpu-test"
+        ]
+        tools = gpu["tools"]
+        if gpu["status"] != "executed" or not isinstance(tools, dict):
+            return ["the provenance has no completed GPU serving test"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ["the provenance has no completed GPU serving test"]
+
+    problems = []
+    if gpu.get("not_covered") != {} or gpu.get("inputs") != promoted_files:
+        problems.append("the GPU test did not cover exactly the promoted model files")
+    if tools.get("engine") != policy.engine:
+        problems.append(f"the GPU test did not use the required engine {policy.engine}")
+    if tools.get("image_platform") != policy.platform:
+        problems.append(f"the GPU test did not record the required platform {policy.platform}")
+    if gpu.get("images") != [
+        {"role": "serving", "ref": policy.image, "digest": image_digest(policy.image)}
+    ]:
+        problems.append(f"the GPU test did not use the required serving image {policy.image}")
+    if policy.gpus is not None and tools.get("gpus") != str(policy.gpus):
+        problems.append(f"the GPU test did not use the required GPU count {policy.gpus}")
+    if gpu.get("machine") != "rented" or tools.get("gpu_allocation") != "dedicated-whole":
+        problems.append("the GPU test lacks evidence of a dedicated GPU rental")
+    if tools.get("node_egress") != "restricted after staging":
+        problems.append("the GPU test lacks evidence of restricted node egress")
+    if (
+        tools.get("container_rootfs") != "read-only"
+        or tools.get("container_capabilities") != "drop-all"
+    ):
+        problems.append("the GPU test lacks evidence of a read-only root and dropped capabilities")
+    allowed_networks = ("none",) if policy.network == "none" else ("none", "canary")
+    if tools.get("container_network") not in allowed_networks:
+        problems.append("the GPU test does not meet the required container network isolation")
     return problems

@@ -291,10 +291,13 @@ def check(statement: Any, repo_id: str, commit: str, files: dict[str, str]) -> l
     ]
     if "lazaret.cdx.json" in files and manifest != files["lazaret.cdx.json"]:
         problems.append("the manifest's hash differs from the provenance")
-    executions = build_def.get("internalParameters", {}).get("executions", {})
+    internal = build_def.get("internalParameters", {})
+    executions = internal.get("executions", {}) if isinstance(internal, dict) else {}
     gpu = executions.get("gpu-test") if isinstance(executions, dict) else None
     if isinstance(gpu, dict) and gpu.get("status") == "executed":
-        skipped = gpu.get("not_covered") or {}
+        skipped = gpu.get("not_covered", {})
+        if not isinstance(skipped, dict):
+            return [*problems, "the GPU test lists invalid coverage exclusions"]
         loaded = {k: v for k, v in subjects.items() if k not in skipped}
         if gpu.get("inputs") != loaded or not set(skipped) <= set(subjects):
             problems.append("the GPU test's files differ from the subjects")

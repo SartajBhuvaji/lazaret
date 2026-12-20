@@ -186,6 +186,8 @@ class Session:
     baseline_changes: list[str] = field(default_factory=list)
     baseline_verified: bool = False
     watch_suffix: str = ""
+    serving_started: bool = False
+    image_platform: str | None = None
 
 
 # -- keys and boot config ---------------------------------------------------------------
@@ -481,7 +483,12 @@ def _gpu_arg(devices: Sequence[str]) -> str:
 
 
 def docker_run(
-    host: Host, job: Job, name: str, devices: Sequence[str] = (), network: str = "none"
+    host: Host,
+    job: Job,
+    name: str,
+    devices: Sequence[str] = (),
+    network: str = "none",
+    platform: str | None = None,
 ) -> str:
     """The serving container: scoped GPUs and network, read-only except for scratch space.
 
@@ -493,7 +500,8 @@ def docker_run(
     return " ".join(
         [
             host.docker,
-            f"run -d --name {name} --gpus {_gpu_arg(devices)} {network_args} --read-only",
+            f"run -d --name {name} --pull never --gpus {_gpu_arg(devices)} {network_args} --read-only",
+            *([f"--platform {shlex.quote(platform)}"] if platform else []),
             # Scratch space is the only writable place. It allows exec: Triton and
             # TorchInductor compile small libraries there and load them.
             f"--tmpfs /tmp:rw,exec,size=8g --tmpfs {SCRATCH}:rw,exec,size=16g",
@@ -724,6 +732,12 @@ def run_session(
     pulled = host.run(f"{host.docker} pull {shlex.quote(job.image)}", minutes)
     if pulled.returncode != 0:
         raise GpuSetupError(f"cannot pull {job.image}: {pulled.stderr.strip()[-300:]}")
+    platform = host.run(
+        f"{host.docker} image inspect --format '{{{{.Os}}}}/{{{{.Architecture}}}}' {shlex.quote(job.image)}",
+        60,
+    )
+    if platform.returncode == 0 and re.fullmatch(r"linux/(?:amd64|arm64)", platform.stdout.strip()):
+        session.image_platform = platform.stdout.strip()
     if job.restrict_node_egress:
         restrict_egress(host)
         session.node_egress_restricted = True
@@ -759,9 +773,12 @@ def _serve(
             raise GpuSetupError("program baseline requires a working host executable monitor")
         if job.dedicated_gpu and not _gpu_idle(host):
             raise GpuSetupError("cannot verify that the dedicated GPUs are idle before serving")
-        started = host.run(docker_run(host, job, name, devices, network), 600)
+        started = host.run(
+            docker_run(host, job, name, devices, network, platform=session.image_platform), 600
+        )
         if started.returncode != 0:
             raise GpuSetupError(f"cannot start the container: {started.stderr.strip()[-300:]}")
+        session.serving_started = True
         cgroup = container_cgroup(host, name)
         waited = host.run(f"{host.docker} wait {name}", minutes)
         done = host.run(f"{host.docker} logs {name}", 600)

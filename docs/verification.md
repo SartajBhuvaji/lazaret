@@ -71,6 +71,34 @@ count, and each person counts once per warning. A model with no warnings needs n
 approval. A policy whose `min_approvers` is more than the people in `approver_keys` is
 refused when it is read, since it could never be met.
 
+### Verifying a deployment's serving stack
+
+Add `serving` to the consumer policy and fill it from your deployment settings.
+Use the exact pinned image reference. Set `gpus` to match the GPU count if it
+is fixed for the deployment.
+
+```yaml
+serving:
+  engine: vllm
+  image: registry.example.org/serving@sha256:<image-digest>
+  platform: linux/amd64
+  gpus: 1
+  network: none
+```
+
+Run `lazaret verify --policy consumer.yaml` before serving the verified files.
+The policy requires a passed GPU test over the complete promoted file set. It
+checks signed evidence for the engine, pinned image, platform, any required GPU
+count, and isolation on a dedicated rental with restricted node egress, a
+read-only container root and dropped capabilities. Choose `network: none` to
+require a network-disabled test. Choose `canary` to also accept an isolated
+canary network. Older bundles without this evidence need a new GPU test and
+publication to meet the policy.
+
+Verification compares the deployment settings you supply with the signed
+evidence. Your deployment system must use those settings and serve the files
+that were verified.
+
 ### Revocation and status records
 
 A promoted folder is write-once, so it cannot say later that a model was revoked or
