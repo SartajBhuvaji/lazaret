@@ -157,6 +157,15 @@ def run_gpu_test(
         executed("not-run", detail=detail)
         step.finish()
         return
+    if gpu.provider != "local" and not gpu.dedicated_gpu:
+        detail = (
+            "set gpu_test.dedicated_gpu only for a rental that guarantees exclusive whole GPUs "
+            "and performs GPU cleanup before reuse"
+        )
+        record("machine", Status.FAILED, detail, reason=Reason.SETUP)
+        executed("not-run", detail=detail)
+        step.finish()
+        return
     if left:
         # Another variant next to the one tested (GGUF beside safetensors): the tested one
         # still runs; the rest is listed, and needs sign-off.
@@ -189,6 +198,7 @@ def run_gpu_test(
         gpus=gpu.gpus,
         max_minutes=gpu.max_minutes,
         restrict_node_egress=gpu.restrict_node_egress,
+        dedicated_gpu=gpu.provider != "local",
     )
     session = Session()
     try:
@@ -315,7 +325,10 @@ def _judge(session: Session, job: Job, record: Callable[[str, Status, str], None
         _judge_result(result, job, record, session.log, session)
 
     # teardown
-    if session.teardown is None:
+    if session.gpu_cleanup_error:
+        detail = " / ".join(filter(None, (session.gpu_cleanup_error, session.teardown)))
+        record("teardown", Status.FAILED, detail)
+    elif session.teardown is None:
         record("teardown", Status.PASSED, "nothing to tear down: ran on this machine")
     elif session.teardown_ok:
         record("teardown", Status.PASSED, session.teardown)
@@ -427,7 +440,7 @@ def _log_session(runs_dir: Path, run_id: str, gpu: GpuTestConfig, session: Sessi
         "machine": machine,
         "gpus": session.gpus,
         "minutes": session.minutes,
-        "teardown_ok": session.teardown_ok,
+        "teardown_ok": session.teardown_ok and not session.gpu_cleanup_error,
         "finished": datetime.now(UTC).isoformat(timespec="seconds"),
     }
     try:

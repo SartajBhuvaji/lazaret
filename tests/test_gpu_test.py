@@ -62,6 +62,7 @@ JOB = Job(
 
 
 CGROUP = "8812"
+GPU_ID = "GPU-12345678-1234-1234-1234-123456789abc"
 # What bpftrace on the host saw start in the container's cgroup, and elsewhere.
 WATCHED = [
     "/usr/bin/python3",
@@ -115,6 +116,10 @@ class FakeHost:
             return Completed(0, "loading...\n" + MARKER + json.dumps(self.result) + "\n", "")
         if " run -d " in command:
             return Completed(0, "f00d\n", "")
+        if "--query-compute-apps" in command:
+            return Completed(0, "", "")
+        if "--query-gpu=uuid" in command:
+            return Completed(0, f"{GPU_ID}, NVIDIA H100 80GB HBM3, Disabled\n", "")
         if command.startswith("nvidia-smi"):
             return Completed(0, "NVIDIA H100 80GB HBM3\n", "")
         if "sha256sum" in command:
@@ -136,7 +141,12 @@ def gpu_config(tmp_path: Path, provider: str = "local", **extra: Any) -> Config:
     config = config_for(tmp_path, None)
     data = config.model_dump(mode="json")
     trusted = [f"org/model@{COMMIT}"] if provider == "local" else []
-    data["gpu_test"] = {"provider": provider, "trusted_local_revisions": trusted, **extra}
+    data["gpu_test"] = {
+        "provider": provider,
+        "trusted_local_revisions": trusted,
+        "dedicated_gpu": provider not in ("none", "local"),
+        **extra,
+    }
     return Config.model_validate(data)
 
 
@@ -337,6 +347,7 @@ def test_a_rented_machine_is_logged_outside_run_state(
     found = checks(run)
     assert found["machine"] == (Status.PASSED, "a fresh machine for this run, 1 GPU(s)")
     assert found["teardown"] == (Status.PASSED, "machine 42 destroyed")
+    assert any(f"--gpus '\"device={GPU_ID}\"'" in command for command in host.commands)
     assert ("node_egress" in run.executions["gpu-test"].tools) == restrict
     state = run.model_dump_json()
     assert "H100" not in state and "digitalocean" not in state
@@ -344,6 +355,84 @@ def test_a_rented_machine_is_logged_outside_run_state(
     assert entry["provider"] == "digitalocean"
     assert entry["gpus"] == ["NVIDIA H100 80GB HBM3"]
     assert entry["minutes"] == 12.5
+
+
+def test_a_rental_requires_an_exclusive_gpu_allocation(tmp_path: Path) -> None:
+    run = ready_run(tmp_path)
+    run_gpu_test(
+        run,
+        gpu_config(tmp_path, "digitalocean", dedicated_gpu=False),
+        Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "runs",
+        machines=lambda config, secrets: pytest.fail("rental started without a dedicated GPU"),
+    )
+    assert run.executions["gpu-test"].status == "not-run"
+    assert "dedicated_gpu" in checks(run)["machine"][1]
+
+
+@pytest.mark.parametrize(
+    ("watch", "count", "message"),
+    [
+        ({}, 2, "needs exactly 2 GPU"),
+        ({"--query-gpu=uuid": Completed(0, f"{GPU_ID}, H100, Enabled", "")}, 1, "MIG disabled"),
+        ({"--query-compute-apps": Completed(0, "42", "")}, 1, "idle before staging"),
+        ({"--query-compute-apps": Completed(1, "", "failed")}, 1, "idle before staging"),
+    ],
+)
+def test_dedicated_gpu_inventory_fails_before_staging(
+    watch: dict[str, Completed], count: int, message: str
+) -> None:
+    host = FakeHost(watch=watch)
+    with pytest.raises(GpuSetupError, match=message):
+        run_session(host, [], replace(JOB, dedicated_gpu=True, gpus=count), Session())
+    assert not host.files
+    assert not any(" pull " in command or " run -d " in command for command in host.commands)
+
+
+@pytest.mark.parametrize("leftover", ["container", "compute-process"])
+def test_gpu_cleanup_failure_still_destroys_the_rental(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, leftover: str
+) -> None:
+    machines = FakeMachines()
+
+    class CleanupHost(FakeHost):
+        def run(self, command: str, timeout: float) -> Completed:
+            result = super().run(command, timeout)
+            if leftover == "container" and " ps -aq " in command:
+                return Completed(0, "remaining-container", "")
+            if (
+                leftover == "compute-process"
+                and "--query-compute-apps" in command
+                and any(" rm -f " in previous for previous in self.commands)
+            ):
+                return Completed(0, "42", "")
+            return result
+
+    host = CleanupHost()
+    monkeypatch.setattr(
+        step_module, "rented", partial(rented, run=fake_keygen, sleep=lambda s: None)
+    )
+    monkeypatch.setattr(
+        step_module,
+        "run_session",
+        lambda remote, files, job, session: run_session(host, files, job, session),
+    )
+    run = ready_run(tmp_path)
+    run_gpu_test(
+        run,
+        gpu_config(tmp_path, "digitalocean"),
+        Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "runs",
+        machines=lambda config, secrets: machines,
+    )
+    status, detail = checks(run)["teardown"]
+    assert status is Status.FAILED
+    assert "could not verify container removal" in detail
+    assert machines.destroyed == ["42"]
+    entry = json.loads((tmp_path / "runs" / SESSIONS_FILE).read_text(encoding="utf-8"))
+    assert entry["teardown_ok"] is False
 
 
 def test_a_missing_token_is_a_setup_failure(tmp_path: Path) -> None:

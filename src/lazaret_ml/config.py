@@ -265,6 +265,7 @@ class GpuTestConfig(_Strict):
     # The machine shuts itself down after this, and each stage stops by then.
     max_minutes: int = Field(default=90, ge=10)
     restrict_node_egress: bool = False
+    dedicated_gpu: bool = False
     trusted_local_revisions: list[str] = Field(default_factory=list)
     digitalocean: DigitalOceanGpu = DigitalOceanGpu()
     lambda_cloud: LambdaGpu = LambdaGpu()

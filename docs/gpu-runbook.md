@@ -24,6 +24,21 @@ Local GPU serving requires explicit trust in the exact model revision. Set
 to `gpu_test.trusted_local_revisions` for each independently trusted revision.
 New revisions need their own entries.
 
+### Dedicated GPU allocation
+
+For cloud GPU tests, set `gpu_test.dedicated_gpu: true` only for a provider
+allocation that guarantees exclusive whole GPUs and cleans them before reuse.
+Set `gpu_test.gpus` to the exact number of GPUs the VM receives. Lazaret verifies
+the guest inventory and checks that no CUDA compute processes are present before
+model staging and again before serving. The container receives the verified
+GPU UUIDs. MIG partitions and shared or fractional GPUs are outside this path.
+[NVIDIA Container Toolkit GPU selection](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/docker-specialized.html)
+
+Lazaret checks that the serving container is gone and that the guest reports
+idle GPUs after serving. It still calls the provider to destroy the VM when
+a check fails. Guest checks cannot verify physical tenancy or VRAM erasure.
+Confirm GPU cleanup and reuse guarantees with the provider.
+
 ### Credentials on rented VMs
 
 Keep cloud, Hugging Face and storage credentials on the controller. Run GPU tests
@@ -88,7 +103,7 @@ support and SSH on port 22. Allow the gate's SSH access in the provider firewall
      in the list of expected programs in `steps/gpu_test.py`, in a follow-up PR, after
      checking why vLLM runs it.
 
-4. Check `teardown` passed, so the machine is gone. If not, destroy it by hand in the
+4. Check `teardown` passed, then verify the machine is gone in the
    provider's console.
 
 The provider, GPU and minutes go to `runs/gpu_sessions.jsonl` automatically. Do not copy

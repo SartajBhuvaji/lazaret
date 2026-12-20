@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Require dedicated whole GPUs for rentals, bind the serving container to their UUIDs, and verify cleanup after serving.
+
 ## [0.77.0] - 2026-12-20
 
 ### Changed
