@@ -55,6 +55,7 @@ from lazaret_ml.gpu.machine import (
     rented,
     run_session,
 )
+from lazaret_ml.providers.aws import Ec2Machines
 from lazaret_ml.runs import Check, ExecutedImage, Execution, Reason, RunState, Status, image_digest
 from lazaret_ml.steps.promote import promoted_files
 
@@ -198,18 +199,25 @@ def run_gpu_test(
             session.teardown = "no machine was created"
             provider = machines(gpu, secrets)
             name = f"lazaret-{run.run_id.lower()}"
-            rental = (
-                rented(
-                    provider,
-                    name,
-                    gpu.max_minutes,
-                    session,
-                    script=boot_script(gpu.max_minutes, restrict_egress=True),
-                )
+            after_boot = None
+            if gpu.provider == "aws":
+                if not isinstance(provider, Ec2Machines):
+                    raise GpuSetupError("AWS GPU VM must support metadata isolation")
+                after_boot = provider.seal_gpu_metadata
+            script = (
+                boot_script(gpu.max_minutes, restrict_egress=True)
                 if job.restrict_node_egress
-                else rented(provider, name, gpu.max_minutes, session)
+                else None
             )
-            with rental as host:
+            with rented(
+                provider,
+                name,
+                gpu.max_minutes,
+                session,
+                script=script,
+                after_boot=after_boot,
+                isolated_ssh=True,
+            ) as host:
                 run_session(host, files, job, session)
     except GpuSetupError as exc:
         session.error = f"setup: {exc}"

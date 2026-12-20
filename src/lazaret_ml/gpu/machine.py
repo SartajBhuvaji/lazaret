@@ -17,7 +17,8 @@ modules in :mod:`lazaret_ml.providers`). Everything else is the same everywhere:
    model's code cannot hide or fake it (see :func:`start_watch`).
 5. The machine is destroyed, whatever happened.
 
-Provider API tokens stay on this host. The machine gets no credentials of any kind.
+Provider API tokens and the SSH login private key stay on the controller.
+The VM receives only its own ephemeral SSH host identity and the login public key.
 """
 
 from __future__ import annotations
@@ -242,11 +243,14 @@ def _run(argv: Sequence[str], timeout: float) -> Completed:
 class RemoteHost:
     """A machine reached over SSH, with its host key known in advance."""
 
-    def __init__(self, address: str, user: str, keys: Keys, run: Runner = _run) -> None:
+    def __init__(
+        self, address: str, user: str, keys: Keys, run: Runner = _run, *, isolated_ssh: bool = False
+    ) -> None:
         self.address = address
         self.user = user
         self.keys = keys
         self._run = run
+        self.isolated_ssh = isolated_ssh
         self.root = REMOTE_ROOT
         self.sudo = "" if user == "root" else "sudo -n "
         self.docker = f"{self.sudo}docker"
@@ -256,6 +260,11 @@ class RemoteHost:
     def ssh_argv(self) -> list[str]:
         return [
             "ssh",
+            *(
+                ["-F", "none", "-o", "IdentityAgent=none", "-o", "ForwardAgent=no"]
+                if self.isolated_ssh
+                else []
+            ),
             "-i",
             str(self.keys.login),
             "-o",
@@ -633,6 +642,8 @@ def rented(
     run: Runner = _run,
     sleep: Callable[[float], None] = time.sleep,
     script: str | None = None,
+    after_boot: Callable[[str], None] | None = None,
+    isolated_ssh: bool = False,
 ) -> Iterator[RemoteHost]:
     """A fresh machine, destroyed on the way out whatever happens inside."""
     started = time.monotonic()
@@ -649,8 +660,10 @@ def rented(
                 raise GpuSetupError(f"cannot create the machine: {_reason(exc)}") from None
             session.teardown = f"machine {machine_id}"
             address = _wait_address(machines, machine_id, 900, sleep)
-            host = RemoteHost(address, machines.ssh_user, keys, run)
+            host = RemoteHost(address, machines.ssh_user, keys, run, isolated_ssh=isolated_ssh)
             host.wait_ready(1200, sleep)
+            if after_boot is not None:
+                after_boot(machine_id)
             yield host
         finally:
             session.minutes = round((time.monotonic() - started) / 60, 1)

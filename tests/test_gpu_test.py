@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -31,7 +32,8 @@ from lazaret_ml.gpu.machine import (
     run_session,
     user_data,
 )
-from lazaret_ml.providers.aws import DLAMI_PARAMETER, Ec2Machines
+from lazaret_ml.providers import aws as aws_module
+from lazaret_ml.providers.aws import DEFAULT_HOST_MANAGEMENT, DLAMI_PARAMETER, Ec2Machines
 from lazaret_ml.providers.digitalocean import Droplets
 from lazaret_ml.providers.lambdalabs import LambdaInstances
 from lazaret_ml.runs import Reason, RunState, Status
@@ -303,8 +305,17 @@ def test_a_rented_machine_is_logged_outside_run_state(
 
     @contextmanager
     def fake_rented(
-        machines: Any, name: str, minutes: int, session: Session, *, script: str | None = None
+        machines: Any,
+        name: str,
+        minutes: int,
+        session: Session,
+        *,
+        script: str | None = None,
+        after_boot: Any = None,
+        isolated_ssh: bool = False,
     ) -> Iterator[FakeHost]:
+        assert after_boot is None
+        assert isolated_ssh
         assert ("install -y -q nftables" in (script or "")) == restrict
         session.teardown = "machine 42"
         try:
@@ -468,8 +479,11 @@ def keys(tmp_path: Path) -> Keys:
 
 
 def test_ssh_checks_the_host_key_it_handed_out(tmp_path: Path) -> None:
-    host = RemoteHost("203.0.113.7", "ubuntu", keys(tmp_path), run=fake_keygen)
+    host = RemoteHost("203.0.113.7", "ubuntu", keys(tmp_path), run=fake_keygen, isolated_ssh=True)
     argv = host.ssh_argv()
+    assert argv[:3] == ["ssh", "-F", "none"]
+    assert "IdentityAgent=none" in argv
+    assert "ForwardAgent=no" in argv
     assert "StrictHostKeyChecking=yes" in argv
     assert f"UserKnownHostsFile={tmp_path / 'known_hosts'}" in argv
     assert argv[-1] == "ubuntu@203.0.113.7"
@@ -665,6 +679,16 @@ class FakeEc2:
     def __init__(self) -> None:
         self.launch: dict[str, Any] = {}
         self.terminated: list[str] = []
+        self.metadata_disabled = False
+        self.profile: dict[str, str] | None = None
+        self.deny_metadata_change = False
+        self.metadata_state = "applied"
+
+    def modify_instance_metadata_options(self, InstanceId: str, HttpEndpoint: str) -> None:
+        assert InstanceId == "i-123" and HttpEndpoint == "disabled"
+        if self.deny_metadata_change:
+            raise RuntimeError("denied")
+        self.metadata_disabled = True
 
     def describe_images(self, ImageIds: list[str]) -> dict[str, Any]:
         return {"Images": [{"RootDeviceName": "/dev/sda1"}]}
@@ -674,20 +698,45 @@ class FakeEc2:
         return {"Instances": [{"InstanceId": "i-123"}]}
 
     def describe_instances(self, InstanceIds: list[str]) -> dict[str, Any]:
-        return {
-            "Reservations": [
-                {"Instances": [{"State": {"Name": "running"}, "PublicIpAddress": "203.0.113.5"}]}
-            ]
+        instance = {
+            "InstanceId": "i-123",
+            "State": {"Name": "running"},
+            "PublicIpAddress": "203.0.113.5",
+            "MetadataOptions": {
+                "State": self.metadata_state,
+                "HttpTokens": "required",
+                "HttpEndpoint": "disabled" if self.metadata_disabled else "enabled",
+            },
         }
+        if self.profile is not None:
+            instance["IamInstanceProfile"] = self.profile
+        return {"Reservations": [{"Instances": [instance]}]}
 
     def terminate_instances(self, InstanceIds: list[str]) -> None:
         self.terminated += InstanceIds
 
 
 class FakeSsm:
+    def __init__(self, host_management: bool = False) -> None:
+        self.host_management = host_management
+
+    def get_service_setting(self, SettingId: str) -> dict[str, Any]:
+        assert SettingId == DEFAULT_HOST_MANAGEMENT
+        status, value = ("Custom", "management-role") if self.host_management else ("Default", "")
+        return {"ServiceSetting": {"Status": status, "SettingValue": value}}
+
     def get_parameter(self, Name: str) -> dict[str, Any]:
         assert Name == DLAMI_PARAMETER
         return {"Parameter": {"Value": "ami-dl"}}
+
+
+def test_aws_gpu_launch_refuses_default_host_management() -> None:
+    ec2 = FakeEc2()
+    config = GpuTestConfig(provider="aws", aws={"security_group_id": "sg-1"}).aws
+    machines = Ec2Machines(config, ec2=ec2, ssm=FakeSsm(host_management=True))
+    with pytest.raises(GpuSetupError, match="disable AWS Systems Manager"):
+        machines.create("lazaret-x", "#cloud-config")
+    assert not ec2.launch
 
 
 def test_aws_gpu_instances_get_no_role_and_terminate_on_shutdown() -> None:
@@ -698,10 +747,69 @@ def test_aws_gpu_instances_get_no_role_and_terminate_on_shutdown() -> None:
     assert ec2.launch["ImageId"] == "ami-dl"
     assert ec2.launch["InstanceInitiatedShutdownBehavior"] == "terminate"
     assert "IamInstanceProfile" not in ec2.launch
+    assert ec2.launch["MetadataOptions"] == {
+        "HttpTokens": "required",
+        "HttpEndpoint": "enabled",
+        "HttpPutResponseHopLimit": 1,
+        "HttpProtocolIpv6": "disabled",
+        "InstanceMetadataTags": "disabled",
+    }
     assert ec2.launch["NetworkInterfaces"][0]["Groups"] == ["sg-1"]
     assert ec2.launch["BlockDeviceMappings"][0]["Ebs"]["DeleteOnTermination"] is True
     assert machines.address("i-123") == "203.0.113.5"
     machines.destroy("i-123")
+    assert ec2.terminated == ["i-123"]
+
+
+@pytest.mark.parametrize("failure", [None, "profile", "permission", "pending"])
+def test_aws_gpu_seals_metadata_after_boot_before_staging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str | None
+) -> None:
+    ec2 = FakeEc2()
+    if failure == "profile":
+        ec2.profile = {"Arn": "unexpected-profile"}
+    ec2.deny_metadata_change = failure == "permission"
+    if failure == "pending":
+        ec2.metadata_state = "pending"
+        timestamps = iter((0, 0, 61))
+        monkeypatch.setattr(
+            aws_module,
+            "time",
+            SimpleNamespace(monotonic=lambda: next(timestamps), sleep=lambda _: None),
+        )
+    config = gpu_config(tmp_path, "aws", aws={"security_group_id": "sg-1"})
+    machines = Ec2Machines(config.gpu_test.aws, ec2=ec2, ssm=FakeSsm())
+    booted = False
+    staged = False
+
+    def runner(argv: Sequence[str], timeout: float) -> Completed:
+        nonlocal booted
+        if argv[0] == "ssh":
+            assert not ec2.metadata_disabled
+            booted = True
+        return fake_keygen(argv, timeout)
+
+    def serve(host: RemoteHost, files: Any, job: Job, session: Session) -> None:
+        nonlocal staged
+        assert failure is None and booted and ec2.metadata_disabled
+        staged = True
+        run_session(FakeHost(), files, job, session)
+
+    monkeypatch.setattr(step_module, "rented", partial(rented, run=runner, sleep=lambda s: None))
+    monkeypatch.setattr(step_module, "run_session", serve)
+    run = ready_run(tmp_path)
+    run_gpu_test(
+        run,
+        config,
+        Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "runs",
+        machines=lambda config, secrets: machines,
+    )
+    assert booted
+    assert staged is (failure is None)
+    expected = Status.PASSED if failure is None else Status.FAILED
+    assert checks(run)["load"][0] is expected
     assert ec2.terminated == ["i-123"]
 
 
