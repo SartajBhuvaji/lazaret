@@ -137,7 +137,9 @@ for the llama.cpp image is measured with its own `sha256sum`.
 A repository with both safetensors and GGUF serves the safetensors variant and records
 the GGUF files as not served, which needs sign-off. A GGUF the server cannot load (an
 architecture or quantisation llama.cpp does not support) fails `load` with the server's
-last log lines. Serving GGUF on a rental has not yet been exercised.
+last log lines. With `gpu_test.serve_gguf: false`, a GGUF-only model is "not
+applicable" instead, a routine warning that needs sign-off. Serving GGUF on a rental has
+not yet been exercised.
 
 ### Dedicated GPU allocation
 

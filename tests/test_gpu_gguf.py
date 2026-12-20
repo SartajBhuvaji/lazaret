@@ -189,3 +189,13 @@ def test_a_clean_gguf_session_classifies_nothing(monkeypatch: pytest.MonkeyPatch
     result = harness.run(job(agent_tool_parser="llama.cpp"))
     _, findings = agent_probe.review(result["agent_probe"])
     assert findings == []
+
+
+def test_gguf_serving_can_be_turned_off(tmp_path: Path) -> None:
+    run = gguf_run(tmp_path)
+    found = gpu(tmp_path, run, GgufHost(SERVED), serve_gguf=False)
+    assert found["machine"][0] is Status.WARNING
+    assert found["machine"][1].startswith(
+        "not applicable: GGUF serving is off (gpu_test.serve_gguf)"
+    )
+    assert run.step("gpu-test").checks[0].routine is True

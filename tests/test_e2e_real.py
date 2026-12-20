@@ -82,6 +82,7 @@ approvals:
   approvers: [{APPROVER}]
 gpu_test:
   provider: local
+  serve_gguf: false  # no GPU in CI
 signing:
   key_file: {root / "signing.pem"}
 sandbox:

@@ -153,6 +153,8 @@ def run_gpu_test(
     rebuilt = run.step("rebuild").status in (Status.PASSED, Status.WARNING)
     chosen = promoted_files(run)
     variant, left, served = _variant([path for path, _ in chosen])
+    if served and not gpu.serve_gguf:
+        variant, left, served = set(), set(), None
     # Whether the test applies is decided before whether a GPU is configured: a model
     # it cannot load is "not applicable" whatever the provider, never left waiting.
     if gpu.provider == "none" and (not rebuilt or variant):
@@ -189,7 +191,9 @@ def run_gpu_test(
     if not variant:
         paths = [path for path, _ in chosen]
         not_applicable = (
-            "the GGUF files are not a complete model (a split file with shards missing)"
+            "GGUF serving is off (gpu_test.serve_gguf)"
+            if not gpu.serve_gguf and any(p.lower().endswith(".gguf") for p in paths)
+            else "the GGUF files are not a complete model (a split file with shards missing)"
             if any(p.lower().endswith(".gguf") for p in paths)
             else _not_applicable(paths) or "no loadable variant"
         )

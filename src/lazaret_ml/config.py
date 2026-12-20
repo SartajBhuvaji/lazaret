@@ -304,6 +304,9 @@ class GpuTestConfig(_Strict):
     # Unset: the pinned defaults. Must be pinned by digest.
     gguf_image: str | None = None
     harness_image: str | None = None
+    # Off: a GGUF-only model is "not applicable" (a routine warning that needs sign-off),
+    # for a deployment that cannot run the llama.cpp image.
+    serve_gguf: bool = True
     prompts: list[str] = Field(default_factory=lambda: list(DEFAULT_PROMPTS), min_length=1)
     max_tokens: int = Field(default=64, ge=1, le=4096)
     gpus: int = Field(default=1, ge=1)
