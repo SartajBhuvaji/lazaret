@@ -3,6 +3,7 @@
 import json
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -263,13 +264,17 @@ def test_a_network_interface_fails(tmp_path: Path) -> None:
     assert found["activity"][0] is Status.FAILED
 
 
+@pytest.mark.parametrize("restrict", [False, True])
 def test_a_rented_machine_is_logged_outside_run_state(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restrict: bool
 ) -> None:
     host = FakeHost()
 
     @contextmanager
-    def fake_rented(machines: Any, name: str, minutes: int, session: Session) -> Iterator[FakeHost]:
+    def fake_rented(
+        machines: Any, name: str, minutes: int, session: Session, *, script: str | None = None
+    ) -> Iterator[FakeHost]:
+        assert ("install -y -q nftables" in (script or "")) == restrict
         session.teardown = "machine 42"
         try:
             yield host
@@ -281,7 +286,7 @@ def test_a_rented_machine_is_logged_outside_run_state(
     run = ready_run(tmp_path)
     run_gpu_test(
         run,
-        gpu_config(tmp_path, "digitalocean"),
+        gpu_config(tmp_path, "digitalocean", restrict_node_egress=restrict),
         Secrets(),
         tmp_path / "quarantine",
         tmp_path / "runs",
@@ -290,6 +295,7 @@ def test_a_rented_machine_is_logged_outside_run_state(
     found = checks(run)
     assert found["machine"] == (Status.PASSED, "a fresh machine for this run, 1 GPU(s)")
     assert found["teardown"] == (Status.PASSED, "machine 42 destroyed")
+    assert ("node_egress" in run.executions["gpu-test"].tools) == restrict
     state = run.model_dump_json()
     assert "H100" not in state and "digitalocean" not in state
     entry = json.loads((tmp_path / "runs" / SESSIONS_FILE).read_text(encoding="utf-8"))
@@ -467,6 +473,54 @@ def test_a_session_runs_the_steps_in_order(tmp_path: Path) -> None:
     order = [c.split()[0] for c in host.commands]
     assert order[0] == "nvidia-smi"
     assert next(c for c in host.commands if " pull " in c or " run " in c).startswith("docker pull")
+    assert not any("nft" in command for command in host.commands)
+
+
+def test_node_egress_is_restricted_after_pull_and_before_serving(tmp_path: Path) -> None:
+    source = tmp_path / "w"
+    source.write_bytes(b"weights")
+    host = FakeHost()
+    session = Session()
+    run_session(
+        host,
+        [("model.safetensors", source, sha(b"weights"))],
+        replace(JOB, restrict_node_egress=True),
+        session,
+    )
+    tokens = ("docker pull", "nft -f -", "nft list table", "bpftrace -e", "docker run -d")
+    stages = [next(i for i, cmd in enumerate(host.commands) if token in cmd) for token in tokens]
+    assert stages == sorted(stages)
+    applied = host.commands[stages[1]]
+    assert "table inet" in applied
+    assert applied.count("policy drop") == 2
+    assert 'oifname "lo" accept' in applied
+    assert "tcp sport 22 ct state established ct direction reply accept" in applied
+    assert session.node_egress_restricted
+    assert session.result == GOOD
+
+
+@pytest.mark.parametrize("failed", ["nft -f -", "nft list table"])
+def test_node_egress_failure_prevents_serving(tmp_path: Path, failed: str) -> None:
+    source = tmp_path / "w"
+    source.write_bytes(b"weights")
+    host = FakeHost(watch={failed: Completed(1, "", "test firewall error")})
+    session = Session()
+    with pytest.raises(GpuSetupError, match="GPU node egress"):
+        run_session(
+            host,
+            [("model.safetensors", source, sha(b"weights"))],
+            replace(JOB, restrict_node_egress=True),
+            session,
+        )
+    assert not any("docker run -d" in command for command in host.commands)
+    assert not session.node_egress_restricted
+
+
+def test_node_egress_is_rented_only() -> None:
+    with pytest.raises(ValidationError, match="requires a rented GPU node"):
+        GpuTestConfig(provider="local", restrict_node_egress=True)
+    assert "install -y -q nftables" in boot_script(30, restrict_egress=True)
+    assert "install -y -q nftables" not in boot_script(30)
 
 
 # -- the harness ------------------------------------------------------------------------

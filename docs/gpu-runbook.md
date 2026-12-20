@@ -14,6 +14,19 @@ may appear only in the host's executable-path log.
 
 ## Before you start
 
+For a disposable GPU VM, set `gpu_test.restrict_node_egress: true` to try
+the node firewall. Bootstrap can install packages and pull the pinned image.
+After staging, Lazaret applies an [nftables policy](https://www.netfilter.org/projects/nftables/manpage.html)
+for IPv4 and IPv6, allowing loopback and replies to inbound SSH on port 22.
+It drops forwarded packets and other outbound traffic. The serving container
+still uses Docker's no-network mode. Lazaret checks the policy over a fresh SSH
+connection before starting the container. If installation or confirmation fails,
+the run stops and provider teardown still runs.
+
+This option covers the serving window. Restrict access to the VM during
+bootstrap with provider firewall rules. Use a fresh VM with working nftables
+support and SSH on port 22. Allow the gate's SSH access in the provider firewall.
+
 - A `lazaret.yaml` with `gpu_test.provider` set to a GPU provider and its key in `.env`.
 - A small Hugging Face-format safetensors model that vLLM serves, under 1B parameters.
 

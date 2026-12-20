@@ -51,6 +51,7 @@ from lazaret_ml.gpu.machine import (
     LocalHost,
     Machines,
     Session,
+    boot_script,
     rented,
     run_session,
 )
@@ -174,6 +175,7 @@ def run_gpu_test(
         max_tokens=gpu.max_tokens,
         gpus=gpu.gpus,
         max_minutes=gpu.max_minutes,
+        restrict_node_egress=gpu.restrict_node_egress,
     )
     session = Session()
     try:
@@ -184,7 +186,18 @@ def run_gpu_test(
             session.teardown = "no machine was created"
             provider = machines(gpu, secrets)
             name = f"lazaret-{run.run_id.lower()}"
-            with rented(provider, name, gpu.max_minutes, session) as host:
+            rental = (
+                rented(
+                    provider,
+                    name,
+                    gpu.max_minutes,
+                    session,
+                    script=boot_script(gpu.max_minutes, restrict_egress=True),
+                )
+                if job.restrict_node_egress
+                else rented(provider, name, gpu.max_minutes, session)
+            )
+            with rental as host:
                 run_session(host, files, job, session)
     except GpuSetupError as exc:
         session.error = f"setup: {exc}"
@@ -196,7 +209,15 @@ def run_gpu_test(
         "executed",
         machine="local" if gpu.provider == "local" else "rented",
         images=[ExecutedImage(role="serving", ref=job.image, digest=image_digest(job.image))],
-        tools={"engine": job.engine, "gpus": str(job.gpus)},
+        tools={
+            "engine": job.engine,
+            "gpus": str(job.gpus),
+            **(
+                {"node_egress": "restricted after staging"}
+                if session.node_egress_restricted
+                else {}
+            ),
+        },
         inputs={path: sha256 for path, _, sha256 in files},
         not_covered={path: "another variant (GGUF)" for path in sorted(left)},
     )
