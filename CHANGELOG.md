@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.91.0] - 2026-12-20
+
 ### Added
 
 - Recognize GLM, Kimi, and MiniMax publishers and official chat templates, and compare Kimi tokenizer files with trusted bases.
