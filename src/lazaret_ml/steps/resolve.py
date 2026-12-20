@@ -92,7 +92,9 @@ WEIGHT_FORMATS = {
 }
 # Config and tokenizer files. Parsed as data, never executed.
 DATA_SUFFIXES = frozenset({".json", ".txt", ".jinja", ".tiktoken"})
-DATA_NAMES = frozenset({"tokenizer.model", "spiece.model", "sentencepiece.bpe.model"})
+DATA_NAMES = frozenset(
+    {"tokenizer.model", "tiktoken.model", "spiece.model", "sentencepiece.bpe.model"}
+)
 # Other runtimes' copies of the weights. Left out of the run rather than failing it;
 # a serving stack that reads safetensors or GGUF never opens them.
 ALTERNATIVE_SUFFIXES = {
@@ -137,6 +139,10 @@ KNOWN_AUTHORS = (
     "mistralai",
     "microsoft",
     "Qwen",
+    "THUDM",
+    "zai-org",
+    "moonshotai",
+    "MiniMaxAI",
     "deepseek-ai",
     "openai",
     "openai-community",

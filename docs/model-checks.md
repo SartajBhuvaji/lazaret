@@ -31,7 +31,7 @@ A template passes if it is a trusted base model's template (see Base models abov
 known family's template, or on the approved list in `templates.allowlist`. The known
 templates (`src/lazaret_ml/data/known_templates.json`) are built by
 `scripts/known-templates.py` from pinned official repos of DeepSeek, Falcon, Gemma,
-Granite, Hermes, Llama, Mistral, OLMo, Phi, Qwen, SmolLM, StableLM, Yi and Zephyr models.
+GLM, Granite, Hermes, Kimi, Llama, MiniMax, Mistral, OLMo, Phi, Qwen, SmolLM, StableLM, Yi and Zephyr models.
 A known family's template means the same bytes, or the same once whitespace is dropped
 and the same rendered output, byte for byte, for a fixed set of test conversations.
 This compares text, not token IDs: the same text becomes the same token IDs only with
@@ -44,7 +44,8 @@ else is a warning that needs sign-off.
 
 Every template is also linted and test-rendered. The lint uses gguf-radar's template analyser
 plus Lazaret's own rules: no loading other templates, no private attributes, no names that
-reach the OS. The test conversations are rendered in Jinja's sandbox. For a new template, the
+reach the OS. The pinned GLM-4.5 template matches the GLM family and still fails the
+private-name lint on `_args`. The test conversations are rendered in Jinja's sandbox. For a new template, the
 report lists any text the template adds besides the messages and special tokens, such as a
 hidden system prompt, so the approver sees it.
 
@@ -76,9 +77,15 @@ Template matching checks the template itself. The tokenizer check records
 changes to special-token variables and shows unusual values in the review.
 Those warnings require sign-off even when the template matches a trusted base.
 
-`tokenizer.model` (SentencePiece) is binary, so it is only compared with the base's by
-sha256; on its own, with no `tokenizer.json` next to it, it is a warning. A base whose files
-cannot be read (Hub unreachable, a gated base without `HF_TOKEN`) fails the check.
+ChatGLM3 and the original GLM-4-9B-Chat ship a SentencePiece `tokenizer.model`.
+Kimi-K2-Instruct ships `tiktoken.model`. Lazaret compares these files with a
+trusted base by SHA-256. If there is no `tokenizer.json` or comparable base
+file, the opaque tokenizer requires sign-off. The custom tokenizer loader in
+these checkpoints also triggers the resolve step's remote-code warning.
+GLM-4-9B-Chat-HF, GLM-4-9B-0414, GLM-4.5 and MiniMax-M1-80k ship
+`tokenizer.json`, so the standard tokenizer checks apply.
+A base whose files cannot be read (Hub unreachable, a gated base without
+`HF_TOKEN`) fails the check.
 
 GGUF files carry their own vocabulary. The `gguf-tokenizer` check reads it in the sandbox
 and compares it id by id with the trusted base's tokenizer and with the repo's own

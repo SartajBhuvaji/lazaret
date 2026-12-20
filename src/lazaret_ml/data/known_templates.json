@@ -36,6 +36,66 @@
   "normalized_sha256": "7b920ec2a33c2b45e8a0ffa4fa44ae39cf13d84435beecb4453d8f7a474d925d"
  },
  {
+  "family": "GLM",
+  "repo": "zai-org/GLM-4-9B-0414",
+  "commit": "645b8482494e31b6b752272bf7f7f273ef0f3caf",
+  "path": "chat_template.jinja",
+  "name": "default",
+  "sha256": "db700f25fa300e53634c6fc78dee86b7fbd6d27e624edb855b18a4078c83a822",
+  "normalized_sha256": "7c0dbbd52567dc76ff2d6f43804725f0b5a8097b052c59529b8f61b9dd1e8d23",
+  "render_sha256": "3ef692450274613d714464f199bb1b7ae6c63c14dd77b368833fa57e1db1a62c"
+ },
+ {
+  "family": "GLM",
+  "repo": "zai-org/GLM-4-9B-0414",
+  "commit": "645b8482494e31b6b752272bf7f7f273ef0f3caf",
+  "path": "tokenizer_config.json",
+  "name": "default",
+  "sha256": "854b703e44ca06bdb196cc471c728d15dbab61e744fe6cdce980086b61646ed1",
+  "normalized_sha256": "7c0dbbd52567dc76ff2d6f43804725f0b5a8097b052c59529b8f61b9dd1e8d23",
+  "render_sha256": "3ef692450274613d714464f199bb1b7ae6c63c14dd77b368833fa57e1db1a62c"
+ },
+ {
+  "family": "GLM",
+  "repo": "zai-org/GLM-4.5",
+  "commit": "cbb2c7cfb52fa128a9660cb1a7a78e017899e115",
+  "path": "chat_template.jinja",
+  "name": "default",
+  "sha256": "44f815868bf02fa458dd2f741a338046f4bf45f398eb6d067766726b9d96cce3",
+  "normalized_sha256": "8290c38012feeed5484b2948b3354ec1d0d8f98fb1431eca748796a2f469a215",
+  "render_sha256": "462ceb80a90d81ae1336cf37ad355d4b69e53e65fec644e3cf0fb5629a4a07c6"
+ },
+ {
+  "family": "GLM",
+  "repo": "zai-org/chatglm3-6b",
+  "commit": "e9e0406d062cdb887444fe5bd546833920abd4ac",
+  "path": "tokenizer_config.json",
+  "name": "default",
+  "sha256": "e4496f930bf7b7bc7e7cf8232e90fd43ab4a9d8eb9c77f6ec98f5beb5c5cbeaa",
+  "normalized_sha256": "3c0be383fbfffae79183c26a8e4612687a5c7a48f8878d4cef48959272a33196",
+  "render_sha256": "147cbaf5cedb0c9c3e50566244cf50d8c9f39360a7254fcc4fcc447b300b689b"
+ },
+ {
+  "family": "GLM",
+  "repo": "zai-org/glm-4-9b-chat",
+  "commit": "bd8234fe5e0c09c48637a92abb0c797cb5fa0e73",
+  "path": "tokenizer_config.json",
+  "name": "default",
+  "sha256": "27288f957f8364c990a2ce13bf5f8bf86921c4bce467ce698c76dcc69466d821",
+  "normalized_sha256": "5a7b85cc09484d87cefb8073540ceeb1b74c21a2610a4c62da3a1e23a17273c3",
+  "render_sha256": "a7c28ac331f0aec85405e7829183785e0edb2d3afe1bbed88d0fb2cefd788fdb"
+ },
+ {
+  "family": "GLM",
+  "repo": "zai-org/glm-4-9b-chat-hf",
+  "commit": "8599336fc6c125203efb2360bfaf4c80eef1d1bf",
+  "path": "tokenizer_config.json",
+  "name": "default",
+  "sha256": "27288f957f8364c990a2ce13bf5f8bf86921c4bce467ce698c76dcc69466d821",
+  "normalized_sha256": "5a7b85cc09484d87cefb8073540ceeb1b74c21a2610a4c62da3a1e23a17273c3",
+  "render_sha256": "a7c28ac331f0aec85405e7829183785e0edb2d3afe1bbed88d0fb2cefd788fdb"
+ },
+ {
   "family": "Gemma",
   "repo": "google/gemma-2-2b-it",
   "commit": "299a8560bedf22ed1c72a8a11e7dce4a7f9f51f8",
@@ -117,6 +177,16 @@
   "normalized_sha256": "4b57cee76cd0b66210e6abd2e18835beaf747e9aa3a59a806c61fd142f19c0bc"
  },
  {
+  "family": "Kimi",
+  "repo": "moonshotai/Kimi-K2-Instruct",
+  "commit": "fd1984e2b7a3350dbf7305fe73a4ede25c14de50",
+  "path": "chat_template.jinja",
+  "name": "default",
+  "sha256": "39e8c195b474c1a4148046f41fedd177b2ff8f420fa376e52fcdddb829e8f0c5",
+  "normalized_sha256": "452a1e6d75c0be2399919b44e204df8bf4ab465aa871b8a8ed21bbbf48109ac0",
+  "render_sha256": "fb9a3ea65a836f95ab4aa9c77796bc69c06963e64f058249e0b516dbc59898c9"
+ },
+ {
   "family": "Llama",
   "repo": "meta-llama/Llama-2-7b-chat-hf",
   "commit": "f5db02db724555f92da89c216ac04704f23d4590",
@@ -169,6 +239,16 @@
   "name": "default",
   "sha256": "ba03a121d097859c7b5b9cd03af99aafe95275210d2876f642ad9929a150f122",
   "normalized_sha256": "065d2c5e13237e5dd6496260bfad0bc5aac7088317140d13c6e23373c61b64fc"
+ },
+ {
+  "family": "MiniMax",
+  "repo": "MiniMaxAI/MiniMax-M1-80k",
+  "commit": "8d1494b1a260e22040d5b9b2eb332eb44500b34d",
+  "path": "tokenizer_config.json",
+  "name": "default",
+  "sha256": "11fc33a57630c6e71a2231641db07c724208f4cc7611659c419c027c3fb3cf18",
+  "normalized_sha256": "a2b8e419a898f5b008bfb7f0e21e727b4b328d24bde1117a8e30327bd42efe26",
+  "render_sha256": "4388cd22c3b3f0b3a49bc0d9963d339849b90dd884b82d889bb75106db01cad6"
  },
  {
   "family": "Mistral",

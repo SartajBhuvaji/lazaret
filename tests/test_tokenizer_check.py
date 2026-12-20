@@ -251,13 +251,15 @@ def test_vocab_txt(tmp_path: Path) -> None:
     assert "'[UNK]' 2->1" in detail
 
 
-def test_tokenizer_model_is_compared_byte_for_byte(tmp_path: Path) -> None:
-    files = {"tokenizer.model": b"\x0a\x05piece", "tokenizer_config.json": config()}
-    assert judge(files, tmp_path / "a")[0] is Status.WARNING
+@pytest.mark.parametrize("name", ["tokenizer.model", "tiktoken.model"])
+def test_opaque_tokenizer_is_compared_byte_for_byte(tmp_path: Path, name: str) -> None:
+    files = {name: b"\x0a\x05piece", "tokenizer_config.json": config()}
+    status, detail = judge(files, tmp_path / "a")
+    assert status is Status.WARNING and f"{name} is not read" in detail
     assert judge(files, tmp_path / "b", base=files)[0] is Status.PASSED
-    other = {**files, "tokenizer.model": b"\x0a\x05other"}
+    other = {**files, name: b"\x0a\x05other"}
     status, detail = judge(files, tmp_path / "c", base=other)
-    assert status is Status.WARNING and "tokenizer.model differs" in detail
+    assert status is Status.WARNING and f"{name} differs" in detail
 
 
 def test_tokenizer_model_next_to_tokenizer_json_needs_nothing(tmp_path: Path) -> None:
@@ -405,8 +407,11 @@ def lfs(path: str, data: bytes) -> RepoFile:
     return RepoFile(path=path, size=len(data), blob_id="0" * 40, sha256=sha256(data).hexdigest())
 
 
-def test_identical_lfs_files_and_tokenizer_model_are_not_fetched(tmp_path: Path) -> None:
-    files = {**CLEAN, "tokenizer.model": b"\x0a\x05piece"}
+@pytest.mark.parametrize("name", ["tokenizer.model", "tiktoken.model"])
+def test_identical_lfs_files_and_opaque_tokenizer_are_not_fetched(
+    tmp_path: Path, name: str
+) -> None:
+    files = {**CLEAN, name: b"\x0a\x05piece"}
     run, quarantine = run_with(files, tmp_path, ("org/base",))
     listing = tuple(lfs(p, d) for p, d in files.items())
     hub = FakeHub(others={"org/base": replace(INFO, repo_id="org/base", files=listing)})

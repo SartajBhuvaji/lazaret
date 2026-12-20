@@ -3,8 +3,8 @@
 A tokenizer is data, not code, but changing it changes what the model reads and writes:
 remap ``" yes"`` to the id of ``" no"``, add a rule that rewrites a URL before the model
 sees it, or a decoder rule that rewrites its answers. The tokenizer files are JSON (and
-text), read here as data with a size cap; nothing is run. ``tokenizer.model``
-(SentencePiece) is binary and only compared byte for byte.
+text), read here as data with a size cap; nothing is run. SentencePiece
+``tokenizer.model`` and Kimi's ``tiktoken.model`` are only compared by digest.
 
 Each folder with tokenizer files is read and, when the model has a trusted base (one the
 model card or a PEFT adapter names, pinned at resolve and trusted by policy), compared
@@ -17,7 +17,7 @@ the uploader chose it, so it could carry the same changes.
   swap whitespace and is not in the base; invisible characters in an added or special
   token; one id given to two different tokens across the files; a special token that is
   in no vocabulary; tokens of the base that are gone; merges or tokenizer settings that
-  differ from the base; a ``tokenizer.model`` that differs from the base's.
+  differ from the base; an opaque tokenizer file that differs from the base's.
 - Notes: tokens added on top of the base, and special tokens that changed.
 
 A base that cannot be read because of setup (Hub unreachable, no access) fails the check.
@@ -45,8 +45,9 @@ from lazaret_ml.steps.download import _Outcome
 from lazaret_ml.worker.templates import token_like
 
 JSON_FILES = ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json")
-OTHER_FILES = ("added_tokens.json", "vocab.json", "merges.txt", "vocab.txt", "tokenizer.model")
-TOKENIZER_FILES = frozenset((*JSON_FILES, *OTHER_FILES))
+OTHER_FILES = ("added_tokens.json", "vocab.json", "merges.txt", "vocab.txt")
+OPAQUE_FILES = ("tokenizer.model", "tiktoken.model")
+TOKENIZER_FILES = frozenset((*JSON_FILES, *OTHER_FILES, *OPAQUE_FILES))
 MAX_FILE = 64 * 1024 * 1024
 SHOWN = 3
 COMPONENTS = ("normalizer", "pre_tokenizer", "post_processor", "decoder")
@@ -84,7 +85,7 @@ class Tokenizer:
     # (component, pattern kind, pattern, replacement) for every Replace rule.
     rewrites: list[tuple[str, str, str, str]] = field(default_factory=list)
     specials: dict[str, str] = field(default_factory=dict)
-    opaque: dict[str, str] = field(default_factory=dict)  # tokenizer.model -> sha256
+    opaque: dict[str, str] = field(default_factory=dict)  # tokenizer file -> sha256
 
     def add(self, token: str, token_id: int, *, added: bool = False) -> None:
         self.ids.setdefault(token, token_id)
@@ -144,7 +145,7 @@ def read_tokenizer(
 ) -> Tokenizer:
     """Read the tokenizer files of one folder, given as file name -> bytes.
 
-    ``digests`` gives the sha256 of files only compared by hash (``tokenizer.model``)
+    ``digests`` gives the sha256 of opaque tokenizer files
     without their bytes.
     """
     tok = Tokenizer(folder, sources=sorted({*files, *(digests or {})}))
@@ -176,8 +177,9 @@ def read_tokenizer(
     for name in ("special_tokens_map.json", "tokenizer_config.json"):
         if name in files:
             _read_config(tok, name, _json(name, files[name]))
-    if "tokenizer.model" in files:
-        tok.opaque["tokenizer.model"] = hashlib.sha256(files["tokenizer.model"]).hexdigest()
+    for name in OPAQUE_FILES:
+        if name in files:
+            tok.opaque[name] = hashlib.sha256(files[name]).hexdigest()
     return tok
 
 
@@ -291,7 +293,8 @@ def judge(tok: Tokenizer, base: Tokenizer | None, base_name: str = "") -> Findin
             out.warns.append(f"{where}special token(s) not in the vocabulary: {_examples(missing)}")
     if base is None:
         if tok.opaque and "tokenizer.json" not in tok.sources:
-            out.warns.append(f"{where}tokenizer.model is not read and there is no base to compare")
+            for name in sorted(tok.opaque):
+                out.warns.append(f"{where}{name} is not read and there is no base to compare")
         return out
 
     moved = [
@@ -341,23 +344,23 @@ def _untrusted(run: RunState) -> list[str]:
 def _base_files(
     hub: HubClient, repo: str, commit: str, files: list[RepoFile], ours: dict[str, bytes]
 ) -> tuple[dict[str, bytes], dict[str, str]]:
-    """The bytes of a base's tokenizer files in one folder, and digests of tokenizer.model.
+    """The bytes of a base's tokenizer files in one folder, and digests of opaque files.
 
     An LFS file whose sha256 matches our own copy is not fetched again, and
-    ``tokenizer.model`` is only ever compared by its sha256.
+    opaque tokenizer files are only compared by their sha256.
     """
     data: dict[str, bytes] = {}
     digests: dict[str, str] = {}
     for file in files:
         name = PurePosixPath(file.path).name
         mine = ours.get(name)
-        if name == "tokenizer.model" and file.sha256:
+        if name in OPAQUE_FILES and file.sha256:
             digests[name] = file.sha256
         elif file.sha256 and mine is not None and hashlib.sha256(mine).hexdigest() == file.sha256:
             data[name] = mine
         else:
             raw = hub.fetch_small(repo, commit, file.path, MAX_FILE, lfs_sha256=file.sha256)
-            if name == "tokenizer.model":
+            if name in OPAQUE_FILES:
                 digests[name] = hashlib.sha256(raw).hexdigest()
             else:
                 data[name] = raw
