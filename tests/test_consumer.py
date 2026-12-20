@@ -129,6 +129,7 @@ def serving_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RunState:
         ({"platform": "linux/arm64"}, "required platform"),
         ({"gpus": 2}, "required GPU count"),
         ({"trust_remote_code": True}, "remote code enabled"),
+        ({"tool_call_parser": "hermes"}, "serving tool-call parser"),
     ],
 )
 def test_serving_policy_compares_signed_gpu_test_to_deployment(

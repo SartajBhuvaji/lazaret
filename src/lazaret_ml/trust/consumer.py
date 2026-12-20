@@ -45,6 +45,7 @@ class ServingPolicy(BaseModel):
     gpus: int | None = Field(default=None, ge=1)
     network: Literal["none", "canary"] = "canary"
     trust_remote_code: bool = False
+    tool_call_parser: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 
 
 class ConsumerPolicy(BaseModel):
@@ -310,6 +311,8 @@ def _serving_problems(
     expected_remote_code = "enabled" if policy.trust_remote_code else "disabled"
     if tools.get("trust_remote_code", "disabled") != expected_remote_code:
         problems.append(f"the GPU test did not run with remote code {expected_remote_code}")
+    if tools.get("tool_call_parser") != policy.tool_call_parser:
+        problems.append("the GPU test did not match the serving tool-call parser")
     if gpu.get("machine") != "rented" or tools.get("gpu_allocation") != "dedicated-whole":
         problems.append("the GPU test lacks evidence of a dedicated GPU rental")
     if tools.get("node_egress") != "restricted after staging":

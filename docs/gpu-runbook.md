@@ -43,8 +43,21 @@ The chat-template render check separately looks for wrapped JSON tool requests
 that the template adds to synthetic conversations. This warning applies even to
 an approved template. Tool schemas alone do not trigger it.
 
-These checks cover text and template renders. Engine-native tool calls and
-multi-turn decoy responses are outside this first pass.
+### Probing native tool calls
+
+Set `gpu_test.agent_probes: true` and choose `gpu_test.agent_tool_parser` for
+your model and pinned serving image. This uses the engine's chat API on
+container loopback. It requires a dedicated GPU rental, restricted node egress
+and a working host monitor. [vLLM tool calling](https://docs.vllm.ai/en/stable/features/tool_calling/)
+[SGLang tool parsers](https://github.com/sgl-project/sglang/blob/main/docs/docs/advanced_features/tool_parser.mdx)
+
+The probe gives the model up to four turns. The shell, fetch and write tools
+return fixed text. They never run commands, fetch URLs or write requested files.
+Lazaret records native calls and arguments in a digest-named
+`agent-probe-*.json` file under the run directory. Risky calls fail the GPU
+test and shell-shaped text replies warn. A truncated or malformed conversation
+fails coverage. A clean conversation covers the supplied prompt and observed
+behavior.
 
 Use a rented GPU provider for untrusted models. Each attempt, including a retry
 of the same run, provisions a fresh VM. Lazaret requests its destruction even if
