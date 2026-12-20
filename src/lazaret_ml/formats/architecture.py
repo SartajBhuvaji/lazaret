@@ -32,10 +32,36 @@ REVIEW_FAMILIES = {
     "qwen2_5_vl": "Qwen2_5_VL",
     "qwen3_vl": "Qwen3VL",
     "qwen3_vl_moe": "Qwen3VLMoe",
+    "qwen3_5": "Qwen3_5",
+}
+SPECIALIZED_FAMILIES = {
     "kimi_k2": "KimiK2",
     "kimi_linear": "KimiLinear",
+    "kimi_k25": "KimiK25",
+    "kimi_k3": "KimiK3",
+    "kimi_k31": "KimiK31",
+    "kimi_vl": "KimiVL",
+    "deepseek_v3": "DeepseekV3",
+    "moonvit": "MoonViT",
+    "kimi_audio": "MoonshotKimia",
+    "minimax": "MiniMax",
     "minimax_text_01": "MiniMaxText01",
     "minimax_m1": "MiniMaxM1",
+    "minimax_m2": "MiniMaxM2",
+    "minimax_m3_vl": "MiniMaxM3Sparse",
+    "minimax_m2_mini_vl": "MiniMaxM2MiniVL",
+    "minimax_vl_01": "MiniMaxVL01",
+    "minimax_music3": "MiniMaxMusic3",
+    "vtp": "VTP",
+}
+NESTED_LAYOUTS = {
+    "kimi_k25": "kimi_k2",
+    "kimi_k3": "kimi_linear",
+    "kimi_k31": "kimi_linear",
+    "kimi_vl": "deepseek_v3",
+    "minimax_vl_01": "minimax_text_01",
+    "minimax_m3_vl": "minimax_m3_vl",
+    "minimax_m2_mini_vl": "minimax_m3_vl",
 }
 MAX_LAYERS = 4096
 MAX_CONFIG = 2 * 1024 * 1024
@@ -341,12 +367,108 @@ def _token_ids(root: Path, vocab: int) -> None:
 
 def _family(name: str) -> str | None:
     # Gemma and Gemma2 share a prefix. Match the start of the class suffix too.
-    for model, prefix in (FAMILIES | REVIEW_FAMILIES).items():
+    for model, prefix in (FAMILIES | REVIEW_FAMILIES | SPECIALIZED_FAMILIES).items():
         if name.startswith(prefix) and name[len(prefix) :].startswith(
             ("For", "Model", "LMHeadModel")
         ):
             return model
     return None
+
+
+def _config_object(config: Config, key: str) -> Config:
+    section = config.get(key)
+    if not isinstance(section, dict) or not section:
+        raise Invalid(f"invalid or missing {key}")
+    return section
+
+
+def _hybrid_layers(config: Config, key: str, layers: int, values: tuple[Any, Any]) -> None:
+    schedule = config.get(key)
+    if (
+        not isinstance(schedule, list)
+        or len(schedule) != layers
+        or any(type(item) is not type(values[0]) or item not in values for item in schedule)
+    ):
+        raise Invalid(f"invalid or missing {key}")
+
+
+def _specialized(c: Config, model: str) -> str:
+    if model == "moonvit":
+        _dim(c, "patch_size")
+        return "vision encoder"
+    if model == "vtp":
+        _dim(c, "vision_patch_size")
+        _dim(c, "vision_depth")
+        return "vision tokenizer"
+    if model == "kimi_audio":
+        _dim(c, "kimia_audio_output_vocab")
+        return "audio and text model"
+    if model == "minimax_music3":
+        if "MiniMaxMusic3ForConditionalGeneration" not in (c.get("architectures") or []):
+            raise Invalid("missing MiniMaxMusic3ForConditionalGeneration architecture")
+        return "music generation config supplies no dense layout"
+
+    layout = NESTED_LAYOUTS.get(model, model)
+    multimodal = model in NESTED_LAYOUTS
+    text = c
+    if multimodal:
+        _config_object(c, "vision_config")
+        text = _config_object(c, "text_config")
+    layers = _dim(text, "num_hidden_layers")
+    if layers > MAX_LAYERS:
+        raise Invalid(f"layer count exceeds {MAX_LAYERS}")
+    expert_key = {
+        "kimi_k2": "n_routed_experts",
+        "deepseek_v3": "n_routed_experts",
+        "kimi_linear": "num_experts",
+    }.get(layout, "num_local_experts")
+    top_k_key = "num_experts_per_token" if layout == "kimi_linear" else "num_experts_per_tok"
+    experts = _dim(text, expert_key)
+    if _dim(text, top_k_key) > experts:
+        raise Invalid(f"{top_k_key} exceeds {expert_key}")
+
+    reason = "mixture of experts"
+    if layout in {"kimi_k2", "deepseek_v3", "kimi_linear"}:
+        _dim(text, "kv_lora_rank")
+        _dim(text, "qk_rope_head_dim")
+        if text.get("q_lora_rank") is not None:
+            _dim(text, "q_lora_rank")
+        reason += " with multi-head latent attention"
+    if layout == "kimi_linear":
+        linear = _config_object(text, "linear_attn_config")
+        full = linear.get("full_attn_layers")
+        kda = linear.get("kda_layers")
+        if not isinstance(full, list) or not isinstance(kda, list) or not full or not kda:
+            raise Invalid("invalid full_attn_layers or kda_layers in linear_attn_config")
+        indices = full + kda
+        if (
+            len(indices) != layers
+            or any(type(i) is not int for i in indices)
+            or sorted(indices) != list(range(1, layers + 1))
+        ):
+            raise Invalid("linear_attn_config must assign each layer exactly once")
+        reason += " and hybrid linear attention"
+    if layout in {"minimax_text_01", "minimax_m1"}:
+        _hybrid_layers(text, "attn_type_list", layers, (0, 1))
+        reason += " with hybrid attention"
+    if layout == "minimax":
+        _hybrid_layers(text, "layer_types", layers, ("linear_attention", "full_attention"))
+        reason += " with hybrid attention"
+    if layout == "minimax_m2" and "attn_type_list" in text:
+        _hybrid_layers(text, "attn_type_list", layers, (0, 1))
+    if layout == "minimax_m3_vl" and text.get("sparse_attention_config") is not None:
+        _config_object(text, "sparse_attention_config")
+        reason += " with sparse attention"
+    quantized = False
+    for config in (c, text) if multimodal else (c,):
+        if config.get("quantization_config") is not None:
+            quant = _config_object(config, "quantization_config")
+            if not isinstance(quant.get("quant_method"), str) or not quant["quant_method"].strip():
+                raise Invalid("invalid or missing quantization_config.quant_method")
+            quantized = True
+    if quantized:
+        reason += ", quantized weights"
+    return f"multimodal {reason}" if multimodal else reason
 
 
 def validate(root: Path, files: list[str], *, tokenizer: bool = False) -> dict[str, str]:
@@ -366,6 +488,11 @@ def validate(root: Path, files: list[str], *, tokenizer: bool = False) -> dict[s
         ):
             raise Invalid("invalid architectures")
         families = {_family(name) for name in classes or []}
+        if model is None and families == {"kimi_audio"}:
+            model = "kimi_audio"
+        if isinstance(model, str) and model in SPECIALIZED_FAMILIES:
+            reason = _specialized(c, model)
+            return {"status": "review", "detail": f"{model}: {reason} outside dense shape coverage"}
         if isinstance(model, str) and model in REVIEW_FAMILIES:
             return {
                 "status": "review",

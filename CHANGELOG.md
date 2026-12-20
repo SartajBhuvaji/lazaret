@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Validate Kimi and MiniMax architecture markers before routing specialized models to reviewer sign-off.
+
 ## [0.89.0] - 2026-12-20
 
 ### Added
