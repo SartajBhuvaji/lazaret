@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from lazaret_ml.config import Config, GpuTestConfig, Secrets
-from lazaret_ml.gpu import agent_probe
+from lazaret_ml.gpu import agent_probe, device_evidence
 from lazaret_ml.gpu.machine import (
     GpuSetupError,
     Job,
@@ -243,6 +243,7 @@ def run_gpu_test(
         expected_program_hashes=gpu.program_baseline.programs if gpu.program_baseline else None,
         trust_remote_code=gpu.detonate_remote_code,
         agent_tool_parser=gpu.agent_tool_parser if gpu.agent_probes else None,
+        capture_device_evidence=gpu.capture_device_evidence,
     )
     session = Session()
     try:
@@ -317,6 +318,8 @@ def run_gpu_test(
 
     if job.agent_tool_parser:
         _review_agent_probe(run, runs_dir, session, record)
+    if job.capture_device_evidence:
+        _review_device_evidence(run, runs_dir, session, record)
 
     executed(
         "executed",
@@ -484,6 +487,55 @@ def _judge(session: Session, job: Job, record: Callable[[str, Status, str], None
         record("teardown", Status.PASSED, session.teardown)
     else:
         record("teardown", Status.FAILED, session.teardown)
+
+
+def _review_device_evidence(
+    run: RunState, runs_dir: Path, session: Session, record: Callable[..., None]
+) -> None:
+    evidence = session.device_evidence or device_evidence.DeviceEvidence()
+    if not evidence.before or not evidence.after:
+        evidence.state_error = (
+            evidence.state_error or session.error or "both GPU snapshots are required"
+        )
+    if not evidence.ioctls:
+        evidence.ioctl_error = (
+            evidence.ioctl_error or session.watch_error or "no workload ioctl evidence"
+        )
+    if session.watch_error:
+        evidence.ioctl_error = evidence.ioctl_error or session.watch_error
+    raw = (evidence.model_dump_json(indent=2) + "\n").encode("utf-8")
+    artifact = f"gpu-device-{hashlib.sha256(raw).hexdigest()}.json"
+    try:
+        folder = RunStore(runs_dir).path(run.run_id).parent
+        folder.mkdir(parents=True, exist_ok=True)
+        _write_atomic(folder / artifact, raw)
+    except OSError:
+        for check in ("gpu-state", "nvml-ioctls"):
+            record(check, Status.FAILED, "cannot save GPU device evidence", reason=Reason.SETUP)
+        return
+    reference = f" / evidence {artifact}"
+    if evidence.state_error:
+        record("gpu-state", Status.FAILED, evidence.state_error + reference, reason=Reason.COVERAGE)
+    elif evidence.before != evidence.after:
+        changed = sum(evidence.before[gpu] != evidence.after[gpu] for gpu in evidence.before)
+        record(
+            "gpu-state",
+            Status.FAILED,
+            f"recorded settings changed on {changed} GPU(s)" + reference,
+            reason=Reason.FINDING,
+        )
+    else:
+        record("gpu-state", Status.PASSED, "recorded settings unchanged" + reference)
+    if evidence.ioctl_error:
+        record(
+            "nvml-ioctls", Status.FAILED, evidence.ioctl_error + reference, reason=Reason.COVERAGE
+        )
+    else:
+        record(
+            "nvml-ioctls",
+            Status.PASSED,
+            f"{len(evidence.ioctls)} NVIDIA device ioctl(s) captured" + reference,
+        )
 
 
 def _review_agent_probe(

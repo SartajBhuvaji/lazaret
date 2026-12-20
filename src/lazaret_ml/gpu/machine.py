@@ -23,6 +23,7 @@ The VM receives only its own ephemeral SSH host identity and the login public ke
 
 from __future__ import annotations
 
+import csv
 import json
 import re
 import secrets
@@ -39,6 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, Protocol
 
+from lazaret_ml.gpu import device_evidence
 from lazaret_ml.sandbox.docker import Completed, Runner
 
 HARNESS = Path(__file__).with_name("harness.py")
@@ -190,6 +192,7 @@ class Session:
     watch_suffix: str = ""
     serving_started: bool = False
     image_platform: str | None = None
+    device_evidence: device_evidence.DeviceEvidence | None = None
 
 
 # -- keys and boot config ---------------------------------------------------------------
@@ -480,6 +483,7 @@ class Job:
     expected_program_hashes: dict[str, str] | None = None
     trust_remote_code: bool = False
     agent_tool_parser: str | None = None
+    capture_device_evidence: bool = False
 
 
 def _gpu_arg(devices: Sequence[str]) -> str:
@@ -692,6 +696,10 @@ def run_session(
     """Upload, check, pull and run. Fills ``session``; raises GpuSetupError on setup."""
     root = host.root
     session.stage = "machine"
+    if job.capture_device_evidence:
+        session.device_evidence = device_evidence.DeviceEvidence()
+        if session.teardown is None or isinstance(host, LocalHost) or not job.dedicated_gpu:
+            raise GpuSetupError("GPU device evidence requires a dedicated GPU rental")
     if job.trust_remote_code and (
         session.teardown is None
         or isinstance(host, LocalHost)
@@ -792,14 +800,19 @@ def _serve(
     minutes: int,
 ) -> None:
     session.stage = "load"
-    if job.expected_program_hashes is not None:
+    evidence = session.device_evidence
+    if evidence is not None:
+        evidence.before, evidence.state_error = _device_state(host, devices)
+        if evidence.state_error:
+            raise GpuSetupError("cannot capture GPU state before serving")
+    if job.expected_program_hashes is not None or evidence is not None:
         session.watch_suffix = "|end-" + secrets.token_hex(16)
     watcher = start_watch(host, session)
     cgroup: str | None = None
     try:
-        if (job.expected_program_hashes is not None or job.agent_tool_parser) and (
-            watcher is None or session.watch_error
-        ):
+        if (
+            job.expected_program_hashes is not None or job.agent_tool_parser or evidence is not None
+        ) and (watcher is None or session.watch_error):
             raise GpuSetupError(
                 "native probes and program baselines require a working host monitor"
             )
@@ -823,6 +836,8 @@ def _serve(
             remaining = host.run(f"{host.docker} ps -aq --filter name=^/{name}$", 30)
             if remaining.returncode or remaining.stdout.strip() or not _gpu_idle(host):
                 session.gpu_cleanup_error = "could not verify container removal and idle GPUs"
+        if evidence is not None and session.serving_started:
+            evidence.after, evidence.state_error = _device_state(host, devices)
     session.result = parse_result(done.stdout)
     session.log = error_lines(done.stderr + "\n" + done.stdout)
     if session.result is None:
@@ -834,6 +849,16 @@ def _serve(
 # -- the host-side monitor --------------------------------------------------------------
 
 
+def _device_state(host: Host, devices: list[str]) -> tuple[dict[str, dict[str, str]], str | None]:
+    result = host.run(f"{host.sudo}{device_evidence.STATE_QUERY}", 60)
+    if result.returncode or len(result.stdout) > 16384:
+        return {}, "NVIDIA state query failed or exceeded its output limit"
+    try:
+        return device_evidence.snapshot(result.stdout, devices), None
+    except (ValueError, csv.Error) as exc:
+        return {}, str(exc)
+
+
 def start_watch(host: Host, session: Session) -> str | None:
     """Start bpftrace on the host; return its process id. On a problem, say so in the
     session and carry on: the load still runs, but the activity check will fail."""
@@ -841,8 +866,12 @@ def start_watch(host: Host, session: Session) -> str | None:
     program = WATCH_PROGRAM
     if session.watch_suffix:
         program = program.replace(r"%s\n", rf"%s{session.watch_suffix}\n")
+    evidence = session.device_evidence
+    limit = "ulimit -f 32768 || exit 1; " if evidence is not None else ""
+    if evidence is not None:
+        program += device_evidence.IOCTL_PROBE.replace("SUFFIX", session.watch_suffix)
     started = host.run(
-        f'rm -f "{log}" "{err}"; nohup {host.sudo}env BPFTRACE_STRLEN=200 BPFTRACE_MAX_STRLEN=200 bpftrace -e '
+        f'rm -f "{log}" "{err}"; {limit}nohup {host.sudo}env BPFTRACE_STRLEN=200 BPFTRACE_MAX_STRLEN=200 bpftrace -e '
         f'{shlex.quote(program)} > "{log}" 2> "{err}" < /dev/null & echo $!',
         60,
     )
@@ -859,6 +888,15 @@ def start_watch(host: Host, session: Session) -> str | None:
     )
     if ready.returncode != 0:
         session.watch_error = f"the host monitor did not start: {ready.stdout.strip()[-200:]}"
+    elif evidence is not None:
+        observed = host.run(
+            f'nvidia-smi -L >/dev/null & probe_pid=$!; wait "$probe_pid" || exit 1; '
+            f'for i in $(seq 1 5); do grep -Eq "^I [0-9]+ $probe_pid " "{log}" && exit 0; sleep 1; done; exit 1',
+            60,
+        )
+        if observed.returncode:
+            session.watch_error = "the host monitor did not see the NVIDIA ioctl startup probe"
+            evidence.ioctl_error = session.watch_error
     return pid[0]
 
 
@@ -895,6 +933,21 @@ def stop_watch(host: Host, pid: str | None, cgroup: str | None, session: Session
     session.watch_error, session.host_programs = parse_watch(
         listed.stdout, cgroup, session.watch_suffix
     )
+    evidence = session.device_evidence
+    if evidence is not None:
+        ended = host.run(f'grep -Fxq {shlex.quote("Z " + session.watch_suffix)} "{log}"', 60)
+        if ended.returncode:
+            evidence.ioctl_error = "NVIDIA ioctl trace did not finish cleanly"
+            return
+        ioctls = host.run(
+            f'grep "^I {cgroup} " "{log}" | head -n {device_evidence.MAX_IOCTLS + 1}', 60
+        )
+        if ioctls.returncode not in (0, 1) or ioctls.stderr.strip():
+            evidence.ioctl_error = "could not read the NVIDIA ioctl trace"
+            return
+        evidence.ioctls, evidence.ioctl_error = device_evidence.ioctl_rows(
+            ioctls.stdout, cgroup, session.watch_suffix
+        )
 
 
 def parse_watch(text: str, cgroup: str, suffix: str = "") -> tuple[str | None, list[str] | None]:
