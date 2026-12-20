@@ -120,7 +120,15 @@ chamber report appears explicitly in its own section.
 rotates at approximately 50 MiB and older parts are compressed.
 
 Use `lazaret -v request … --json` for live step and operation summaries,
-or `-vv` to include check statuses. Set `LAZARET_VERBOSE=1` or `2`
+or `-vv` to include check statuses and detailed scanner, proxy, pickle,
+and GPU monitor events. Set `LAZARET_VERBOSE=1` or `2`
 for the same views. Live diagnostics go to stderr. The log records
 operation outcomes without copying command arguments, subprocess output,
 HTTP headers, or signed download URLs.
+
+Scanner entries contain parsed findings, errors and coverage gaps. Proxy
+entries record the destination and allow or deny result. Pickle diagnostics
+include audit event names and a bounded static opcode listing with offsets.
+An opcode in the listing is not evidence that it executed. GPU entries
+include captured process starts and NVIDIA ioctl request metadata when that
+capture is enabled. Capture limits are recorded where events are omitted.

@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 
 from fakes import CONFIG, FakeSandbox, program_name
+from lazaret_ml import run_log
+from lazaret_ml.config import Secrets
 from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
 from lazaret_ml.sandbox.docker import ProgramOutput
@@ -135,11 +137,14 @@ def test_malicious_pickle_fails(tmp_path: Path) -> None:
 
 def test_modelaudit_levels(tmp_path: Path) -> None:
     sandbox = FakeSandbox(programs={"modelaudit": fixture("modelaudit", 1)})
-    run = scan(tmp_path, sandbox=sandbox)
+    with run_log.capture(tmp_path, 0, Secrets(), "test"):
+        run = scan(tmp_path, sandbox=sandbox)
     assert statuses(run)["modelaudit"] is Status.FAILED
     detail = details(run)["modelaudit"]
     assert "bad_offsets.safetensors: Tensor w offsets out of bounds" in detail
     assert "evil.pkl: Found REDUCE opcode" in detail
+    log = (tmp_path / "run.log").read_text(encoding="utf-8")
+    assert "DEBUG scanner modelaudit" in log and "Tensor w offsets out of bounds" in log
 
 
 def test_suspicious_is_a_warning(tmp_path: Path) -> None:

@@ -16,6 +16,7 @@ from fakes import (
     git_blob,
     selftest_events,
 )
+from lazaret_ml import run_log
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import HubError
 from lazaret_ml.hub.source import parse_model_ref
@@ -205,9 +206,13 @@ def test_refused_connection_fails_egress(tmp_path: Path) -> None:
         {"host": "huggingface.co", "port": 443, "allowed": True, "reason": "allowed"},
         {"host": "evil.example", "port": 443, "allowed": False, "reason": "host not allowed"},
     ]
-    run = download(tmp_path, sandbox=FakeSandbox(contents=dict(CONTENTS), proxy_log=log))
+    with run_log.capture(tmp_path, 0, Secrets(), "test"):
+        run = download(tmp_path, sandbox=FakeSandbox(contents=dict(CONTENTS), proxy_log=log))
     assert statuses(run)["egress"] is Status.FAILED
     assert "evil.example:443 (host not allowed)" in details(run)["egress"]
+    events = (tmp_path / "run.log").read_text(encoding="utf-8")
+    assert "DEBUG proxy: allow host='huggingface.co'" in events
+    assert "DEBUG proxy: deny host='evil.example'" in events
 
 
 def test_network_trouble_is_not_an_egress_failure(tmp_path: Path) -> None:

@@ -38,3 +38,25 @@ def test_rotation_keeps_old_lines_and_appends_subsequent_commands(
     full = "".join(gzip.decompress(path.read_bytes()).decode() for path in parts)
     full += (tmp_path / "run.log").read_text(encoding="utf-8")
     assert full.index("original entry") < full.index("subsequent entry")
+
+
+@pytest.mark.parametrize("verbose", [0, 1, 2])
+def test_detail_batches_redact_and_bound_debug_output(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], verbose: int
+) -> None:
+    with run_log.capture(tmp_path, verbose, Secrets(), "test"):
+        run_log.debug_events(
+            "sample",
+            [
+                '{"aws_secret_access_key": "synthetic-unknown"}',
+                "https://example.invalid/a?signature=synthetic-signed",
+                "omitted content",
+            ],
+            limit=2,
+        )
+    log = (tmp_path / "run.log").read_text(encoding="utf-8")
+    stderr = capsys.readouterr().err
+    assert "additional events omitted after 2 records" in log
+    assert "synthetic-unknown" not in log and "synthetic-signed" not in log
+    assert "omitted content" not in log
+    assert ("DEBUG sample:" in stderr) is (verbose == 2)

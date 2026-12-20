@@ -38,6 +38,8 @@ from typing import Any
 MAX_EVENTS = 50
 MAX_GLOBALS = 200
 MAX_PICKLES = 8
+MAX_OPCODE_BYTES = 64 * 1024
+MAX_OPCODES = 256
 # Audit events no model's pickle has a reason to raise.
 WATCHED = frozenset(
     {
@@ -255,6 +257,21 @@ def _alarm(signum: int, frame: FrameType | None) -> None:
     raise TimeoutError("the pickle did not finish loading in time")
 
 
+def _opcode_listing(data: bytes, loaded: int) -> tuple[list[tuple[int, str]], bool]:
+    """List bounded static offsets and names, with no operands or execution trace."""
+    stream = io.BytesIO(data[:MAX_OPCODE_BYTES])
+    rows: list[tuple[int, str]] = []
+    try:
+        for _ in range(max(1, loaded)):
+            for opcode, _, offset in pickletools.genops(stream):
+                if offset is None or len(rows) == MAX_OPCODES:
+                    return rows, True
+                rows.append((offset, opcode.name))
+    except (ValueError, EOFError, OverflowError):
+        return rows, True
+    return rows, False
+
+
 # SIGALRM is Unix only; the worker runs on Linux, the tests anywhere.
 def _alarm_handler() -> None:
     number = getattr(signal, "SIGALRM", None)
@@ -291,7 +308,17 @@ def detonate(path: Path, seconds: int) -> dict[str, Any]:
         finally:
             recorder.armed = False
             _set_alarm(0)
-        pickles.append({"name": name, "loaded": loaded, "error": error, "globals": globals_seen})
+        opcodes, opcodes_partial = _opcode_listing(data, loaded)
+        pickles.append(
+            {
+                "name": name,
+                "loaded": loaded,
+                "error": error,
+                "globals": globals_seen,
+                "opcodes": opcodes,
+                "opcodes_partial": opcodes_partial,
+            }
+        )
     return {
         "ok": True,
         "pickles": pickles,

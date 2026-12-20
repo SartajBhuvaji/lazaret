@@ -30,6 +30,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from lazaret_ml import run_log
 from lazaret_ml.checkpoints import CheckpointError, Checkpoints
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import HubClient, HubError, resolve_url
@@ -310,6 +311,7 @@ def fetch_files(
             record("download", _Outcome(Status.FAILED, f"setup: {exc}", reason=Reason.SETUP))
             return found
         proxy_log = output.proxy_log
+        _log_proxy_events(proxy_log)
         activity = _check_activity(output)
         if output.error or output.result is None:
             errors.append(output.error or "no result")
@@ -342,6 +344,7 @@ def fetch_files(
                 {"task": "download", "files": [spec], "dest": FILES_DIR}, stage, egress=True
             )
             proxy_log.extend(task.proxy_log)
+            _log_proxy_events(task.proxy_log)
             activity = _check_activity(task)
             for check in (
                 activity,
@@ -548,6 +551,19 @@ def _check_files(expected: set[str], quarantine: Path) -> _Outcome:
     if problems:
         return _Outcome(Status.FAILED, "; ".join(problems), reason=Reason.FINDING)
     return _Outcome(Status.PASSED, "quarantine holds only the expected files")
+
+
+def _log_proxy_events(events: list[dict[str, Any]]) -> None:
+    run_log.debug_events(
+        "proxy",
+        (
+            f"{'allow' if item.get('allowed') is True else 'deny'} "
+            f"host={item.get('host')!r} port={item.get('port')!r} reason={item.get('reason')!r}"
+            for item in events
+            if isinstance(item, dict)
+        ),
+        limit=1024,
+    )
 
 
 def _check_egress(log: list[dict[str, Any]]) -> _Outcome:

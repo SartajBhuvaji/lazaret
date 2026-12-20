@@ -13,7 +13,8 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from lazaret_ml.config import Config
+from lazaret_ml import run_log
+from lazaret_ml.config import Config, Secrets
 from lazaret_ml.runs import PinnedFile, Status
 from lazaret_ml.sandbox.docker import TaskOutput
 from lazaret_ml.sandbox.monitor import Event, MonitorReport
@@ -261,6 +262,20 @@ def judge(results: dict[str, TaskOutput], files: list[PinnedFile]) -> tuple[Stat
 def test_check_passes_when_nothing_happens() -> None:
     status, detail = judge({"model.bin": output(CLEAN)}, [pinned("model.bin")])
     assert status is Status.PASSED and "loaded for real; nothing seen" in detail
+
+
+def test_pickle_opcode_diagnostics_log_names_without_operands(tmp_path: Path) -> None:
+    source = tmp_path / "metadata.pkl"
+    source.write_bytes(b"\x80\x02" + text("synthetic-private-operand") + b".")
+    report = detonate.detonate(source, 5)
+    with run_log.capture(tmp_path, 0, Secrets(), "test"):
+        status, _ = judge(
+            {"metadata.pkl": output(json.loads(json.dumps(report)))}, [pinned("metadata.pkl")]
+        )
+    assert status is Status.PASSED
+    log = (tmp_path / "run.log").read_text(encoding="utf-8")
+    assert "offset=2 opcode=BINUNICODE" in log and "opcode=STOP" in log
+    assert "synthetic-private-operand" not in log
 
 
 def test_check_fails_on_what_gvisor_saw() -> None:
