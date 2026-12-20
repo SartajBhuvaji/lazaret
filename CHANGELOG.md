@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.96.0] - 2026-12-20
+
 ### Added
 
 - Show what each run tested in the web UI and the run report: every check, the model family and its tier, GGUF results, and which parts of the GPU test ran.
