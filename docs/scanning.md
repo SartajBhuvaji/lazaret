@@ -174,6 +174,21 @@ or multimodal input. Missing or malformed markers required by a declared
 layout fail the check. Task-specific tensors outside the supported layout
 can also require review.
 
+| Family | Shapes checked | Review |
+| --- | --- | --- |
+| GLM | `chatglm`, `glm`, `glm4` | GLM MoE and vision model types such as `glm4_moe` and `glm4v` |
+| Qwen | `qwen2`, `qwen3` | Qwen MoE and vision model types such as `qwen3_moe` and `qwen2_vl` |
+| Kimi | None | Every registered model type, including `kimi_k2`, `kimi_linear` and `kimi_vl` |
+| MiniMax | None | Every registered model type, including `minimax_text_01`, `minimax_m1` and `minimax_m2` |
+
+`REVIEW_FAMILIES` and `SPECIALIZED_FAMILIES` in
+`src/lazaret_ml/formats/architecture.py` hold the full lists. A model type
+in none of the lists, such as a future Kimi or MiniMax release, gets the
+inapplicable result above. The exception is a config whose `architectures`
+class names a registered family, which requires review. Review means a person
+signs off on a layout the check cannot express. It is not evidence that the
+weights are safe.
+
 ### Pickle detonation
 
 With `scan.detonate_pickles: true`, Lazaret attempts bounded loads of recognized

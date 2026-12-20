@@ -102,6 +102,15 @@ The host monitor must start before model code runs. A clean test leaves any
 whether remote code was enabled. Code paths that the test never triggers and
 changes confined to an already-running process can escape the current witnesses.
 
+Without this option, the engines and the tokenizer load with
+`trust_remote_code=False`. Original ChatGLM, Kimi K2 and MiniMax M1 and
+Text-01 repositories ship their own modeling code. If the pinned engine has
+no native implementation for such a checkpoint, the load fails and the test
+records the failure. The `-hf` MiniMax repositories and the GLM-4-9B-Chat-HF
+and GLM-4-0414 repositories use native Transformers classes. Loading GLM,
+Kimi and MiniMax checkpoints in the pinned serving images has not yet been
+exercised on a rental.
+
 ### Dedicated GPU allocation
 
 For cloud GPU tests, set `gpu_test.dedicated_gpu: true` only for a provider

@@ -150,11 +150,24 @@ lazaret bench catalog --family vision --max-mib 200
 lazaret bench clean --pinned --budget-mib 200 microsoft/resnet-18 --out resnet.json
 ```
 
-The catalog contains 61 public revisions in 15 groups. It includes encoders,
+The catalog contains 64 public revisions in 15 groups. It includes encoders,
 decoders, encoder-decoders, embeddings, rerankers, vision, audio, multimodal,
 adapters, state-space models, mixture of experts, diffusion, reward models,
 GGUF and ONNX. These are candidates, not certified clean models. Review
 their provenance and licensing before treating results as false positives.
+
+`zai-org/GLM-4-9B-0414` is the GLM sample. Its `glm4` layout is a dense
+layout the architecture check covers. Kimi and MiniMax have no catalog sample
+with their language model layouts. Every such checkpoint from `moonshotai`
+and `MiniMaxAI` is a mixture of experts or multimodal model with at least
+16 billion parameters, beyond the catalog's size range. Kimi K2 alone is about
+a trillion. Their language models are not benchmarked.
+`moonshotai/MoonViT-SO-400M` and `MiniMaxAI/VTP-Small-f16d64` are small
+vision components of those families. They cover the architecture check's
+routing of specialized layouts to review, not language model behaviour.
+None of the three has a recorded `bench clean` result yet. Check both
+organizations again before each benchmark round, since new releases appear
+often.
 
 Listing uses bundled metadata. With `--pinned`, the runner resolves only named
 catalog entries and checks their summed repository sizes before starting the
