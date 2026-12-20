@@ -2,6 +2,7 @@
 
 import json
 import re
+import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
@@ -14,7 +15,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from fakes import COMMIT
+from fakes import COMMIT, git_blob
 from lazaret_ml.config import GPU_IMAGES, Config, GpuTestConfig, Secrets
 from lazaret_ml.gpu import harness
 from lazaret_ml.gpu.machine import (
@@ -37,7 +38,7 @@ from lazaret_ml.providers import aws as aws_module
 from lazaret_ml.providers.aws import DEFAULT_HOST_MANAGEMENT, DLAMI_PARAMETER, Ec2Machines
 from lazaret_ml.providers.digitalocean import Droplets
 from lazaret_ml.providers.lambdalabs import LambdaInstances
-from lazaret_ml.runs import Reason, RunState, Status
+from lazaret_ml.runs import Check, PinnedFile, Reason, RunState, Status
 from lazaret_ml.sandbox.docker import Completed
 from lazaret_ml.steps import gpu_test as step_module
 from lazaret_ml.steps.gpu_test import SESSIONS_FILE, run_gpu_test
@@ -318,10 +319,15 @@ def test_a_network_interface_fails(tmp_path: Path) -> None:
         ("unknown-program", Status.FAILED, Reason.FINDING),
         ("incomplete-log", Status.FAILED, Reason.SETUP),
         ("blind-monitor", Status.FAILED, Reason.SETUP),
+        ("remote-code", Status.PASSED, None),
     ],
 )
 def test_program_baseline_measures_hashes_and_uses_host_paths(
-    tmp_path: Path, case: str, status: Status, reason: Reason | None
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    status: Status,
+    reason: Reason | None,
 ) -> None:
     expected = {path: sha(path.encode()) for path in WATCHED}
 
@@ -329,6 +335,13 @@ def test_program_baseline_measures_hashes_and_uses_host_paths(
         def __init__(self) -> None:
             super().__init__()
             self.suffix = ""
+            self.job: dict[str, Any] = {}
+
+        def upload(self, files: Sequence[tuple[str, Path]], dest: str, timeout: float) -> None:
+            super().upload(files, dest, timeout)
+            for name, path in files:
+                if name == "job.json":
+                    self.job = json.loads(path.read_text(encoding="utf-8"))
 
         def run(self, command: str, timeout: float) -> Completed:
             answer = super().run(command, timeout)
@@ -359,7 +372,43 @@ def test_program_baseline_measures_hashes_and_uses_host_paths(
 
     host = BaselineHost()
     run = ready_run(tmp_path)
-    gpu(tmp_path, run, host, program_baseline={"image": JOB.image, "programs": expected})
+    baseline = {"image": JOB.image, "programs": expected}
+    if case == "remote-code":
+        warning = add_reviewed_code(tmp_path, run)
+        before = run.warnings_digest()
+        machines = FakeMachines()
+        monkeypatch.setattr(
+            step_module, "rented", partial(rented, run=fake_keygen, sleep=lambda s: None)
+        )
+        monkeypatch.setattr(
+            step_module,
+            "run_session",
+            lambda remote, files, job, session: run_session(host, files, job, session),
+        )
+        run_gpu_test(
+            run,
+            gpu_config(
+                tmp_path,
+                "digitalocean",
+                program_baseline=baseline,
+                restrict_node_egress=True,
+                detonate_remote_code=True,
+            ),
+            Secrets(),
+            tmp_path / "quarantine",
+            tmp_path / "runs",
+            machines=lambda config, secrets: machines,
+        )
+        assert host.job["trust_remote_code"] is True
+        assert host.files["modeling_example.py"] == b"VALUE = 1\n"
+        assert run.executions["gpu-test"].tools["trust_remote_code"] == "enabled"
+        assert run.step("gpu-test").status is Status.PASSED
+        assert warning.status is Status.WARNING and run.warnings_digest() == before
+        assert any("resolve/remote-code" in reason for reason in run.promotion_blockers())
+        assert machines.destroyed == ["42"]
+    else:
+        gpu(tmp_path, run, host, program_baseline=baseline)
+        assert host.job["trust_remote_code"] is False
     check = next(check for check in run.step("gpu-test").checks if check.name == "program-baseline")
     assert check.status is status
     assert check.reason is reason
@@ -369,6 +418,75 @@ def test_program_baseline_measures_hashes_and_uses_host_paths(
         assert not any(" run -d " in command for command in host.commands)
     if case == "unknown-program":
         assert "/scratch/unknown" in check.detail
+
+
+def add_reviewed_code(tmp_path: Path, run: RunState) -> Check:
+    relative = "modeling_example.py"
+    data = b"VALUE = 1\n"
+    (tmp_path / "quarantine" / "files" / relative).write_bytes(data)
+    run.files.append(
+        PinnedFile(
+            path=relative, size=len(data), blob_id=git_blob(data), kind="code", downloaded=True
+        )
+    )
+    resolve = run.step("resolve")
+    resolve.status = Status.WARNING
+    warning = Check(
+        name="remote-code", status=Status.WARNING, detail="code needs review", reason=Reason.FINDING
+    )
+    resolve.checks.append(warning)
+    return warning
+
+
+@pytest.mark.parametrize("problem", ["missing-review", "changed-code"])
+def test_remote_code_requires_resolved_pinned_inputs(tmp_path: Path, problem: str) -> None:
+    run = ready_run(tmp_path)
+    if problem == "changed-code":
+        add_reviewed_code(tmp_path, run)
+        (tmp_path / "quarantine" / "files" / "modeling_example.py").write_bytes(b"VALUE = 2\n")
+    run_gpu_test(
+        run,
+        gpu_config(
+            tmp_path,
+            "digitalocean",
+            detonate_remote_code=True,
+            restrict_node_egress=True,
+            program_baseline={"image": JOB.image, "programs": {WATCHED[0]: "a" * 64}},
+        ),
+        Secrets(),
+        tmp_path / "quarantine",
+        tmp_path / "runs",
+        machines=lambda config, secrets: pytest.fail("rental started"),
+    )
+    assert run.executions["gpu-test"].status == "not-run"
+    assert run.step("gpu-test").status is Status.FAILED
+
+
+@pytest.mark.parametrize(
+    ("provider", "problem"),
+    [
+        ("none", "requires a rented GPU node"),
+        ("local", "requires a rented GPU node"),
+        ("digitalocean", "requires dedicated_gpu, restrict_node_egress and a program_baseline"),
+    ],
+)
+def test_remote_code_requires_rental_and_witnesses(provider: str, problem: str) -> None:
+    with pytest.raises(ValidationError, match=problem):
+        GpuTestConfig.model_validate({"provider": provider, "detonate_remote_code": True})
+
+
+def test_gpu_session_refuses_remote_code_without_a_rental() -> None:
+    host = FakeHost()
+    job = replace(
+        JOB,
+        trust_remote_code=True,
+        dedicated_gpu=True,
+        restrict_node_egress=True,
+        expected_program_hashes={WATCHED[0]: "a" * 64},
+    )
+    with pytest.raises(GpuSetupError, match="requires a dedicated rental"):
+        run_session(host, [], job, Session())
+    assert not host.commands
 
 
 @pytest.mark.parametrize("path", ["python3", "/scratch/python3", "/usr/bin/../python3"])
@@ -855,8 +973,8 @@ def test_node_egress_is_rented_only() -> None:
 
 
 def test_the_harness_reports_outputs_and_what_ran(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(harness, "render", lambda prompts: [f"<user>{p}" for p in prompts])
-    engines = {"vllm": lambda gpus: ("vllm 9", lambda texts, n: [t.upper() for t in texts])}
+    monkeypatch.setattr(harness, "render", lambda prompts, trust: [f"<user>{p}" for p in prompts])
+    engines = {"vllm": lambda gpus, trust: ("vllm 9", lambda texts, n: [t.upper() for t in texts])}
     result = harness.run({"engine": "vllm", "prompts": ["hi"], "max_tokens": 4}, engines)
     assert result["ok"] is True
     assert result["outputs"] == ["<USER>HI"]
@@ -865,13 +983,48 @@ def test_the_harness_reports_outputs_and_what_ran(monkeypatch: pytest.MonkeyPatc
 
 
 def test_the_harness_reports_a_load_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    def broken(gpus: int) -> Any:
+    def broken(gpus: int, trust_remote_code: bool) -> Any:
         raise ValueError("no weights")
 
     result = harness.run({"engine": "vllm", "prompts": ["hi"], "max_tokens": 4}, {"vllm": broken})
     assert result["ok"] is False
     assert result["error"] == "ValueError: no weights"
     assert "load_seconds" not in result
+
+
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+@pytest.mark.parametrize("allow", [False, True])
+def test_harness_forwards_remote_code_flag_to_engine_and_tokenizer(
+    monkeypatch: pytest.MonkeyPatch, engine: str, allow: bool
+) -> None:
+    flags: list[bool] = []
+
+    def load(**kwargs: Any) -> SimpleNamespace:
+        flags.append(kwargs["trust_remote_code"])
+        return SimpleNamespace(generate=lambda *args: [])
+
+    def tokenizer(path: str, **kwargs: Any) -> SimpleNamespace:
+        flags.append(kwargs["trust_remote_code"])
+        assert path == harness.MODEL and kwargs["local_files_only"]
+        return SimpleNamespace(chat_template=None)
+
+    monkeypatch.setitem(
+        sys.modules,
+        engine,
+        SimpleNamespace(
+            LLM=load, Engine=load, __version__="1", SamplingParams=lambda **kwargs: None
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "transformers",
+        SimpleNamespace(AutoTokenizer=SimpleNamespace(from_pretrained=tokenizer)),
+    )
+    result = harness.run(
+        {"engine": engine, "prompts": ["hello"], "max_tokens": 4, "trust_remote_code": allow}
+    )
+    assert flags == [allow, allow]
+    assert result["ok"] is True
 
 
 def test_the_harness_lists_interfaces(tmp_path: Path) -> None:

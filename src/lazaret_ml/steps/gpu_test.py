@@ -58,6 +58,7 @@ from lazaret_ml.gpu.machine import (
 from lazaret_ml.providers.aws import Ec2Machines
 from lazaret_ml.runs import Check, ExecutedImage, Execution, Reason, RunState, Status, image_digest
 from lazaret_ml.steps.promote import promoted_files
+from lazaret_ml.steps.rebuild import REBUILT_DIR
 
 CHECKS = ("machine", "files", "load", "prompts", "activity", "teardown")
 SESSIONS_FILE = "gpu_sessions.jsonl"
@@ -166,6 +167,19 @@ def run_gpu_test(
         executed("not-run", detail=detail)
         step.finish()
         return
+    if gpu.detonate_remote_code:
+        resolve = run.step("resolve")
+        scanned_code = next(
+            (check for check in resolve.checks if check.name == "remote-code"), None
+        )
+        if resolve.status not in (Status.PASSED, Status.WARNING) or (
+            scanned_code is None or scanned_code.status not in (Status.PASSED, Status.WARNING)
+        ):
+            detail = "model remote code requires a completed resolve and remote-code check"
+            record("machine", Status.FAILED, detail, reason=Reason.SETUP)
+            executed("not-run", detail=detail)
+            step.finish()
+            return
     if left:
         # Another variant next to the one tested (GGUF beside safetensors): the tested one
         # still runs; the rest is listed, and needs sign-off.
@@ -178,11 +192,13 @@ def run_gpu_test(
         )
 
     try:
-        files = [
-            (path, quarantine / source, _sha256(quarantine / source))
-            for path, source in chosen
-            if path in variant
-        ]
+        files = _gpu_inputs(run, quarantine, chosen, variant, pinned=gpu.detonate_remote_code)
+    except GpuSetupError as exc:
+        detail = str(exc)
+        record("files", Status.FAILED, detail, reason=Reason.SETUP)
+        executed("not-run", detail=detail)
+        step.finish()
+        return
     except OSError as exc:
         for name in CHECKS:
             record(name, Status.FAILED, f"not run: a promoted file cannot be read: {exc}")
@@ -201,6 +217,7 @@ def run_gpu_test(
         dedicated_gpu=gpu.provider != "local",
         canary_gateway=gpu.canary_gateway,
         expected_program_hashes=gpu.program_baseline.programs if gpu.program_baseline else None,
+        trust_remote_code=gpu.detonate_remote_code,
     )
     session = Session()
     try:
@@ -286,6 +303,7 @@ def run_gpu_test(
                     "container_rootfs": "read-only",
                     "container_capabilities": "drop-all",
                     "gpu_allocation": "dedicated-whole" if job.dedicated_gpu else "local",
+                    "trust_remote_code": "enabled" if job.trust_remote_code else "disabled",
                 }
                 if session.serving_started
                 else {}
@@ -328,12 +346,44 @@ def _not_applicable(paths: list[str]) -> str | None:
     return None
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while chunk := handle.read(1024 * 1024):
-            digest.update(chunk)
-    return digest.hexdigest()
+def _gpu_inputs(
+    run: RunState,
+    quarantine: Path,
+    chosen: list[tuple[str, str]],
+    variant: set[str],
+    *,
+    pinned: bool,
+) -> list[tuple[str, Path, str]]:
+    originals = {file.path: file for file in run.files}
+    rebuilt = {f"{REBUILT_DIR}/{file.path}": file for file in run.rebuilt}
+    inputs = []
+    for name, relative in chosen:
+        if name not in variant:
+            continue
+        path = quarantine / relative
+        digest = hashlib.sha256()
+        size = 0
+        expected = (rebuilt.get(relative) or originals[name]) if pinned else None
+        git = None
+        if expected is not None and expected.sha256 is None:
+            git = hashlib.sha1(f"blob {expected.size}\0".encode("ascii"), usedforsecurity=False)
+        with path.open("rb") as handle:
+            while chunk := handle.read(1024 * 1024):
+                size += len(chunk)
+                digest.update(chunk)
+                if git is not None:
+                    git.update(chunk)
+        sha256 = digest.hexdigest()
+        if expected is not None:
+            # Both digests describe the same stream later checked on the GPU node.
+            if git is not None:
+                sha_matches = name in originals and git.hexdigest() == originals[name].blob_id
+            else:
+                sha_matches = sha256 == expected.sha256
+            if size != expected.size or not sha_matches:
+                raise GpuSetupError(f"{name}: differs from the pinned or rebuilt model files")
+        inputs.append((name, path, sha256))
+    return inputs
 
 
 def _judge(session: Session, job: Job, record: Callable[[str, Status, str], None]) -> None:
