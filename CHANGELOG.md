@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Require an explicitly trusted model revision for local GPU tests. Untrusted GPU tests use a fresh rental for each attempt.
+
 ## [0.75.0] - 2026-12-20
 
 ### Added

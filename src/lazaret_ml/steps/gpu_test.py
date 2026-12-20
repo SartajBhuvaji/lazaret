@@ -6,8 +6,8 @@ or dropped is caught here, before anything is promoted.
 
 Where it runs is ``gpu_test.provider``: a fresh machine on DigitalOcean, Lambda or AWS,
 created for this run and destroyed afterwards, or this machine (``local``), which shares
-this machine's kernel and GPU driver with the model's container, so it is meant for models
-already trusted. With
+this machine's kernel and GPU driver with the model's container. Local runs require an
+explicitly trusted model revision. With
 ``none``, the step waits: run ``lazaret gpu-test <run-id>`` once a provider is set. The
 engine is vLLM or SGLang, from an image pinned by digest (see :mod:`lazaret_ml.gpu`).
 
@@ -142,6 +142,18 @@ def run_gpu_test(
             "models with vLLM or SGLang; needs sign-off",
             routine=True,
         )
+        step.finish()
+        return
+    if (
+        gpu.provider == "local"
+        and f"{run.source.repo_id}@{run.source.commit}" not in gpu.trusted_local_revisions
+    ):
+        detail = (
+            "local GPU tests require the exact trusted model revision in "
+            "gpu_test.trusted_local_revisions. Use a rented GPU provider for untrusted models."
+        )
+        record("machine", Status.FAILED, detail, reason=Reason.SETUP)
+        executed("not-run", detail=detail)
         step.finish()
         return
     if left:
