@@ -112,3 +112,15 @@ chamber report appears explicitly in its own section.
 | `scripts/` | `setup-wsl-sandbox.sh`, `gvisor-trace.json` (what gVisor reports), `known-templates.py` |
 | `tests/` | pytest suite; `tox -e sandbox` runs the tests that start real containers |
 | `docs/` | [Guides](README.md), evaluation results and upgrade notes |
+
+## Run diagnostics
+
+`lazaret request` writes `run.log` under the run directory. Later
+`gpu-test` and `promote` commands append to the same log. The active file
+rotates at approximately 50 MiB and older parts are compressed.
+
+Use `lazaret -v request … --json` for live step and operation summaries,
+or `-vv` to include check statuses. Set `LAZARET_VERBOSE=1` or `2`
+for the same views. Live diagnostics go to stderr. The log records
+operation outcomes without copying command arguments, subprocess output,
+HTTP headers, or signed download URLs.

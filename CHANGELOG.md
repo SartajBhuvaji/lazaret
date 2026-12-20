@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Keep append-only run diagnostics and mirror them to stderr with `-v` or `-vv`.
+
 ## [0.86.0] - 2026-12-20
 
 ### Added

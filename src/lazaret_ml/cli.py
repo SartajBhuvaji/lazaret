@@ -15,11 +15,11 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, NoReturn, cast
+from typing import Annotated, Any, Literal, NoReturn, cast
 
 import typer
 
-from lazaret_ml import __version__, decisions
+from lazaret_ml import __version__, decisions, run_log
 from lazaret_ml import findings as identities
 from lazaret_ml.checkpoints import Checkpoints
 from lazaret_ml.config import (
@@ -103,6 +103,7 @@ JsonOption = Annotated[bool, typer.Option("--json", help="Print JSON instead of 
 class _Paths:
     config: Path
     env_file: Path
+    verbose: int = 0
 
 
 def _show_version(value: bool) -> None:
@@ -122,12 +123,22 @@ def main(
         Path,
         typer.Option("--env-file", envvar="LAZARET_ENV_FILE", help="Path to the .env file."),
     ] = DEFAULT_ENV_FILE,
+    verbose: Annotated[
+        int,
+        typer.Option(
+            "--verbose",
+            "-v",
+            count=True,
+            envvar="LAZARET_VERBOSE",
+            help="Show run diagnostics on stderr. Repeat for debug.",
+        ),
+    ] = 0,
     version: Annotated[
         bool,
         typer.Option("--version", callback=_show_version, is_eager=True, help="Show the version."),
     ] = False,
 ) -> None:
-    ctx.obj = _Paths(config=config, env_file=env_file)
+    ctx.obj = _Paths(config=config, env_file=env_file, verbose=min(2, verbose))
 
 
 @app.command("config")
@@ -232,6 +243,11 @@ def request(
             skip=_parse_skip(skip),
         )
         store = _store(settings)
+        ctx.with_resource(
+            run_log.capture(
+                store.path(run.run_id).parent, ctx.obj.verbose, settings.secrets, "request"
+            )
+        )
         store.save(run)
     except (SourceError, RunStateError, ValueError) as exc:
         _fail(str(exc), json_out)
@@ -241,7 +257,9 @@ def request(
     run_dir = store.path(run.run_id).parent
     quarantine = run_dir / "quarantine"
     try:
-        run_resolve(run, settings.config, settings.secrets, hub)
+        with run_log.phase("resolve"):
+            run_resolve(run, settings.config, settings.secrets, hub)
+        _log_step(run, "resolve")
         identities.assign_all(run, quarantine, settings.config)
         store.save(run)
         sandbox = _sandbox(settings)
@@ -281,10 +299,23 @@ def request(
                 store=store,
             ),
         ]
-        for step in steps:
+        names: tuple[StepId | Literal["sandbox-close"], ...] = (
+            "download",
+            "scan",
+            "template",
+            "weight-diff",
+            "rebuild",
+            "sandbox-close",
+            "gpu-test",
+            "promote",
+        )
+        for name, step in zip(names, steps, strict=True):
             if run.rejected is not None:  # a reviewer rejected it while it ran: stop
                 break
-            step()
+            with run_log.phase(name):
+                step()
+            if name != "sandbox-close":
+                _log_step(run, name)
             identities.assign_all(run, quarantine, settings.config)
             store.save(run)
     finally:
@@ -304,6 +335,13 @@ def request(
             err=True,
         )
     _exit_for(found, strict)
+
+
+def _log_step(run: RunState, name: StepId) -> None:
+    step = run.step(name)
+    run_log.emit(f"step {name} status={step.status.value}")
+    for check in step.checks:
+        run_log.emit(f"check {name}/{check.name} status={check.status.value}", debug=True)
 
 
 @app.command("gpu-test")
@@ -331,8 +369,11 @@ def gpu_test(
     if run.reservation is not None:
         _fail("publication of this run has started; its GPU test cannot change", json_out)
     run_dir = store.path(run.run_id).parent
+    ctx.with_resource(run_log.capture(run_dir, ctx.obj.verbose, settings.secrets, "gpu-test"))
     try:
-        run_gpu_test(run, settings.config, settings.secrets, run_dir / "quarantine", store.root)
+        with run_log.phase("gpu-test"):
+            run_gpu_test(run, settings.config, settings.secrets, run_dir / "quarantine", store.root)
+        _log_step(run, "gpu-test")
         identities.assign_all(run, run_dir / "quarantine", settings.config)
     finally:
         store.save(run)
@@ -555,16 +596,19 @@ def promote(
     except RunStateError as exc:
         _fail(str(exc), json_out)
     run_dir = store.path(run.run_id).parent
+    ctx.with_resource(run_log.capture(run_dir, ctx.obj.verbose, settings.secrets, "promote"))
     try:
-        run_promote(
-            run,
-            settings.config,
-            settings.secrets,
-            run_dir / "quarantine",
-            run_dir / "promote",
-            store=store,
-            new_attempt=new_attempt,
-        )
+        with run_log.phase("promote"):
+            run_promote(
+                run,
+                settings.config,
+                settings.secrets,
+                run_dir / "quarantine",
+                run_dir / "promote",
+                store=store,
+                new_attempt=new_attempt,
+            )
+        _log_step(run, "promote")
     finally:
         store.save(run)
     _report(run, settings, json_out)

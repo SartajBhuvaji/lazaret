@@ -11,12 +11,15 @@ from __future__ import annotations
 
 import hashlib
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, Protocol
 from urllib.parse import quote
 
 import httpx
+
+from lazaret_ml import run_log
 
 HF_ENDPOINT = "https://huggingface.co"
 TIMEOUT_SECONDS = 20.0
@@ -212,6 +215,7 @@ class HttpHubClient:
         url = resolve_url(repo_id, commit, path, str(self._client.base_url).rstrip("/"))
         try:
             with self._client.stream("GET", url) as response:
+                run_log.emit(f"Hub GET repository file status={response.status_code}")
                 host = response.url.host
                 if host != self._host and not (lfs_sha256 and is_hub_host(host)):
                     raise HubError("bad_response", f"{path} redirects away from the Hub")
@@ -231,12 +235,19 @@ class HttpHubClient:
         return bytes(data)
 
     def _get_json(self, path: str, what: str, params: dict[str, str] | None = None) -> Any:  # noqa: ANN401
+        started = time.monotonic()
         try:
             response = self._client.get(path, params=params)
         except httpx.TimeoutException:
+            run_log.emit("Hub GET metadata timed out")
             raise HubError("unavailable", f"timed out reading {what} from the Hub") from None
         except httpx.HTTPError as exc:
+            run_log.emit(f"Hub GET metadata failed ({type(exc).__name__})")
             raise HubError("unavailable", f"cannot reach the Hub: {type(exc).__name__}") from None
+        run_log.emit(
+            f"Hub GET {self._host}{path.split('?', 1)[0]} status={response.status_code} "
+            f"duration={time.monotonic() - started:.3f}s"
+        )
 
         if response.url.host != self._host:
             raise HubError("bad_response", f"redirected away from the Hub to {response.url.host}")

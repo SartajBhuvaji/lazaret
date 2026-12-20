@@ -28,6 +28,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from importlib.resources import files as package_files
@@ -35,7 +36,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import lazaret_ml
-from lazaret_ml import __version__
+from lazaret_ml import __version__, run_log
 from lazaret_ml.config import SandboxConfig
 from lazaret_ml.sandbox.monitor import (
     Monitor,
@@ -148,12 +149,18 @@ Runner = Callable[[Sequence[str], float], Completed]
 
 
 def run_command(argv: Sequence[str], timeout: float) -> Completed:
+    started = time.monotonic()
     try:
         proc = subprocess.run(  # noqa: S603
             list(argv), capture_output=True, text=True, timeout=timeout, check=False
         )
     except FileNotFoundError:
+        run_log.subprocess_done(argv[0], started, "not-found")
         raise SandboxSetupError("docker is not installed or not on PATH") from None
+    except subprocess.TimeoutExpired:
+        run_log.subprocess_done(argv[0], started, "timeout")
+        raise
+    run_log.subprocess_done(argv[0], started, proc.returncode)
     return Completed(proc.returncode, proc.stdout, proc.stderr)
 
 

@@ -129,6 +129,28 @@ def test_request_creates_run_state(config: Path) -> None:
     assert json.loads(run_file.read_text(encoding="utf-8"))["run_id"] == data["run_id"]
 
 
+@pytest.mark.parametrize(
+    ("flags", "env", "info", "debug"),
+    [
+        ([], {}, False, False),
+        (["-v"], {}, True, False),
+        (["-vv"], {}, True, True),
+        ([], {"LAZARET_VERBOSE": "2"}, True, True),
+    ],
+)
+def test_run_log_is_always_written_and_verbose_preserves_json(
+    config: Path, flags: list[str], env: dict[str, str], info: bool, debug: bool
+) -> None:
+    result = run(config, *flags, "request", "org/model", "--json", env=env)
+    data = json.loads(result.stdout)
+    log = (config.parent / "runs" / data["run_id"] / "run.log").read_text(encoding="utf-8")
+    assert "step resolve started" in log
+    assert "check resolve/commit status=passed" in log
+    assert "command request ended" in log
+    assert ("step resolve started" in result.stderr) is info
+    assert ("check resolve/commit status=passed" in result.stderr) is debug
+
+
 def test_runs_dir_is_relative_to_config(
     config: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -327,6 +349,9 @@ def test_request_records_hub_failure(config: Path, fake_hub: FakeHub) -> None:
     assert data["decision"] == "stopped"
     assert data["source"]["commit"] is None
     assert "cannot reach the Hub" in data["stopped"]
+    log = (config.parent / "runs" / data["run_id"] / "run.log").read_text(encoding="utf-8")
+    assert "step resolve status=failed" in log
+    assert "command request ended" in log
     status = json.loads(run(config, "status", data["run_id"], "--json").stdout)
     assert status["stopped"] == data["stopped"]
 

@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, Protocol
 
+from lazaret_ml import run_log
 from lazaret_ml.gpu import device_evidence
 from lazaret_ml.sandbox.docker import Completed, Runner
 
@@ -305,14 +306,18 @@ def user_data(keys: Keys, max_minutes: int, script: str | None = None) -> str:
 
 
 def _run(argv: Sequence[str], timeout: float) -> Completed:
+    started = time.monotonic()
     try:
         done = subprocess.run(  # noqa: S603
             list(argv), capture_output=True, text=True, timeout=timeout, check=False
         )
     except FileNotFoundError:
+        run_log.subprocess_done(argv[0], started, "not-found")
         raise GpuSetupError(f"{argv[0]} is not installed or not on PATH") from None
     except subprocess.TimeoutExpired:
+        run_log.subprocess_done(argv[0], started, "timeout")
         return Completed(124, "", f"timed out after {timeout:.0f}s")
+    run_log.subprocess_done(argv[0], started, done.returncode)
     return Completed(done.returncode, done.stdout, done.stderr)
 
 
