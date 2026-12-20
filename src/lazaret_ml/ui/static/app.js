@@ -269,7 +269,9 @@ function renderMain(data, steps) {
   const templates = gpu ? [] : data.template_views || [];
   if (gpu) {
     const execution = data.executions?.["gpu-test"];
-    if (execution || data.gpu_probe) wide.append(gpuEvidenceCard(execution, data.gpu_probe));
+    if (execution || data.gpu_probe || data.gpu_device) {
+      wide.append(gpuEvidenceCard(execution, data.gpu_probe, data.gpu_device));
+    }
   }
   if (templates.length) wide.append(...templates.map(templateCard));
   else wide.append(blockersCard(data));
@@ -284,7 +286,7 @@ function renderMain(data, steps) {
   $("foot").textContent = "Lazaret web UI. Every decision here is the same as `lazaret approve` or `lazaret reject`.";
 }
 
-function gpuEvidenceCard(execution, probe) {
+function gpuEvidenceCard(execution, probe, device) {
   const tools = execution?.tools || {};
   const fields = [
     ["Serving image", execution?.images?.find((image) => image.role === "serving")?.ref],
@@ -335,10 +337,50 @@ function gpuEvidenceCard(execution, probe) {
     }
     card.append(el("div", { class: "card-foot mono gpu-digest", text: `Transcript SHA-256 ${probe.sha256}` }));
   }
-  if (!fields.length && !probe && !omitted.length) {
+  if (device) card.append(gpuDeviceView(device));
+  if (!fields.length && !probe && !device && !omitted.length) {
     card.append(el("p", { class: "card-body", text: execution?.detail || "No GPU runtime evidence was recorded." }));
   }
   return card;
+}
+
+function gpuDeviceView(device) {
+  const panel = el("section", {},
+    el("div", { class: "card-head" }, el("h3", { text: "GPU state and device ioctls" })));
+  if (!device.capture) {
+    panel.append(el("p", { class: "card-body", text: "The device capture is missing or failed its integrity check." }));
+    return panel;
+  }
+  const { before, after, ioctls, state_error, ioctl_error } = device.capture;
+  const rows = [];
+  for (const gpu of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const earlier = before[gpu] || {};
+    const later = after[gpu] || {};
+    for (const field of new Set([...Object.keys(earlier), ...Object.keys(later)])) {
+      const left = earlier[field] ?? "Unavailable";
+      const right = later[field] ?? "Unavailable";
+      rows.push(el("tr", {},
+        el("td", { class: "mono", text: gpu }),
+        el("td", { text: field }),
+        el("td", { text: left }),
+        el("td", { text: right }),
+        el("td", { text: left === right ? "Unchanged" : "Changed" })));
+    }
+  }
+  if (state_error) panel.append(el("p", { class: "card-body", text: state_error }));
+  if (rows.length) {
+    panel.append(el("div", { class: "card-body gpu-state-table" },
+      el("table", { class: "runs" },
+        el("thead", {}, el("tr", {}, ["GPU", "Setting", "Before", "After", "Result"].map((text) => el("th", { text })))),
+        el("tbody", {}, rows))));
+  }
+  if (ioctl_error) panel.append(el("p", { class: "card-body", text: ioctl_error }));
+  panel.append(el("details", { class: "gpu-turn" },
+    el("summary", { text: `${ioctls.length} NVIDIA device ioctl(s)` }),
+    el("pre", { class: "template", text: ioctls.map((entry) =>
+      `PID ${entry.pid} · device 195:${entry.minor} · request ${entry.request}`).join("\n") })));
+  panel.append(el("div", { class: "card-foot mono gpu-digest", text: `Capture SHA-256 ${device.sha256}` }));
+  return panel;
 }
 
 function templateCard(t) {

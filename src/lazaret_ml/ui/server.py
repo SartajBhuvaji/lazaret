@@ -29,6 +29,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -40,7 +41,7 @@ from typing import Any
 from lazaret_ml import decisions, run_report
 from lazaret_ml.approver_keys import KEY_ENV
 from lazaret_ml.config import Settings
-from lazaret_ml.gpu import agent_probe
+from lazaret_ml.gpu import agent_probe, device_evidence
 from lazaret_ml.hub.source import SourceError, parse_model_ref
 from lazaret_ml.runs import RUN_FILE, Mode, RunState, RunStateError, RunStore, Status
 from lazaret_ml.steps.template_check import BASE_DIR
@@ -53,6 +54,7 @@ MAX_DIFF_ROWS = 600
 MAX_GPU_TRANSCRIPT = 1024 * 1024
 SHA256 = re.compile(r"[0-9a-f]{64}")
 GPU_TRANSCRIPT = re.compile(r"(?:^|\s)evidence agent-probe-([0-9a-f]{64})\.json(?=$|\s)")
+GPU_DEVICE_EVIDENCE = re.compile(r"(?:^|\s)evidence gpu-device-([0-9a-f]{64})\.json$")
 STEP_NAMES = {
     "resolve": "Resolve and pin",
     "download": "Download",
@@ -234,6 +236,7 @@ class UiApp:
         folder = store.path(run_id).parent
         report["template_views"] = template_views(run, folder / "templates")
         report["gpu_probe"] = gpu_probe_view(run, folder)
+        report["gpu_device"] = gpu_device_view(run, folder)
         return report
 
     # Acting
@@ -416,6 +419,21 @@ def template_views(run: RunState, folder: Path) -> list[dict[str, Any]]:
     return views
 
 
+def _read_gpu_artifact(path: Path, digest: str) -> bytes | None:
+    try:
+        if path.is_symlink() or path.resolve(strict=True).parent != path.parent.resolve(
+            strict=True
+        ):
+            return None
+        with path.open("rb") as source:
+            data = source.read(MAX_GPU_TRANSCRIPT + 1)
+        if len(data) > MAX_GPU_TRANSCRIPT or hashlib.sha256(data).hexdigest() != digest:
+            return None
+    except (OSError, RuntimeError):
+        return None
+    return data
+
+
 def gpu_probe_view(run: RunState, folder: Path) -> dict[str, Any] | None:
     """Read only the bounded, digest-matching transcript named by the current GPU check."""
     check = next((item for item in run.step("gpu-test").checks if item.name == "agent-probe"), None)
@@ -423,14 +441,10 @@ def gpu_probe_view(run: RunState, folder: Path) -> dict[str, Any] | None:
         return None
     digest = match[1]
     view: dict[str, Any] = {"sha256": digest, "transcript": None}
-    path = folder / f"agent-probe-{digest}.json"
+    data = _read_gpu_artifact(folder / f"agent-probe-{digest}.json", digest)
+    if data is None:
+        return view
     try:
-        if path.is_symlink() or path.resolve(strict=True).parent != folder.resolve(strict=True):
-            return view
-        with path.open("rb") as source:
-            data = source.read(MAX_GPU_TRANSCRIPT + 1)
-        if len(data) > MAX_GPU_TRANSCRIPT or hashlib.sha256(data).hexdigest() != digest:
-            return view
         transcript = json.loads(data)
         agent_probe.review(
             transcript
@@ -441,9 +455,29 @@ def gpu_probe_view(run: RunState, folder: Path) -> dict[str, Any] | None:
             for call in transcript["calls"]
         ):
             return view
-    except (OSError, ValueError, RuntimeError):
+    except (ValueError, RuntimeError):
         return view
     view["transcript"] = transcript
+    return view
+
+
+def gpu_device_view(run: RunState, folder: Path) -> dict[str, Any] | None:
+    digests = {
+        check.name: match[1]
+        for check in run.step("gpu-test").checks
+        if check.name in ("gpu-state", "nvml-ioctls")
+        and (match := GPU_DEVICE_EVIDENCE.search(check.detail)) is not None
+    }
+    if not digests:
+        return None
+    digest = next(iter(digests.values()))
+    view: dict[str, Any] = {"sha256": digest, "capture": None}
+    if digests != {"gpu-state": digest, "nvml-ioctls": digest}:
+        return view
+    data = _read_gpu_artifact(folder / f"gpu-device-{digest}.json", digest)
+    if data is not None:
+        with suppress(ValueError):
+            view["capture"] = device_evidence.DeviceEvidence.model_validate_json(data).model_dump()
     return view
 
 

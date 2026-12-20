@@ -167,6 +167,33 @@ def test_gpu_probe_only_shows_the_current_verified_transcript(
     }
 
 
+@pytest.mark.parametrize("replace_file", [False, True])
+def test_gpu_device_view_verifies_current_capture(
+    config: Path, served: Served, replace_file: bool
+) -> None:
+    run = saved(config)
+    evidence = {
+        "before": {"GPU-example": {"power.limit": "300"}},
+        "after": {"GPU-example": {"power.limit": "250"}},
+        "state_error": None,
+        "ioctl_error": None,
+        "ioctls": [{"pid": 57, "minor": 0, "request": "0x00001234"}],
+    }
+    raw = json.dumps(evidence).encode()
+    digest = hashlib.sha256(raw).hexdigest()
+    name = f"gpu-device-{digest}.json"
+    step = run.step("gpu-test")
+    step.checks = [
+        Check(name="gpu-state", status=Status.FAILED, detail=f"settings changed / evidence {name}"),
+        Check(name="nvml-ioctls", status=Status.PASSED, detail=f"captured / evidence {name}"),
+    ]
+    state = store(config)
+    state.save(run)
+    (state.path(run.run_id).parent / name).write_bytes(raw + (b" " if replace_file else b""))
+    view = served.client.get(f"/api/runs/{run.run_id}").json()["gpu_device"]
+    assert view == {"sha256": digest, "capture": None if replace_file else evidence}
+
+
 def test_exports_run_evidence_as_plain_text(config: Path, served: Served) -> None:
     run = saved(config)
     reply = served.client.get(f"/api/runs/{run.run_id}/report")

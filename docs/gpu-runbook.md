@@ -65,6 +65,19 @@ each captured turn, its tool arguments, and which requests were flagged.
 The UI checks the transcript against the SHA-256 named by the current run
 check before displaying it.
 
+On a dedicated rental, set `gpu_test.capture_device_evidence: true` to capture
+power limits, ECC mode, and MIG mode before and after serving. The GPU test
+also records a bounded host trace of ioctl request numbers on NVIDIA core
+character devices in the workload cgroup. It requires a working bpftrace
+kernel probe and verifies it with a read-only `nvidia-smi` startup query.
+The **GPU test** screen shows the snapshots and the trace. Changed settings
+or incomplete capture fail the GPU test.
+
+The trace records device minor numbers, process IDs, and request codes.
+It does not decode NVML functions, request arguments, or return values.
+The before/after snapshots can miss transient changes, and the trace does
+not cover dynamically assigned NVIDIA device majors. [NVIDIA SMI reference](https://docs.nvidia.com/deploy/nvidia-smi/) [bpftrace kernel struct tracing](https://bpftrace.org/tutorial-one-liners)
+
 Use a rented GPU provider for untrusted models. Each attempt, including a retry
 of the same run, provisions a fresh VM. Lazaret requests its destruction even if
 the test fails. Check the teardown result and remove the VM manually if provider

@@ -71,6 +71,8 @@ gpu_test:
   detonate_remote_code: false
   # Optional native tool-call probe. Select the parser for the pinned image and model.
   agent_probes: false
+  # Capture before/after GPU settings and NVIDIA core-device ioctl requests on a dedicated rental.
+  capture_device_evidence: false
   # agent_tool_parser: hermes
   # Optional known-good executable baseline for the exact digest-pinned image.
   # program_baseline:
