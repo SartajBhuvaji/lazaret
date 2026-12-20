@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.86.0] - 2026-12-20
+
 ### Added
 
 - Capture GPU state changes and NVIDIA device ioctl requests on dedicated rentals and display the verified evidence in the run UI.
