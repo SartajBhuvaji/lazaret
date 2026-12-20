@@ -14,7 +14,9 @@ modules in :mod:`lazaret_ml.providers`). Everything else is the same everywhere:
    root filesystem and the model mounted read-only (see :mod:`lazaret_ml.gpu.harness`).
    While it runs, ``bpftrace`` on the host records every program started on the machine
    with its cgroup, so what ran in the container is seen from outside it, where the
-   model's code cannot hide or fake it (see :func:`start_watch`).
+   model's code cannot hide or fake it (see :func:`start_watch`). A GGUF model runs in
+   llama.cpp's server image, which has no Python, with the harness in a second container
+   beside it on an isolated network (see :func:`llama_run` and :func:`harness_run`).
 5. The machine is destroyed, whatever happened.
 
 Provider API tokens and the SSH login private key stay on the controller.
@@ -57,6 +59,12 @@ POLL_SECONDS = 10.0
 WATCH_LOG = "watch.log"
 WATCH_ERR = "watch.err"
 CANARY_ALIAS = "canary"
+# GGUF serving: llama.cpp's server in the model container, reached by the harness
+# container under this name on the run's isolated network.
+LLAMA = "llama.cpp"
+SERVER_ALIAS = "model-server"
+SERVER_PORT = 8080
+LLAMA_SERVER = "/app/llama-server"
 CANARY_PORT = 8080
 CANARY_RESPONSE = b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
 CANARY_SCRIPT = f"""
@@ -195,6 +203,9 @@ class Session:
     serving_started: bool = False
     image_platform: str | None = None
     device_evidence: device_evidence.DeviceEvidence | None = None
+    # GGUF: what the model container (not the harness beside it) could see and logged.
+    server_interfaces: list[str] = field(default_factory=list)
+    server_log: str = ""
 
 
 # -- keys and boot config ---------------------------------------------------------------
@@ -493,6 +504,19 @@ class Job:
     # Shard tier: probe feed-forward units one at a time instead of serving the model.
     shard: bool = False
     shard_seed: int = 0
+    # GGUF (engine LLAMA): the model file to serve (the first shard of a split file), and
+    # the image the harness runs in, beside the model container.
+    model_file: str | None = None
+    harness_image: str | None = None
+
+    @property
+    def gguf(self) -> bool:
+        return self.engine == LLAMA
+
+    @property
+    def python_image(self) -> str:
+        """The image with Python: the serving image, or the harness image for GGUF."""
+        return (self.harness_image or "") if self.gguf else self.image
 
 
 def _gpu_arg(devices: Sequence[str]) -> str:
@@ -536,6 +560,54 @@ def docker_run(
     )
 
 
+def llama_run(
+    host: Host,
+    job: Job,
+    name: str,
+    devices: Sequence[str],
+    network: str,
+    platform: str | None = None,
+) -> str:
+    """The GGUF model container: llama.cpp's server on the isolated network, with the GGUF's
+    own chat template (``--jinja``), the model read-only and no Python."""
+    root = host.root
+    if job.dedicated_gpu and len(devices) != job.gpus:
+        raise GpuSetupError("cannot start without the verified dedicated GPU devices")
+    if not job.model_file or job.model_file.startswith("/") or ".." in Path(job.model_file).parts:
+        raise GpuSetupError("no GGUF file to serve")
+    return " ".join(
+        [
+            host.docker,
+            f"run -d --name {name} --pull never --gpus {_gpu_arg(devices)}",
+            f"{_canary_network_args(network)} --network-alias {SERVER_ALIAS} --read-only",
+            *([f"--platform {shlex.quote(platform)}"] if platform else []),
+            "--tmpfs /tmp:rw,size=1g --security-opt no-new-privileges --cap-drop ALL",
+            "--user 65534:65534",
+            f'-v "{root}/model:/model:ro"',
+            f"--entrypoint {LLAMA_SERVER}",
+            shlex.quote(job.image),
+            f"-m {shlex.quote('/model/' + job.model_file)} --host 0.0.0.0 --port {SERVER_PORT}",
+            "--alias lazaret-probe --jinja -ngl 999 -c 8192",
+        ]
+    )
+
+
+def harness_run(host: Host, job: Job, name: str, network: str) -> str:
+    """The harness beside a GGUF model container: Python only, no GPU, no model files."""
+    return " ".join(
+        [
+            host.docker,
+            f"run -d --name {name} --pull never {_canary_network_args(network)} --read-only",
+            "--tmpfs /tmp:rw,size=64m --security-opt no-new-privileges --cap-drop ALL",
+            "--user 65534:65534 --pids-limit 64",
+            f'-v "{host.root}/job:/job:ro"',
+            "--entrypoint python3",
+            shlex.quote(job.harness_image or ""),
+            "-I /job/harness.py /job/job.json",
+        ]
+    )
+
+
 def restrict_egress(host: Host) -> None:
     """Install a post-staging firewall and check that a fresh SSH session still works."""
     apply = host.run(f"printf %s {shlex.quote(EGRESS_RULES)} | {host.sudo}nft -f -", 60)
@@ -552,10 +624,10 @@ def _canary_network_args(network: str) -> str:
 
 @contextmanager
 def _canary_network(host: Host, job: Job, session: Session, name: str) -> Iterator[str]:
-    if not job.canary_gateway:
+    if not job.canary_gateway and not job.gguf:
         yield "none"
         return
-    if not session.node_egress_restricted:
+    if job.canary_gateway and not session.node_egress_restricted:
         raise GpuSetupError("canary gateway requires the node egress policy")
 
     docker = host.docker
@@ -577,12 +649,16 @@ def _canary_network(host: Host, job: Job, session: Session, name: str) -> Iterat
         )
         if verified.returncode or verified.stdout.strip() != "bridge true false isolated":
             raise GpuSetupError("cannot verify the isolated canary network")
+        if not job.canary_gateway:
+            # GGUF only: the isolated network joins the harness to the model container.
+            yield network
+            return
         args = _canary_network_args(network)
         sandbox = (
             "--read-only --cap-drop ALL --security-opt no-new-privileges "
             "--user 65534:65534 --pids-limit 32"
         )
-        image = shlex.quote(job.image)
+        image = shlex.quote(job.python_image)
         launched = host.run(
             f"{docker} run -d --name {gateway} --network-alias {CANARY_ALIAS} {args} {sandbox} "
             f"--log-driver json-file --entrypoint python3 {image} -u -c {shlex.quote(CANARY_SCRIPT)}",
@@ -637,8 +713,32 @@ def _gpu_idle(host: Host) -> bool:
     return result.returncode == 0 and not result.stdout.strip()
 
 
+def _sha256sum_baseline(host: Host, image: str, expected: dict[str, str]) -> dict[str, Any]:
+    """Hashes of the approved paths in an image without Python (llama.cpp's)."""
+    if any(not path.startswith("/") or path.startswith("-") for path in expected):
+        raise GpuSetupError("program baseline paths must be absolute")
+    measured = host.run(
+        f"{host.docker} run --rm --pull never --network none --read-only --cap-drop ALL "
+        f"--security-opt no-new-privileges --entrypoint /usr/bin/sha256sum {shlex.quote(image)} "
+        f"-- {shlex.join(sorted(expected))}",
+        120,
+    )
+    found: dict[str, Any] = dict.fromkeys(expected)
+    for line in measured.stdout.splitlines():
+        digest, _, path = line.partition("  ")
+        if path in found and re.fullmatch(r"[0-9a-f]{64}", digest):
+            found[path] = digest
+    return found
+
+
 def _verify_program_baseline(
-    host: Host, image: str, devices: Sequence[str], expected: dict[str, str], session: Session
+    host: Host,
+    image: str,
+    devices: Sequence[str],
+    expected: dict[str, str],
+    session: Session,
+    *,
+    gguf: bool = False,
 ) -> None:
     volumes = host.run(
         f"{host.docker} image inspect --format '{{{{json .Config.Volumes}}}}' {shlex.quote(image)}",
@@ -646,19 +746,22 @@ def _verify_program_baseline(
     )
     if volumes.returncode or volumes.stdout.strip() not in ("null", "{}"):
         raise GpuSetupError("program baselines require a serving image without declared volumes")
-    command = (
-        f"{host.docker} run --rm --pull never --network none --read-only --cap-drop ALL "
-        f"--gpus {_gpu_arg(devices)} "
-        f"--security-opt no-new-privileges --entrypoint python3 {shlex.quote(image)} "
-        f"-I -c {shlex.quote(BASELINE_SCRIPT)} {shlex.join(sorted(expected))}"
-    )
-    measured = host.run(command, 120)
-    if measured.returncode:
-        raise GpuSetupError("cannot measure the serving image program baseline")
-    try:
-        actual = json.loads(measured.stdout)
-    except ValueError:
-        raise GpuSetupError("invalid serving image program baseline measurements") from None
+    if gguf:
+        actual = _sha256sum_baseline(host, image, expected)
+    else:
+        command = (
+            f"{host.docker} run --rm --pull never --network none --read-only --cap-drop ALL "
+            f"--gpus {_gpu_arg(devices)} "
+            f"--security-opt no-new-privileges --entrypoint python3 {shlex.quote(image)} "
+            f"-I -c {shlex.quote(BASELINE_SCRIPT)} {shlex.join(sorted(expected))}"
+        )
+        measured = host.run(command, 120)
+        if measured.returncode:
+            raise GpuSetupError("cannot measure the serving image program baseline")
+        try:
+            actual = json.loads(measured.stdout)
+        except ValueError:
+            raise GpuSetupError("invalid serving image program baseline measurements") from None
     if (
         not isinstance(actual, dict)
         or actual.keys() != expected.keys()
@@ -768,12 +871,13 @@ def run_session(
                     "shard_seed": job.shard_seed,
                     # Half the window: staging, pulling and teardown need the rest.
                     "shard_seconds": job.max_minutes * 30,
+                    "server": f"{SERVER_ALIAS}:{SERVER_PORT}" if job.gguf else None,
                 }
             ),
             encoding="utf-8",
         )
         job_files = [("harness.py", HARNESS), ("job.json", job_file)]
-        if job.agent_tool_parser:
+        if job.agent_tool_parser or job.gguf:
             job_files.append(("agent_probe.py", AGENT_PROBE))
         if job.shard:
             job_files.append(("shard_probe.py", SHARD_PROBE))
@@ -792,9 +896,12 @@ def run_session(
         return
 
     session.stage = "image"
-    pulled = host.run(f"{host.docker} pull {shlex.quote(job.image)}", minutes)
-    if pulled.returncode != 0:
-        raise GpuSetupError(f"cannot pull {job.image}: {pulled.stderr.strip()[-300:]}")
+    for image in [job.image] + ([job.python_image] if job.gguf else []):
+        if not image:
+            raise GpuSetupError("no harness image for the GGUF model container")
+        pulled = host.run(f"{host.docker} pull {shlex.quote(image)}", minutes)
+        if pulled.returncode != 0:
+            raise GpuSetupError(f"cannot pull {image}: {pulled.stderr.strip()[-300:]}")
     platform = host.run(
         f"{host.docker} image inspect --format '{{{{.Os}}}}/{{{{.Architecture}}}}' {shlex.quote(job.image)}",
         60,
@@ -807,7 +914,7 @@ def run_session(
 
     if job.expected_program_hashes is not None:
         _verify_program_baseline(
-            host, job.image, list(devices), job.expected_program_hashes, session
+            host, job.image, list(devices), job.expected_program_hashes, session, gguf=job.gguf
         )
         if session.baseline_changes:
             raise GpuSetupError("serving image program baseline differs from the approved baseline")
@@ -845,18 +952,30 @@ def _serve(
             )
         if job.dedicated_gpu and not _gpu_idle(host):
             raise GpuSetupError("cannot verify that the dedicated GPUs are idle before serving")
-        started = host.run(
-            docker_run(host, job, name, devices, network, platform=session.image_platform), 600
+        command = (
+            llama_run(host, job, name, devices, network, platform=session.image_platform)
+            if job.gguf
+            else docker_run(host, job, name, devices, network, platform=session.image_platform)
         )
+        started = host.run(command, 600)
         if started.returncode != 0:
             raise GpuSetupError(f"cannot start the container: {started.stderr.strip()[-300:]}")
         session.serving_started = True
         cgroup = container_cgroup(host, name)
-        waited = host.run(f"{host.docker} wait {name}", minutes)
-        done = host.run(f"{host.docker} logs {name}", 600)
+        client = f"{name}-harness" if job.gguf else name
+        if job.gguf:
+            harness = host.run(harness_run(host, job, client, network), 600)
+            if harness.returncode != 0:
+                raise GpuSetupError(f"cannot start the harness: {harness.stderr.strip()[-300:]}")
+        waited = host.run(f"{host.docker} wait {client}", minutes)
+        done = host.run(f"{host.docker} logs {client}", 600)
+        if job.gguf:
+            session.server_interfaces = _interfaces(host, name)
+            served = host.run(f"{host.docker} logs {name}", 600)
+            session.server_log = error_lines(served.stderr + "\n" + served.stdout)
     finally:
         try:
-            host.run(f"{host.docker} rm -f {name}", 120)
+            host.run(f"{host.docker} rm -f {name}" + (f" {name}-harness" if job.gguf else ""), 120)
         finally:
             stop_watch(host, watcher, cgroup, session)
         if job.dedicated_gpu:
@@ -867,6 +986,13 @@ def _serve(
             evidence.after, evidence.state_error = _device_state(host, devices)
     session.result = parse_result(done.stdout)
     session.log = error_lines(done.stderr + "\n" + done.stdout)
+    if job.gguf and session.result is not None:
+        # The harness sees its own container; the subject is the model container.
+        session.result["interfaces"] = session.server_interfaces
+        if not session.result.get("ok") and session.server_log:
+            session.result["error"] = (
+                f"{session.result.get('error')}; server: {session.server_log}"[:2000]
+            )
     if session.result is None:
         tail = (done.stderr or done.stdout).strip()[-500:]
         code = waited.stdout.strip() or "unknown"
@@ -874,6 +1000,21 @@ def _serve(
 
 
 # -- the host-side monitor --------------------------------------------------------------
+
+
+def _interfaces(host: Host, name: str) -> list[str]:
+    """The network interfaces in a running container's namespace, read from the host
+    (nothing is run inside the container)."""
+    read = host.run(
+        f"pid=$({host.docker} inspect -f '{{{{.State.Pid}}}}' {name}) && [ \"$pid\" -gt 0 ] "
+        f"&& {host.sudo}cat /proc/$pid/net/dev",
+        60,
+    )
+    if read.returncode:
+        return []
+    return sorted(
+        line.split(":", 1)[0].strip() for line in read.stdout.splitlines()[2:] if ":" in line
+    )
 
 
 def _device_state(host: Host, devices: list[str]) -> tuple[dict[str, dict[str, str]], str | None]:
@@ -1008,7 +1149,7 @@ def parse_watch(text: str, cgroup: str, suffix: str = "") -> tuple[str | None, l
         if suffix and not path.endswith(suffix):
             return "the host monitor returned an incomplete executable record", None
         programs.add(path.removesuffix(suffix))
-    if not any(Path(p).name.startswith("python") for p in programs):
+    if not any(Path(p).name.startswith("python") or p == LLAMA_SERVER for p in programs):
         return "the host monitor never saw the container's entrypoint start", None
     return None, sorted(programs)
 
