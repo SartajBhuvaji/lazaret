@@ -93,7 +93,8 @@ count, and isolation on a dedicated rental with restricted node egress, a
 read-only container root and dropped capabilities. Choose `network: none` to
 require a network-disabled test. Choose `canary` to also accept an isolated
 canary network. Set `trust_remote_code: true` only if the intended deployment
-enables remote code too. Older bundles without this evidence need a new GPU test and
+enables remote code too. Set `tool_call_parser` to the parser your deployment
+uses if the GPU test ran the native tool probe. Older bundles without this evidence need a new GPU test and
 publication to meet the policy.
 
 Verification compares the deployment settings you supply with the signed

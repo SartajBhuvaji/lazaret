@@ -42,6 +42,7 @@ from typing import IO, Any, Protocol
 from lazaret_ml.sandbox.docker import Completed, Runner
 
 HARNESS = Path(__file__).with_name("harness.py")
+AGENT_PROBE = Path(__file__).with_name("agent_probe.py")
 MARKER = "LAZARET_RESULT "
 READY_FILE = "/var/lib/lazaret-ready"
 # The container's writable scratch space, for caches and compiled kernels.
@@ -477,6 +478,7 @@ class Job:
     canary_gateway: bool = False
     expected_program_hashes: dict[str, str] | None = None
     trust_remote_code: bool = False
+    agent_tool_parser: str | None = None
 
 
 def _gpu_arg(devices: Sequence[str]) -> str:
@@ -698,6 +700,13 @@ def run_session(
         raise GpuSetupError(
             "model remote code requires a dedicated rental, egress policy and baseline"
         )
+    if job.agent_tool_parser and (
+        session.teardown is None
+        or isinstance(host, LocalHost)
+        or not job.dedicated_gpu
+        or not job.restrict_node_egress
+    ):
+        raise GpuSetupError("native tool probes require a dedicated rental with restricted egress")
     devices: dict[str, str] = {}
     if job.dedicated_gpu:
         devices = _dedicated_devices(host, job.gpus)
@@ -722,11 +731,16 @@ def run_session(
                     "max_tokens": job.max_tokens,
                     "gpus": job.gpus,
                     "trust_remote_code": job.trust_remote_code,
+                    "agent_tool_parser": job.agent_tool_parser,
+                    "max_minutes": job.max_minutes,
                 }
             ),
             encoding="utf-8",
         )
-        host.upload([("harness.py", HARNESS), ("job.json", job_file)], f"{root}/job", 600)
+        job_files = [("harness.py", HARNESS), ("job.json", job_file)]
+        if job.agent_tool_parser:
+            job_files.append(("agent_probe.py", AGENT_PROBE))
+        host.upload(job_files, f"{root}/job", 600)
     listed = host.run(f'cd "{root}/model" && find . -type f -print0 | xargs -0r sha256sum', 1800)
     if listed.returncode != 0:
         raise GpuSetupError(f"cannot hash the uploaded files: {listed.stderr.strip()[-200:]}")
@@ -781,8 +795,12 @@ def _serve(
     watcher = start_watch(host, session)
     cgroup: str | None = None
     try:
-        if job.expected_program_hashes is not None and (watcher is None or session.watch_error):
-            raise GpuSetupError("program baseline requires a working host executable monitor")
+        if (job.expected_program_hashes is not None or job.agent_tool_parser) and (
+            watcher is None or session.watch_error
+        ):
+            raise GpuSetupError(
+                "native probes and program baselines require a working host monitor"
+            )
         if job.dedicated_gpu and not _gpu_idle(host):
             raise GpuSetupError("cannot verify that the dedicated GPUs are idle before serving")
         started = host.run(

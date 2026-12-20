@@ -289,12 +289,24 @@ class GpuTestConfig(_Strict):
     trusted_local_revisions: list[str] = Field(default_factory=list)
     program_baseline: GpuProgramBaseline | None = None
     detonate_remote_code: bool = False
+    agent_probes: bool = False
+    agent_tool_parser: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
     digitalocean: DigitalOceanGpu = DigitalOceanGpu()
     lambda_cloud: LambdaGpu = LambdaGpu()
     aws: AwsGpu = AwsGpu()
 
     @model_validator(mode="after")
     def _pinned(self) -> GpuTestConfig:
+        if self.agent_probes and (
+            self.provider in ("none", "local")
+            or not self.restrict_node_egress
+            or not self.dedicated_gpu
+            or not self.agent_tool_parser
+        ):
+            raise ValueError(
+                "gpu_test.agent_probes requires a dedicated GPU rental, restricted node egress "
+                "and an agent_tool_parser"
+            )
         if self.detonate_remote_code:
             if self.provider in ("none", "local"):
                 raise ValueError("gpu_test.detonate_remote_code requires a rented GPU node")

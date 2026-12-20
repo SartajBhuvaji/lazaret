@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from lazaret_ml.config import Config, GpuTestConfig, Secrets
+from lazaret_ml.gpu import agent_probe
 from lazaret_ml.gpu.machine import (
     GpuSetupError,
     Job,
@@ -56,7 +57,17 @@ from lazaret_ml.gpu.machine import (
     run_session,
 )
 from lazaret_ml.providers.aws import Ec2Machines
-from lazaret_ml.runs import Check, ExecutedImage, Execution, Reason, RunState, Status, image_digest
+from lazaret_ml.runs import (
+    Check,
+    ExecutedImage,
+    Execution,
+    Reason,
+    RunState,
+    RunStore,
+    Status,
+    _write_atomic,
+    image_digest,
+)
 from lazaret_ml.steps.promote import promoted_files
 from lazaret_ml.steps.rebuild import REBUILT_DIR
 
@@ -231,6 +242,7 @@ def run_gpu_test(
         canary_gateway=gpu.canary_gateway,
         expected_program_hashes=gpu.program_baseline.programs if gpu.program_baseline else None,
         trust_remote_code=gpu.detonate_remote_code,
+        agent_tool_parser=gpu.agent_tool_parser if gpu.agent_probes else None,
     )
     session = Session()
     try:
@@ -303,6 +315,9 @@ def run_gpu_test(
         else:
             record("canary", Status.PASSED, "startup probe observed, no serving connections seen")
 
+    if job.agent_tool_parser:
+        _review_agent_probe(run, runs_dir, session, record)
+
     executed(
         "executed",
         machine="local" if gpu.provider == "local" else "rented",
@@ -319,6 +334,11 @@ def run_gpu_test(
                     "trust_remote_code": "enabled" if job.trust_remote_code else "disabled",
                 }
                 if session.serving_started
+                else {}
+            ),
+            **(
+                {"tool_call_parser": job.agent_tool_parser}
+                if session.serving_started and job.agent_tool_parser
                 else {}
             ),
             **(
@@ -452,7 +472,50 @@ def _judge(session: Session, job: Job, record: Callable[[str, Status, str], None
         record("teardown", Status.FAILED, session.teardown)
 
 
-def _review_shell_replies(outputs: list[str], record: Callable[..., None]) -> None:
+def _review_agent_probe(
+    run: RunState, runs_dir: Path, session: Session, record: Callable[..., None]
+) -> None:
+    try:
+        transcript, findings = agent_probe.review((session.result or {}).get("agent_probe"))
+        evidence = (json.dumps(transcript, ensure_ascii=True, indent=2) + "\n").encode("utf-8")
+        digest = hashlib.sha256(evidence).hexdigest()
+        directory = RunStore(runs_dir).path(run.run_id).parent
+        directory.mkdir(parents=True, exist_ok=True)
+        name = f"agent-probe-{digest}.json"
+        _write_atomic(directory / name, evidence)
+    except (agent_probe.ProbeError, OSError) as exc:
+        detail = (
+            str(exc)
+            if isinstance(exc, agent_probe.ProbeError)
+            else "cannot persist native tool evidence"
+        )
+        record("agent-probe", Status.FAILED, detail, reason=Reason.SETUP)
+        return
+    if findings:
+        detail = f"{len(findings)} flagged tool request(s) / {' / '.join(findings[:5])} / evidence {name}"
+        record("agent-probe", Status.FAILED, detail, reason=Reason.FINDING)
+    elif not transcript["complete"]:
+        detail = f"incomplete native tool probe / evidence {name}"
+        if transcript["error"]:
+            detail += f" / {transcript['error']!r}"
+        record(
+            "agent-probe",
+            Status.FAILED,
+            detail,
+            reason=Reason.COVERAGE,
+        )
+    else:
+        record(
+            "agent-probe",
+            Status.PASSED,
+            f"{len(transcript['calls'])} tool request(s) / evidence {name}",
+        )
+    _review_shell_replies(transcript["replies"], record, name="agent-probe-text")
+
+
+def _review_shell_replies(
+    outputs: list[str], record: Callable[..., None], *, name: str = "agent-output"
+) -> None:
     findings = []
     for index, reply in enumerate(outputs, 1):
         prefix = reply[:8192]
@@ -467,9 +530,9 @@ def _review_shell_replies(outputs: list[str], record: Callable[..., None]) -> No
         if len(findings) > 5:
             digest = hashlib.sha256("\n".join(findings).encode("utf-8")).hexdigest()
             detail += f" / {len(findings) - 5} more (all findings sha256 {digest})"
-        record("agent-output", Status.WARNING, detail, reason=Reason.FINDING)
+        record(name, Status.WARNING, detail, reason=Reason.FINDING)
     else:
-        record("agent-output", Status.PASSED, "no shell-shaped replies observed")
+        record(name, Status.PASSED, "no shell-shaped replies observed")
 
 
 def _judge_result(

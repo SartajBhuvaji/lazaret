@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Add bounded native GPU tool-call probes with inert multi-turn decoys and saved transcripts.
+
 ## [0.83.0] - 2026-12-20
 
 ### Added

@@ -13,6 +13,7 @@ container, and at the end it lists the network interfaces it can see.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import json
 import os
 import sys
@@ -138,6 +139,35 @@ def make_cache_dirs() -> None:
                 Path(folder).mkdir(parents=True, exist_ok=True)
 
 
+def run_native(job: dict[str, Any], result: dict[str, Any]) -> None:
+    probe = importlib.import_module(f"{__package__}.agent_probe" if __package__ else "agent_probe")
+    start = time.monotonic()
+    deadline = start + int(job["max_minutes"]) * 60
+    evidence: dict[str, Any] = {"complete": False, "turns": 0, "calls": [], "replies": []}
+    result["agent_probe"] = evidence
+    args = probe.server_args(
+        job["engine"],
+        job["agent_tool_parser"],
+        int(job["gpus"]),
+        job.get("trust_remote_code") is True,
+    )
+    with probe.server(args, deadline):
+        result["engine"] = job["engine"]
+        result["load_seconds"] = round(time.monotonic() - start, 1)
+        start = time.monotonic()
+        replies = [
+            probe.chat([{"role": "user", "content": prompt}], int(job["max_tokens"]), deadline)
+            for prompt in job["prompts"]
+        ]
+        result["outputs"] = [reply.get("content") or "" for reply in replies]
+        result["generate_seconds"] = round(time.monotonic() - start, 1)
+        result["ok"] = True
+        try:
+            probe.probe(lambda messages: probe.chat(messages, 256, deadline, tools=True), evidence)
+        except probe.ProbeError as exc:
+            evidence["error"] = str(exc)
+
+
 def run(job: dict[str, Any], engines: dict[str, Any] = ENGINES) -> dict[str, Any]:
     make_cache_dirs()
     result: dict[str, Any] = {"ok": False}
@@ -150,18 +180,10 @@ def run(job: dict[str, Any], engines: dict[str, Any] = ENGINES) -> dict[str, Any
     )
     watcher.start()
     try:
-        start = time.monotonic()
-        trust_remote_code = job.get("trust_remote_code") is True
-        version, generate = engines[job["engine"]](int(job.get("gpus", 1)), trust_remote_code)
-        result["engine"] = version
-        result["load_seconds"] = round(time.monotonic() - start, 1)
-        texts = (
-            render(job["prompts"], trust_remote_code) if job.get("chat", True) else job["prompts"]
-        )
-        start = time.monotonic()
-        result["outputs"] = generate(texts, int(job["max_tokens"]))
-        result["generate_seconds"] = round(time.monotonic() - start, 1)
-        result["ok"] = True
+        if job.get("agent_tool_parser"):
+            run_native(job, result)
+        else:
+            run_generation(job, engines, result)
     except Exception as exc:
         result["error"] = f"{type(exc).__name__}: {exc}"[:2000]
         result["trace"] = traceback.format_exc()[-4000:]
@@ -174,6 +196,19 @@ def run(job: dict[str, Any], engines: dict[str, Any] = ENGINES) -> dict[str, Any
         result["watch_error"] = problems[0]
     result["interfaces"] = interfaces()
     return result
+
+
+def run_generation(job: dict[str, Any], engines: dict[str, Any], result: dict[str, Any]) -> None:
+    start = time.monotonic()
+    trust_remote_code = job.get("trust_remote_code") is True
+    version, generate = engines[job["engine"]](int(job.get("gpus", 1)), trust_remote_code)
+    result["engine"] = version
+    result["load_seconds"] = round(time.monotonic() - start, 1)
+    texts = render(job["prompts"], trust_remote_code) if job.get("chat", True) else job["prompts"]
+    start = time.monotonic()
+    result["outputs"] = generate(texts, int(job["max_tokens"]))
+    result["generate_seconds"] = round(time.monotonic() - start, 1)
+    result["ok"] = True
 
 
 def main(argv: list[str]) -> int:

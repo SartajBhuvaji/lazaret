@@ -69,6 +69,9 @@ gpu_test:
   canary_gateway: false
   # Exercise model-supplied Python on a dedicated GPU rental with restricted egress and a baseline.
   detonate_remote_code: false
+  # Optional native tool-call probe. Select the parser for the pinned image and model.
+  agent_probes: false
+  # agent_tool_parser: hermes
   # Optional known-good executable baseline for the exact digest-pinned image.
   # program_baseline:
   #   image: registry.example.org/serving@sha256:<image-digest>
