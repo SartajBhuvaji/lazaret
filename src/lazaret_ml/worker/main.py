@@ -47,7 +47,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from lazaret_ml.formats import architecture, data_files, headers, modelopt, onnx_file
+from lazaret_ml.formats import architecture, data_files, gguf_file, headers, modelopt, onnx_file
 from lazaret_ml.formats.tensors import TensorError
 from lazaret_ml.worker import (
     anomalies,
@@ -462,6 +462,7 @@ def main(argv: list[str] | None = None) -> int:
                     job["base"],
                     job.get("onnx"),
                     job.get("external"),
+                    job.get("gguf"),
                 ),
             }
         except (
@@ -470,6 +471,7 @@ def main(argv: list[str] | None = None) -> int:
             TensorError,
             headers.HeaderError,
             onnx_file.OnnxError,
+            gguf_file.GgufError,
             OverflowError,
         ) as exc:
             output = {"task": task, "ok": False, "error": str(exc)[:500]}

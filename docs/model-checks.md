@@ -134,7 +134,8 @@ container with quarantine read-only. Then `base/` is deleted.
   is a review heuristic. It can flag legitimate low-rank updates.
 - When the diff cannot apply, the step records "not applicable" and why, as a warning that
   needs sign-off. That covers: no base model named, several (a merge), a base that is
-  missing, unreadable or not trusted by policy, GGUF or pickle weights, PEFT adapters, pre-quantised weights, and
+  missing, unreadable or not trusted by policy, pickle weights, PEFT adapters, pre-quantised
+  safetensors weights (GPTQ, AWQ and the like), a base that is itself quantised, and
   bases over `weight_diff.max_base_gb` (80 by default). Leaving `base_model` out of a card
   therefore does not skip the diff quietly.
 
@@ -156,6 +157,33 @@ container with quarantine read-only. Then `base/` is deleted.
   mistaken for a NaN.
 - "Identical to the base" is said only when the two hold the same complete set of
   tensors, every one compared, with the same dtype, and unchanged.
+
+### GGUF models
+
+A GGUF model is compared with its base the same way, after three steps that put its
+tensors in the base's terms:
+
+- Names are mapped from llama.cpp's (`blk.3.ffn_down.weight`) to Hugging Face's
+  (`model.layers.3.mlp.down_proj.weight`) for the `llama` (including Mistral), `qwen2` and
+  `qwen3` GGUF architectures. llama.cpp's converter reorders the query and key rows of
+  `llama` models per attention head, so the base's rows are read in that order.
+- Quantised blocks are dequantised with the pinned `gguf` package, for Q4_0, Q4_1, Q5_0,
+  Q5_1, Q8_0, Q2_K to Q6_K, IQ4_NL and IQ4_XS. The tests check its decoding of each of these
+  against line-by-line translations of llama.cpp's `dequantize_row_*`.
+- A quantised model differs from its base everywhere by quantisation error, larger for
+  coarser types. Each tensor is compared with the same tensor of the same quantisation
+  type in other layers, so the 5-times-the-median and concentration rules above apply to
+  the change above that noise floor. The absolute 50% concentration rule applies as it is.
+  A rank-one edit planted in the quantised weights stays visible.
+
+The `gguf` check lists what was not compared, as coverage gaps that need sign-off:
+tensors with no Hugging Face name (such as `rope_freqs.weight`), tensors of types not
+listed above, and every tensor of an architecture with no name map. A split GGUF file is
+one model. Without a base to compare with, `gguf` is "not compared", like the rest of the
+diff.
+
+This catches targeted edits that survive quantisation. It does not catch a change spread
+thinly below the noise floor, and it covers only what the name map covers.
 
 These are heuristics with fixed thresholds. They catch a model that is not what it
 claims, and narrow edits like the ones above; they are not backdoor detection, and do not

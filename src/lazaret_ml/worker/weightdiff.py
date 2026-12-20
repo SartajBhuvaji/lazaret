@@ -50,6 +50,8 @@ class Entry:
     offset: int
     nbytes: int
     inline: bytes | None = None
+    # Read the rows (first dimension) in this order instead of as stored.
+    row_order: tuple[int, ...] | None = None
 
 
 def index(folder: Path, files: list[str]) -> dict[str, Entry]:
@@ -80,8 +82,17 @@ def index(folder: Path, files: list[str]) -> dict[str, Entry]:
 def float_chunks(
     entry: Entry, *, update: Callable[[bytes], None] | None = None
 ) -> Iterator[np.ndarray[Any, np.dtype[np.float64]]]:
-    """The tensor's values as float64, CHUNK_ITEMS at a time."""
+    """The tensor's values as float64, CHUNK_ITEMS at a time. Quantised GGUF blocks are
+    dequantised (see :mod:`lazaret_ml.worker.gguf_values`)."""
+    if entry.dtype not in FLOATS:
+        from lazaret_ml.worker import gguf_values
+
+        yield from gguf_values.chunks(entry, update)
+        return
     size = FLOATS[entry.dtype]
+    if entry.row_order is not None:
+        yield from _reordered(entry, size)
+        return
     if entry.inline is not None:
         if update is not None:
             update(entry.inline)
@@ -100,6 +111,20 @@ def float_chunks(
                 update(raw)
             yield _decode(raw, entry.dtype)
             done += count
+
+
+def _reordered(entry: Entry, size: int) -> Iterator[np.ndarray[Any, np.dtype[np.float64]]]:
+    order = np.asarray(entry.row_order, dtype=np.int64)
+    rows = entry.shape[0]
+    if sorted(order.tolist()) != list(range(rows)) or entry.nbytes % rows:
+        raise TensorError("invalid row order")
+    width = entry.nbytes // rows
+    table = np.memmap(
+        entry.path, dtype=np.uint8, mode="r", offset=entry.offset, shape=(rows, width)
+    )
+    step = max(1, CHUNK_ITEMS * size // max(width, 1))
+    for start in range(0, rows, step):
+        yield _decode(table[order[start : start + step]].tobytes(), entry.dtype)
 
 
 def _decode(raw: bytes, dtype: str) -> np.ndarray[Any, np.dtype[np.float64]]:
@@ -258,19 +283,27 @@ def compare(
     base_files: list[str],
     onnx: list[str] | None = None,
     external: list[str] | None = None,
+    gguf: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     theirs = index(base, base_files)
-    if not onnx:
+    if not onnx and not gguf:
         return _compare(index(candidate, candidate_files), theirs)
     variants = {}
-    for rel in onnx:
+    for label, files in (gguf or {}).items():
+        variants[label] = _gguf_variant(candidate, files, theirs)
+    for rel in onnx or []:
         ours, omitted = _onnx_index(candidate, rel, external or [])
         variants[rel] = {**_compare(ours, theirs), "omitted": omitted}
     primary = _compare(index(candidate, candidate_files), theirs) if candidate_files else {}
     return {"ok": True, "primary": primary, "variants": variants}
 
 
-def _compare(ours: dict[str, Entry], theirs: dict[str, Entry]) -> dict[str, Any]:
+def _compare(
+    ours: dict[str, Entry], theirs: dict[str, Entry], quantised: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """``quantised``: candidate tensors stored in GGUF blocks, read as their dequantised
+    values. Their dtype differs from the base's by design, so it is not reported."""
+    quantised = quantised or {}
     tensors: dict[str, list[float | int | None]] = {}
     shape_differs: dict[str, list[list[int]]] = {}
     dtype_differs: dict[str, list[str]] = {}
@@ -278,7 +311,7 @@ def _compare(ours: dict[str, Entry], theirs: dict[str, Entry]) -> dict[str, Any]
     zero_norm: list[str] = []
     other_same: list[str] = []
     other_changed: list[str] = []
-    not_float = sorted(n for n, e in ours.items() if e.dtype not in FLOATS)
+    not_float = sorted(n for n, e in ours.items() if e.dtype not in FLOATS and n not in quantised)
     # Bytes meaningfully compared, on each side in its own dtype: float tensors whose
     # values were read and are finite, and other tensors whose bytes are equal.
     compared_bytes = compared_base_bytes = 0
@@ -287,7 +320,7 @@ def _compare(ours: dict[str, Entry], theirs: dict[str, Entry]) -> dict[str, Any]
         if a.shape != b.shape:
             shape_differs[name] = [list(a.shape), list(b.shape)]
             continue
-        if a.dtype not in FLOATS or b.dtype not in FLOATS:
+        if (a.dtype not in FLOATS and name not in quantised) or b.dtype not in FLOATS:
             # Not values this worker can read: equal only if the bytes and dtype are.
             same = a.dtype == b.dtype and same_bytes(a, b)
             (other_same if same else other_changed).append(name)
@@ -297,7 +330,7 @@ def _compare(ours: dict[str, Entry], theirs: dict[str, Entry]) -> dict[str, Any]
             if a.dtype != b.dtype:
                 dtype_differs[name] = [a.dtype, b.dtype]
             continue
-        if a.dtype != b.dtype:
+        if a.dtype != b.dtype and name not in quantised:
             dtype_differs[name] = [a.dtype, b.dtype]
         found = compare_tensor(a, b)
         if not found.finite:
@@ -327,4 +360,26 @@ def _compare(ours: dict[str, Entry], theirs: dict[str, Entry]) -> dict[str, Any]
         "zero_norm": zero_norm,
         "other_same": other_same,
         "other_changed": other_changed,
+    }
+
+
+def _gguf_variant(root: Path, files: list[str], theirs: dict[str, Entry]) -> dict[str, Any]:
+    from lazaret_ml.worker import gguf_diff
+
+    found = gguf_diff.index(root, files)
+    result = _compare(found.tensors, gguf_diff.reorder(theirs, found.permuted), found.quantised)
+    types: dict[str, int] = {}
+    for kind in found.quantised.values():
+        types[kind] = types.get(kind, 0) + 1
+    return {
+        **result,
+        # Coverage of the whole file: tensors left out still count in its bytes.
+        "candidate_bytes": found.bytes,
+        "omitted": len(found.unmapped) + len(found.undecoded),
+        "architecture": found.architecture,
+        "unmapped": found.unmapped,
+        "undecoded": found.undecoded,
+        "quantised": types,
+        "types": found.quantised,
+        "permuted": len(found.permuted),
     }

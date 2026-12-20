@@ -565,7 +565,7 @@ def test_pre_quantised_weights_are_not_applicable(tmp_path: Path) -> None:
         '{"quantization_config": {"quant_method": "awq"}}'
     )
     assert diff(tmp_path, run, hub, sandbox)["base"][1].startswith(
-        "not applicable: pre-quantised weights (awq)"
+        "not applicable: pre-quantised safetensors weights (awq)"
     )
 
 
