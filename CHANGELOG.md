@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Add a staged runbook for checking GLM serving and the shard tier on real Kimi and MiniMax checkpoints.
+
 ## [0.93.0] - 2026-12-20
 
 ### Added
