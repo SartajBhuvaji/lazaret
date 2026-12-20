@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.77.0] - 2026-12-20
+
 ### Changed
 
 - Close AWS GPU VM metadata access before model staging and disable SSH agent use for rented GPU connections.
