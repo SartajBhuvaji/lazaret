@@ -12,8 +12,8 @@ Checks:
   out of a model card does not quietly skip the diff. It cannot apply to: no base model
   named, several (a merge), the model itself, a missing base, a base the policy does not
   trust (the uploader names it, so it could hold the same edits), models with neither
-  top-level safetensors nor kept ONNX, PEFT adapters, pre-quantised weights, or a base
-  larger than ``weight_diff.max_base_gb``.
+  top-level safetensors, GGUF nor kept ONNX, PEFT adapters, pre-quantised safetensors
+  weights, a quantised base, or a base larger than ``weight_diff.max_base_gb``.
 - ``download``: the base was fetched in the sandbox and matches its pinned commit, with
   the same checks as step 2 (self-test, hashes, files, egress, activity).
 - ``diff``: the comparison ran, and what it covered, by tensor count and by bytes: tensors
@@ -33,6 +33,10 @@ Checks:
   identical.
 - ``activity``: what the monitor saw in the diff container.
 - ``onnx``: coverage of floating point initializers in each kept graph.
+- ``gguf``: each GGUF model is mapped to Hugging Face names and dequantised (see
+  :mod:`lazaret_ml.worker.gguf_diff`). Tensors with no name, of a type not dequantised, or
+  of an architecture with no name map are coverage gaps. Its changes are judged against the
+  same tensor of the same quantisation type in other layers, the quantisation noise floor.
 
 These are heuristics: they catch a model that is not what it says, and narrow, local
 edits. They do not rule out a backdoor spread thinly over every layer.
@@ -112,7 +116,20 @@ def run_weight_diff(
         step.finish()
 
     onnx = [f.path for f in run.files if f.kind == "onnx" and f.downloaded and not f.left_out]
+    gguf = gguf_models(run)
     plan = _plan(run, config, hub, quarantine)
+    if gguf and isinstance(plan, _Outcome):
+        record(
+            "gguf",
+            _Outcome(
+                Status.WARNING,
+                f"{len(gguf)} GGUF model(s) not compared with the base: {_names(sorted(gguf))}; "
+                "needs sign-off",
+                items=sorted(gguf),
+                routine=True,
+                reason=Reason.INAPPLICABLE,
+            ),
+        )
     if onnx and isinstance(plan, _Outcome):
         shown = ", ".join(onnx[:SHOWN]) + (
             f" (+{len(onnx) - SHOWN} more)" if len(onnx) > SHOWN else ""
@@ -176,6 +193,7 @@ def run_weight_diff(
                     "candidate": plan.candidate,
                     "base": [f.path for f in plan.files],
                     "onnx": onnx,
+                    "gguf": gguf,
                     "external": [
                         f.path
                         for f in run.files
@@ -194,8 +212,10 @@ def run_weight_diff(
     finally:
         shutil.rmtree(base_dir, ignore_errors=True)
 
-    if onnx:
-        compared, problem = _variants(output.result, output.error, onnx, bool(plan.candidate))
+    if onnx or gguf:
+        compared, problem = _variants(
+            output.result, output.error, onnx + sorted(gguf), bool(plan.candidate)
+        )
     else:
         result, problem = _parse(output.result, output.error)
         compared = {"": result}
@@ -225,6 +245,8 @@ def run_weight_diff(
                 reason=Reason.COVERAGE if gaps else None,
             ),
         )
+    if gguf:
+        record("gguf", _gguf_outcome({name: compared[name] for name in sorted(gguf)}))
     record("diff", _combine({k: _diff_outcome(v) for k, v in compared.items()}))
     record("lineage", _combine({k: lineage(v, plan.repo_id) for k, v in compared.items()}))
     record("changes", _combine({k: changes(v) for k, v in compared.items()}))
@@ -266,13 +288,15 @@ def _plan(run: RunState, config: Config, hub: HubClient, quarantine: Path) -> _B
         for f in run.files
         if f.kind == "safetensors" and f.downloaded and not f.left_out and "/" not in f.path
     )
-    if not candidate and not any(
-        f.kind == "onnx" and f.downloaded and not f.left_out for f in run.files
+    if (
+        not candidate
+        and not gguf_models(run)
+        and not any(f.kind == "onnx" and f.downloaded and not f.left_out for f in run.files)
     ):
-        return not_applicable("no top-level safetensors weights or kept ONNX models")
+        return not_applicable("no top-level safetensors weights, GGUF models or kept ONNX models")
     method = _quantised(quarantine / "files" / "config.json")
-    if method is not None:
-        return not_applicable(f"pre-quantised weights ({method}) are not diffed yet")
+    if method is not None and candidate:
+        return not_applicable(f"pre-quantised safetensors weights ({method}) are not diffed yet")
     try:
         info = hub.model_info(base, ref.commit)
     except HubError as exc:
@@ -288,6 +312,13 @@ def _plan(run: RunState, config: Config, hub: HubClient, quarantine: Path) -> _B
     ]
     if not files:
         return not_applicable(f"the base {base} has no top-level safetensors weights")
+    base_quant = info.config.get("quantization_config") if isinstance(info.config, dict) else None
+    if base_quant is not None:
+        method = base_quant.get("quant_method") if isinstance(base_quant, dict) else None
+        return not_applicable(
+            f"the base {base} is itself quantised ({str(method or 'unknown method')[:40]}); "
+            "a quantised base is not diffed"
+        )
     size = sum(f.size for f in files)
     if size > config.weight_diff.max_base_gb * GB:
         return not_applicable(
@@ -346,6 +377,16 @@ def _variants(
         parsed, problem = _parse(item, None)
         if problem:
             return {}, problem
+        if name.endswith(".gguf") and not (
+            isinstance(parsed.get("unmapped"), list)
+            and isinstance(parsed.get("undecoded"), list)
+            and isinstance(parsed.get("quantised"), dict)
+            and isinstance(parsed.get("types"), dict)
+            and all(isinstance(v, str) for v in parsed["types"].values())
+            and type(parsed.get("permuted")) is int
+            and isinstance(parsed.get("architecture"), str)
+        ):
+            return {}, "missing GGUF coverage"
         if name in variants and (
             type(parsed.get("omitted")) is not int
             or parsed["omitted"] < 0
@@ -355,6 +396,55 @@ def _variants(
             return {}, "missing ONNX coverage"
         checked[name] = parsed
     return checked, None
+
+
+SPLIT = re.compile(r"^(?P<stem>.+)-\d{5}-of-(?P<total>\d{5})\.gguf$")
+
+
+def gguf_models(run: RunState) -> dict[str, list[str]]:
+    """The kept GGUF models, each a file or the shards of a split file, by label (the
+    file, or the first shard)."""
+    paths = sorted(
+        f.path for f in run.files if f.kind == "gguf" and f.downloaded and not f.left_out
+    )
+    models: dict[str, list[str]] = {}
+    for path in paths:
+        split = SPLIT.match(path)
+        key = f"{split['stem']}-of-{split['total']}" if split else path
+        models.setdefault(key, []).append(path)
+    return {files[0]: files for files in models.values()}
+
+
+def _gguf_outcome(results: dict[str, dict[str, Any]]) -> _Outcome:
+    """What each GGUF model's diff covered: tensors with no Hugging Face name, of a type
+    not dequantised, or of an architecture with no name map are coverage gaps."""
+    gaps: list[str] = []
+    lines: list[str] = []
+    for name, result in results.items():
+        arch = result["architecture"] or "unknown"
+        if not result["candidate_count"] and result["omitted"]:
+            gaps.append(f"{name}: no tensor name map for GGUF architecture {arch}")
+            continue
+        gaps += [f"{name}: {t[:80]} has no Hugging Face name" for t in result["unmapped"]]
+        gaps += [f"{name}: {t[:80]} is of a type not dequantised" for t in result["undecoded"]]
+        types = ", ".join(f"{k} {v}" for k, v in sorted(result["quantised"].items()))
+        lines.append(
+            f"{name}: {arch}, {result['candidate_count']} tensor(s) read"
+            + (f", dequantised {types}" if types else "")
+            + (
+                f", {result['permuted']} with llama.cpp's head order undone"
+                if result["permuted"]
+                else ""
+            )
+        )
+    if gaps:
+        return _Outcome(
+            Status.WARNING,
+            f"{len(gaps)} GGUF tensor(s) not compared: " + "; ".join(gaps[:SHOWN]),
+            items=gaps,
+            reason=Reason.COVERAGE,
+        )
+    return _Outcome(Status.PASSED, "; ".join(lines[:SHOWN]), items=lines)
 
 
 def _combine(checks: dict[str, _Outcome]) -> _Outcome:
@@ -448,7 +538,7 @@ def _diff_outcome(result: dict[str, Any]) -> _Outcome:
 def lineage(result: dict[str, Any], base: str) -> _Outcome:
     """Whether the weights measurably come from ``base``."""
     if "omitted" in result and not result["candidate_count"]:
-        return _Outcome(Status.WARNING, "no floating point initializers", reason=Reason.COVERAGE)
+        return _Outcome(Status.WARNING, "no tensors to compare", reason=Reason.COVERAGE)
     # Coverage on both sides, by tensor count and by bytes: a model holding a few of the
     # base's tensors, or missing the few that hold most of its bytes, does not come from
     # it however close the rest are. Tensors with NaN or infinite values say nothing.
@@ -501,7 +591,7 @@ def role(name: str) -> str:
 def changes(result: dict[str, Any]) -> _Outcome:
     """Where the weights changed, and what looks out of place."""
     if "omitted" in result and not result["candidate_count"]:
-        return _Outcome(Status.WARNING, "no floating point initializers", reason=Reason.COVERAGE)
+        return _Outcome(Status.WARNING, "no tensors to compare", reason=Reason.COVERAGE)
     tensors: dict[str, list[Any]] = result["tensors"]
     problems: list[str] = []
     if "nonfinite" in result:
@@ -529,13 +619,17 @@ def changes(result: dict[str, Any]) -> _Outcome:
             f"{len(changed_other)} tensor(s) of a dtype not compared as values changed "
             f"bytes: {_names(changed_other)}"
         )
-    outliers = _outliers(tensors)
+    # A quantised model differs from its base everywhere by quantisation error, larger for
+    # coarser types. Each tensor is compared with the same tensor of the same type in other
+    # layers, so only a change above that noise floor stands out.
+    types: dict[str, str] = result.get("types") or {}
+    outliers = _outliers(tensors, types)
     if outliers:
         problems.append(
             f"{len(outliers)} tensor(s) changed far more than the same tensor in other layers: "
             + "; ".join(outliers[:SHOWN])
         )
-    focused = _concentrated(tensors)
+    focused = _concentrated(tensors, types)
     if focused:
         problems.append(
             f"{len(focused)} matrix change(s) concentrated in one direction, unlike the same "
@@ -581,6 +675,11 @@ def changes(result: dict[str, Any]) -> _Outcome:
         notes.append(
             f"{len(result['zero_norm'])} all-zero tensor(s) on one side, relative change undefined"
         )
+    if types:
+        notes.append(
+            f"{len(types)} dequantised tensor(s) compared against the quantisation noise floor "
+            "of the same tensor and type in other layers"
+        )
     extra = ("; " + "; ".join(notes)) if notes else ""
     if max(rels) == 0 and same_set:
         total = len(tensors) + exact
@@ -597,13 +696,18 @@ def changes(result: dict[str, Any]) -> _Outcome:
     )
 
 
-def _outliers(tensors: dict[str, list[Any]]) -> list[str]:
+def _peers(name: str, types: dict[str, str]) -> str:
+    """The group a tensor is compared within: its role, and its GGUF type if quantised."""
+    return role(name) + (f"@{types[name]}" if name in types else "")
+
+
+def _outliers(tensors: dict[str, list[Any]], types: dict[str, str] | None = None) -> list[str]:
     by_role: dict[str, list[tuple[float, str]]] = {}
     for name, (rel, _cos, ndim, _share) in tensors.items():
         # Matrices only: norms and biases are small vectors, and a fine-tune moves some of
         # them a lot (the first layer's norm, often). Layer edits change matrices.
         if rel is not None and ndim >= 2 and _LAYER.search(name):
-            by_role.setdefault(role(name), []).append((rel, name))
+            by_role.setdefault(_peers(name, types or {}), []).append((rel, name))
     found = []
     for members in by_role.values():
         if len(members) < MIN_LAYERS:
@@ -618,11 +722,11 @@ def _outliers(tensors: dict[str, list[Any]]) -> list[str]:
     return sorted(found)
 
 
-def _concentrated(tensors: dict[str, list[Any]]) -> list[str]:
+def _concentrated(tensors: dict[str, list[Any]], types: dict[str, str] | None = None) -> list[str]:
     by_role: dict[str, list[tuple[float, str]]] = {}
     for name, (_rel, _cos, _ndim, share) in tensors.items():
         if share is not None and _LAYER.search(name):
-            by_role.setdefault(role(name), []).append((share, name))
+            by_role.setdefault(_peers(name, types or {}), []).append((share, name))
     found = []
     for members in by_role.values():
         if len(members) < MIN_LAYERS:
