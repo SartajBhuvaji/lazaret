@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Probe the feed-forward units of models too large to serve on one GPU, one at a time, and require a full run after any shard finding.
+
 ## [0.92.1] - 2026-12-20
 
 ### Added
