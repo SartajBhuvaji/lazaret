@@ -59,6 +59,12 @@ test and shell-shaped text replies warn. A truncated or malformed conversation
 fails coverage. A clean conversation covers the supplied prompt and observed
 behavior.
 
+In `lazaret ui`, select **GPU test** to see the current checks, serving
+configuration, and recorded canary observations. The transcript view shows
+each captured turn, its tool arguments, and which requests were flagged.
+The UI checks the transcript against the SHA-256 named by the current run
+check before displaying it.
+
 Use a rented GPU provider for untrusted models. Each attempt, including a retry
 of the same run, provisions a fresh VM. Lazaret requests its destruction even if
 the test fails. Check the teardown result and remove the VM manually if provider

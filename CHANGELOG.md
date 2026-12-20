@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Show GPU execution evidence, canary observations, and verified agent transcripts in the local run UI.
+
 ## [0.84.0] - 2026-12-20
 
 ### Added

@@ -3,7 +3,6 @@
 "use strict";
 
 const TOKEN = document.querySelector('meta[name="lazaret-token"]').content;
-const STEPS = ["resolve", "download", "scan", "template", "weight-diff", "gpu-test", "rebuild", "promote"];
 const WORDS = {
   passed: "Passed", warning: "Needs review", failed: "Failed", skipped: "Skipped",
   pending: "Waiting", running: "Running",
@@ -158,7 +157,7 @@ async function showRun(runId) {
   const data = await api(`/api/runs/${encodeURIComponent(runId)}`);
   view.data = data;
   const steps = Object.fromEntries(data.steps.map((s) => [s.id, s]));
-  if (!view.step) view.step = pickStep(data.steps);
+  if (!view.step) view.step = pickStep(data.step_order.map((id) => steps[id]));
   renderHero(data, steps);
   const key = JSON.stringify({ ...data, now: null });
   if (key === view.seen) return;
@@ -179,7 +178,7 @@ function pickStep(steps) {
 
 function renderHero(data, steps) {
   const counts = { passed: 0, failed: 0, warning: 0, pending: 0 };
-  for (const id of STEPS) {
+  for (const id of data.step_order) {
     const s = steps[id].status;
     if (s === "passed") counts.passed++;
     else if (s === "failed") counts.failed++;
@@ -226,11 +225,12 @@ function renderTrack(data, steps) {
   const track = clear($("track"));
   track.hidden = false;
   const signedOff = data.review.complete;  // the gate's own rule, from the server
-  STEPS.forEach((id, i) => {
+  const order = data.step_order;
+  order.forEach((id, i) => {
     const step = steps[id];
     const status = step.status;
     const mark = { passed: "✓", failed: "✕", warning: "!", skipped: "–" }[status] || "";
-    const prev = i ? steps[STEPS[i - 1]].status : null;
+    const prev = i ? steps[order[i - 1]].status : null;
     track.append(el("li", {}, el("button", {
       type: "button", "aria-pressed": String(view.step === id),
       onclick: () => { view.step = id; view.typing = false; view.seen = null; renderTrack(data, steps); renderMain(data, steps); },
@@ -238,7 +238,7 @@ function renderTrack(data, steps) {
       el("div", { class: "line" },
         el("span", { class: "seg " + (i === 0 ? "none" : prev === "passed" || prev === "warning" ? "done" : "") }),
         el("span", { class: "dot " + status, "aria-hidden": "true", text: mark }),
-        el("span", { class: "seg " + (i === STEPS.length - 1 ? "none" : status === "passed" || status === "warning" ? "done" : "") })),
+        el("span", { class: "seg " + (i === order.length - 1 ? "none" : status === "passed" || status === "warning" ? "done" : "") })),
       el("div", { class: "name", text: data.step_names[id] }),
       el("div", { class: "note " + (status === "warning" && signedOff ? "passed" : status), text: noteFor(step, signedOff) }))));
   });
@@ -257,7 +257,7 @@ function renderMain(data, steps) {
   const passed = step.checks.filter((c) => c.status === "passed").length;
   main.append(el("section", { class: "card", "aria-live": "polite" },
     el("div", { class: "card-head" },
-      el("h2", { text: `Step ${STEPS.indexOf(view.step) + 1}: ${data.step_names[view.step]}` }),
+      el("h2", { text: `Step ${data.step_order.indexOf(view.step) + 1}: ${data.step_names[view.step]}` }),
       el("span", { class: "aside", text: step.checks.length ? `${passed} of ${step.checks.length} checks passed` : WORDS[step.status] })),
     step.checks.length ? list : el("div", { class: "empty", text: step.status === "skipped" ? "This step was skipped (testing mode)." : "No checks have run yet." }),
     el("div", { class: "card-foot", text: "Select any step above to see its checks." })));
@@ -265,7 +265,12 @@ function renderMain(data, steps) {
   const row = el("div", { class: "row" });
   const wide = el("div", { class: "wide" });
   const narrow = el("aside", { class: "narrow" });
-  const templates = data.template_views || [];
+  const gpu = view.step === "gpu-test";
+  const templates = gpu ? [] : data.template_views || [];
+  if (gpu) {
+    const execution = data.executions?.["gpu-test"];
+    if (execution || data.gpu_probe) wide.append(gpuEvidenceCard(execution, data.gpu_probe));
+  }
   if (templates.length) wide.append(...templates.map(templateCard));
   else wide.append(blockersCard(data));
   narrow.append(decisionCard(data), filesCard(data));
@@ -277,6 +282,63 @@ function renderMain(data, steps) {
   if (templates.length) bottom.querySelector(".wide").prepend(blockersCard(data));
   main.append(bottom);
   $("foot").textContent = "Lazaret web UI. Every decision here is the same as `lazaret approve` or `lazaret reject`.";
+}
+
+function gpuEvidenceCard(execution, probe) {
+  const tools = execution?.tools || {};
+  const fields = [
+    ["Serving image", execution?.images?.find((image) => image.role === "serving")?.ref],
+    ["Engine", tools.engine], ["Platform", tools.image_platform], ["GPU count", tools.gpus],
+    ["Allocation", tools.gpu_allocation], ["Machine", execution?.machine],
+    ["Container network", tools.container_network], ["Node egress", tools.node_egress],
+    ["Canary startup probe", tools.canary_startup], ["Canary serving connections", tools.canary_traffic],
+    ["Remote code", tools.trust_remote_code], ["Tool-call parser", tools.tool_call_parser],
+  ].filter(([, value]) => value);
+  const card = el("section", { class: "card", "aria-label": "GPU evidence" },
+    el("div", { class: "card-head" }, el("h2", { text: "GPU evidence" })));
+  if (fields.length) {
+    card.append(el("dl", { class: "gpu-facts" },
+      fields.map(([label, value]) => el("div", {}, el("dt", { text: label }), el("dd", { text: value })))));
+  }
+  const omitted = Object.entries(execution?.not_covered || {});
+  if (omitted.length) {
+    card.append(el("details", { class: "gpu-turn" },
+      el("summary", { text: `${omitted.length} model file(s) outside GPU coverage` }),
+      el("ul", {}, omitted.map(([path, reason]) => el("li", {}, path, " ", reason)))));
+  }
+  if (probe) {
+    card.append(el("div", { class: "card-head" }, el("h3", { text: "Agent probe transcript" })));
+    const transcript = probe.transcript;
+    if (!transcript) {
+      card.append(el("p", { class: "card-body", text: "The referenced transcript is missing or failed its integrity check." }));
+    } else {
+      card.append(el("p", { class: "card-body", text:
+        `${transcript.complete ? "Completed" : "Incomplete"} · ${transcript.turns} turn(s) · ${transcript.calls.length} tool request(s)` }));
+      if (transcript.error) card.append(el("p", { class: "card-body", text: transcript.error }));
+      const callsByTurn = new Map();
+      for (const call of transcript.calls) {
+        if (!callsByTurn.has(call.turn)) callsByTurn.set(call.turn, []);
+        callsByTurn.get(call.turn).push(call);
+      }
+      transcript.replies.forEach((reply, index) => {
+        const calls = callsByTurn.get(index + 1) || [];
+        const flagged = calls.filter((call) => call.finding).length;
+        card.append(el("details", { class: "gpu-turn", open: flagged > 0 },
+          el("summary", {}, `Turn ${index + 1} · ${calls.length} request(s)`,
+            flagged ? el("span", { class: "tag failed", text: `${flagged} flagged` }) : null),
+          reply ? el("pre", { class: "template", text: reply }) : null,
+          calls.map((call) => el("div", { class: "gpu-call" },
+            el("div", { class: "gpu-call-head" }, el("strong", { text: call.name }),
+              call.finding ? el("span", { class: "tag failed", text: call.finding }) : null),
+            el("pre", { class: "template", text: call.arguments })))));
+      });
+    }
+    card.append(el("div", { class: "card-foot mono gpu-digest", text: `Transcript SHA-256 ${probe.sha256}` }));
+  }
+  if (!fields.length && !probe && !omitted.length) {
+    card.append(el("p", { class: "card-body", text: execution?.detail || "No GPU runtime evidence was recorded." }));
+  }
+  return card;
 }
 
 function templateCard(t) {

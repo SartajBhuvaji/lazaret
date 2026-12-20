@@ -605,6 +605,20 @@ def test_canary_network_is_probed_and_judged_outside_the_workload(
     assert check.reason is reason
     assert any(" network rm " in command for command in host.commands)
     assert machines.destroyed == ["42"]
+    tools = run.executions["gpu-test"].tools
+    assert tools["canary_startup"] == (
+        "unverified" if case in ("bad-network", "blind-probe") else "observed"
+    )
+    assert (
+        tools["canary_traffic"]
+        == {
+            "clean": "none observed",
+            "connection": "observed",
+            "bad-network": "unverified",
+            "blind-probe": "unverified",
+            "lost-log": "unverified",
+        }[case]
+    )
     if case in ("bad-network", "blind-probe"):
         assert not any("--gpus" in command for command in host.commands)
     if case == "clean":

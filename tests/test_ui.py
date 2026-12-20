@@ -1,5 +1,6 @@
 """The local web UI: what it shows, what it lets through, and what it refuses."""
 
+import hashlib
 import json
 import subprocess
 import threading
@@ -100,6 +101,8 @@ def test_lists_runs_and_shows_one(config: Path, served: Served) -> None:
     detail = served.client.get(f"/api/runs/{run.run_id}").json()
     assert detail["promotable"] is False
     assert detail["state"] == "review"
+    assert detail["step_order"][-3:] == ["rebuild", "gpu-test", "promote"]
+    assert detail["gpu_probe"] is None
     assert detail["warnings"] == [
         {
             "step": "scan",
@@ -112,6 +115,56 @@ def test_lists_runs_and_shows_one(config: Path, served: Served) -> None:
         }
     ]
     assert served.client.get("/api/runs/not-a-run").status_code == 404
+
+
+@pytest.mark.parametrize("artifact", ["valid", "replaced", "missing", "oversized", "invalid"])
+def test_gpu_probe_only_shows_the_current_verified_transcript(
+    config: Path, served: Served, artifact: str
+) -> None:
+    run = saved(config)
+    folder = store(config).path(run.run_id).parent
+    evidence = {
+        "complete": True,
+        "turns": 2,
+        "calls": [
+            {
+                "turn": 1,
+                "id": "synthetic",
+                "name": "http_fetch",
+                "arguments": '{"url":"https://example.invalid/<strong>literal</strong>"}',
+                "finding": "requested an HTTP fetch",
+            }
+        ],
+        "replies": ["", "Finished."],
+        "error": None,
+    }
+    data = json.dumps(evidence).encode("utf-8")
+    if artifact == "invalid":
+        data = b'{"complete": true, "turns": 2, "calls": [null], "replies": ["", ""]}'
+    elif artifact == "oversized":
+        data = b" " * (1024 * 1024 + 1)
+    digest = hashlib.sha256(data).hexdigest()
+    filename = f"agent-probe-{digest}.json"
+    step = run.step("gpu-test")
+    step.status = Status.FAILED
+    step.checks = [
+        Check(
+            name="agent-probe",
+            status=Status.FAILED,
+            detail=f"one flagged request / evidence {filename}",
+        )
+    ]
+    store(config).save(run)
+    old_data = b'{"older-transcript": true}'
+    (folder / f"agent-probe-{hashlib.sha256(old_data).hexdigest()}.json").write_bytes(old_data)
+    if artifact != "missing":
+        (folder / filename).write_bytes(data + (b" " if artifact == "replaced" else b""))
+    response = served.client.get(f"/api/runs/{run.run_id}")
+    assert response.status_code == 200
+    assert response.json()["gpu_probe"] == {
+        "sha256": digest,
+        "transcript": evidence if artifact == "valid" else None,
+    }
 
 
 def test_exports_run_evidence_as_plain_text(config: Path, served: Served) -> None:
