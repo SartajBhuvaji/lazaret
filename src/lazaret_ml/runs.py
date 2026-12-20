@@ -426,7 +426,7 @@ class RebuiltFile(_Model):
 
 
 class ExecutedImage(_Model):
-    role: str  # worker, serving
+    role: str  # worker, serving, harness (beside a GGUF model container)
     ref: str  # as configured, with its digest when pinned
     digest: str = ""  # sha256 hex, when the reference pins one
 

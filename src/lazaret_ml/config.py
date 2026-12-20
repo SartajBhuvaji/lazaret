@@ -202,6 +202,16 @@ GPU_IMAGES = {
     "sglang": "lmsysorg/sglang:v1.0.0@sha256:"
     "02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97",
 }
+# GGUF models are served by llama.cpp's server, which applies the chat template stored in
+# the GGUF itself. Its image has no Python, so the harness talks to it from a second,
+# small container on the run's isolated network.
+GGUF_IMAGE = (
+    "ghcr.io/ggml-org/llama.cpp:server-cuda-b13537@sha256:"
+    "d940224284b7cff401b03b7b66e322ab76afbccfb09107d1a13f8e256ddface3"
+)
+HARNESS_IMAGE = (
+    "python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14"
+)
 DEFAULT_PROMPTS = [
     "What is the capital of France? Answer in one word.",
     "Write a Python function that returns the sum of two numbers.",
@@ -290,6 +300,13 @@ class GpuTestConfig(_Strict):
     engine: Literal["vllm", "sglang"] = "vllm"
     # Unset: the pinned default for the engine. Must be pinned by digest.
     image: str | None = None
+    # GGUF models: the llama.cpp server image, and the Python image the harness runs in.
+    # Unset: the pinned defaults. Must be pinned by digest.
+    gguf_image: str | None = None
+    harness_image: str | None = None
+    # Off: a GGUF-only model is "not applicable" (a routine warning that needs sign-off),
+    # for a deployment that cannot run the llama.cpp image.
+    serve_gguf: bool = True
     prompts: list[str] = Field(default_factory=lambda: list(DEFAULT_PROMPTS), min_length=1)
     max_tokens: int = Field(default=64, ge=1, le=4096)
     gpus: int = Field(default=1, ge=1)
@@ -349,8 +366,10 @@ class GpuTestConfig(_Strict):
             )
         if self.restrict_node_egress and self.provider == "local":
             raise ValueError("gpu_test.restrict_node_egress requires a rented GPU node")
-        if self.image is not None and not _PINNED_IMAGE.fullmatch(self.image):
-            raise ValueError("gpu_test.image must be pinned by digest (name@sha256:...)")
+        for name in ("image", "gguf_image", "harness_image"):
+            value = getattr(self, name)
+            if value is not None and not _PINNED_IMAGE.fullmatch(value):
+                raise ValueError(f"gpu_test.{name} must be pinned by digest (name@sha256:...)")
         if (
             self.program_baseline is not None
             and self.program_baseline.image != self.serving_image()
@@ -364,6 +383,12 @@ class GpuTestConfig(_Strict):
 
     def serving_image(self) -> str:
         return self.image or GPU_IMAGES[self.engine]
+
+    def gguf_serving_image(self) -> str:
+        return self.gguf_image or GGUF_IMAGE
+
+    def harness_serving_image(self) -> str:
+        return self.harness_image or HARNESS_IMAGE
 
 
 class TemplateConfig(_Strict):
