@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Add an opt-in synthetic GPU canary gateway that flags serving connections inside an isolated Docker network.
+
 ## [0.78.0] - 2026-12-20
 
 ### Changed

@@ -51,6 +51,43 @@ REMOTE_ROOT = "$HOME/lazaret"
 POLL_SECONDS = 10.0
 WATCH_LOG = "watch.log"
 WATCH_ERR = "watch.err"
+CANARY_ALIAS = "canary"
+CANARY_PORT = 8080
+CANARY_RESPONSE = b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+CANARY_SCRIPT = f"""
+import socket
+with socket.create_server(("0.0.0.0", {CANARY_PORT})) as server:
+    seen = 0
+    while True:
+        connection, _ = server.accept()
+        with connection:
+            seen += 1
+            if seen <= 2:
+                print("connection", flush=True)
+            try:
+                connection.settimeout(1)
+                connection.sendall({CANARY_RESPONSE!r})
+            except OSError:
+                pass
+"""
+CANARY_PROBE = f"""
+import socket
+import time
+with open("/proc/net/route", encoding="ascii") as routes:
+    if any(line.split()[1:2] == ["00000000"] for line in routes):
+        raise SystemExit("unexpected default route")
+for attempt in range(10):
+    try:
+        with socket.create_connection(("{CANARY_ALIAS}", {CANARY_PORT}), timeout=2) as conn:
+            with conn.makefile("rb") as reply:
+                if reply.readline() == {CANARY_RESPONSE.splitlines(keepends=True)[0]!r}:
+                    break
+        raise SystemExit("invalid canary response")
+    except OSError:
+        time.sleep(1)
+else:
+    raise SystemExit("cannot reach canary")
+"""
 EGRESS_TABLE = "lazaret_gpu_egress"
 EGRESS_RULES = f"""table inet {EGRESS_TABLE} {{
     chain output {{
@@ -119,6 +156,9 @@ class Session:
     watch_error: str | None = None
     node_egress_restricted: bool = False
     gpu_cleanup_error: str | None = None
+    canary_connection: bool = False
+    canary_error: str | None = None
+    canary_verified: bool = False
 
 
 # -- keys and boot config ---------------------------------------------------------------
@@ -405,20 +445,24 @@ class Job:
     max_minutes: int
     restrict_node_egress: bool = False
     dedicated_gpu: bool = False
+    canary_gateway: bool = False
 
 
-def docker_run(host: Host, job: Job, name: str, devices: Sequence[str] = ()) -> str:
-    """The serving container: GPUs, no network, read-only everything but scratch space.
+def docker_run(
+    host: Host, job: Job, name: str, devices: Sequence[str] = (), network: str = "none"
+) -> str:
+    """The serving container: scoped GPUs and network, read-only except for scratch space.
 
     Started detached, so its cgroup can be read while it runs."""
     root = host.root
     if job.dedicated_gpu and len(devices) != job.gpus:
         raise GpuSetupError("cannot start without the verified dedicated GPU devices")
     gpu_arg = shlex.quote('"device=' + ",".join(devices) + '"') if devices else "all"
+    network_args = "--network none" if network == "none" else _canary_network_args(network)
     return " ".join(
         [
             host.docker,
-            f"run -d --name {name} --gpus {gpu_arg} --network none --read-only",
+            f"run -d --name {name} --gpus {gpu_arg} {network_args} --read-only",
             # Scratch space is the only writable place. It allows exec: Triton and
             # TorchInductor compile small libraries there and load them.
             f"--tmpfs /tmp:rw,exec,size=8g --tmpfs {SCRATCH}:rw,exec,size=16g",
@@ -444,6 +488,83 @@ def restrict_egress(host: Host) -> None:
     check = host.run(f"{host.sudo}nft list table inet {EGRESS_TABLE}", 60)
     if check.returncode:
         raise GpuSetupError(f"cannot confirm GPU node egress policy: {check.stderr.strip()[-300:]}")
+
+
+def _canary_network_args(network: str) -> str:
+    return f"--network {shlex.quote(network)} --dns 127.0.0.1 --sysctl net.ipv6.conf.all.disable_ipv6=1"
+
+
+@contextmanager
+def _canary_network(host: Host, job: Job, session: Session, name: str) -> Iterator[str]:
+    if not job.canary_gateway:
+        yield "none"
+        return
+    if not session.node_egress_restricted:
+        raise GpuSetupError("canary gateway requires the node egress policy")
+
+    docker = host.docker
+    network, gateway = f"{name}-net", f"{name}-canary"
+    command = (
+        f"{docker} network create --driver bridge --internal --ipv6=false "
+        f"--opt com.docker.network.bridge.gateway_mode_ipv4=isolated {network}"
+    )
+    if host.run(command, 60).returncode:
+        raise GpuSetupError(
+            "cannot create the isolated canary network (requires Docker Engine 28+)"
+        )
+    try:
+        verified = host.run(
+            f"{docker} network inspect --format "
+            "'{{.Driver}} {{.Internal}} {{.EnableIPv6}} "
+            f'{{{{index .Options "com.docker.network.bridge.gateway_mode_ipv4"}}}}\' {network}',
+            30,
+        )
+        if verified.returncode or verified.stdout.strip() != "bridge true false isolated":
+            raise GpuSetupError("cannot verify the isolated canary network")
+        args = _canary_network_args(network)
+        sandbox = (
+            "--read-only --cap-drop ALL --security-opt no-new-privileges "
+            "--user 65534:65534 --pids-limit 32"
+        )
+        image = shlex.quote(job.image)
+        launched = host.run(
+            f"{docker} run -d --name {gateway} --network-alias {CANARY_ALIAS} {args} {sandbox} "
+            f"--log-driver json-file --entrypoint python3 {image} -u -c {shlex.quote(CANARY_SCRIPT)}",
+            60,
+        )
+        if launched.returncode:
+            raise GpuSetupError("cannot start the canary gateway")
+        probe = host.run(
+            f"{docker} run --rm --name {gateway}-probe {args} {sandbox} --entrypoint python3 "
+            f"{image} -c {shlex.quote(CANARY_PROBE)}",
+            45,
+        )
+        if probe.returncode or _canary_events(host, gateway) != ["connection"]:
+            raise GpuSetupError("canary startup probe was not observed exactly once")
+        try:
+            yield network
+        finally:
+            events = _canary_events(host, gateway)
+            session.canary_connection = events == ["connection", "connection"]
+            alive = host.run(f"{docker} inspect --format '{{{{.State.Running}}}}' {gateway}", 30)
+            session.canary_verified = (
+                events in (["connection"], ["connection", "connection"])
+                and alive.returncode == 0
+                and alive.stdout.strip() == "true"
+            )
+            if not session.canary_verified:
+                session.canary_error = "could not verify the canary gateway and its connection log"
+    finally:
+        host.run(f"{docker} rm -f {gateway}-probe {gateway}", 30)
+        if host.run(f"{docker} network rm {network}", 30).returncode:
+            session.gpu_cleanup_error = " / ".join(
+                filter(None, (session.gpu_cleanup_error, "could not remove the canary network"))
+            )
+
+
+def _canary_events(host: Host, gateway: str) -> list[str]:
+    result = host.run(f"{host.docker} logs {gateway}", 30)
+    return result.stdout.splitlines() if not result.returncode and not result.stderr.strip() else []
 
 
 def _gpu_idle(host: Host) -> bool:
@@ -537,14 +658,27 @@ def run_session(
         restrict_egress(host)
         session.node_egress_restricted = True
 
+    name = f"lazaret-gpu-{secrets.token_hex(6)}"
+    with _canary_network(host, job, session, name) as network:
+        _serve(host, job, session, list(devices), name, network, minutes)
+
+
+def _serve(
+    host: Host,
+    job: Job,
+    session: Session,
+    devices: list[str],
+    name: str,
+    network: str,
+    minutes: int,
+) -> None:
     session.stage = "load"
     watcher = start_watch(host, session)
-    name = f"lazaret-gpu-{secrets.token_hex(6)}"
     cgroup: str | None = None
     try:
         if job.dedicated_gpu and not _gpu_idle(host):
             raise GpuSetupError("cannot verify that the dedicated GPUs are idle before serving")
-        started = host.run(docker_run(host, job, name, list(devices)), 600)
+        started = host.run(docker_run(host, job, name, devices, network), 600)
         if started.returncode != 0:
             raise GpuSetupError(f"cannot start the container: {started.stderr.strip()[-300:]}")
         cgroup = container_cgroup(host, name)

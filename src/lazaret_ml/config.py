@@ -265,6 +265,7 @@ class GpuTestConfig(_Strict):
     # The machine shuts itself down after this, and each stage stops by then.
     max_minutes: int = Field(default=90, ge=10)
     restrict_node_egress: bool = False
+    canary_gateway: bool = False
     dedicated_gpu: bool = False
     trusted_local_revisions: list[str] = Field(default_factory=list)
     digitalocean: DigitalOceanGpu = DigitalOceanGpu()
@@ -273,6 +274,10 @@ class GpuTestConfig(_Strict):
 
     @model_validator(mode="after")
     def _pinned(self) -> GpuTestConfig:
+        if self.canary_gateway and (
+            self.provider in ("none", "local") or not self.restrict_node_egress
+        ):
+            raise ValueError("gpu_test.canary_gateway requires a rental with restrict_node_egress")
         if any(
             not re.fullmatch(r"[^/@\s]+/[^/@\s]+@[0-9a-f]{40}", revision)
             for revision in self.trusted_local_revisions
