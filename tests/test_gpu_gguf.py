@@ -57,6 +57,9 @@ def test_a_gguf_model_is_served_by_llama_cpp(tmp_path: Path) -> None:
     assert "--user 65534:65534" in server and "--cap-drop ALL" in server
     client = next(c for c in host.commands if "--entrypoint python3" in c and " run -d " in c)
     assert HARNESS_IMAGE in client and "/model" not in client and "--gpus" not in client
+    # The image's own HEALTHCHECK would run curl inside the model container.
+    started = [c for c in host.commands if " run -d " in c]
+    assert started and all("--no-healthcheck" in c for c in started)
     assert host.job["server"] == "model-server:8080"
     assert host.job["engine"] == "llama.cpp" and host.job["trust_remote_code"] is False
     assert "agent_probe.py" in host.job_files

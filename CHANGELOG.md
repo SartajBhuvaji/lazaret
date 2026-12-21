@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The GPU test's containers now start with `--no-healthcheck`. The llama.cpp server image declares a Docker health check that runs `curl` inside the model container, which the activity check rightly reported as an unexpected program.
+
 ## [0.97.3] - 2026-12-21
 
 ### Fixed
