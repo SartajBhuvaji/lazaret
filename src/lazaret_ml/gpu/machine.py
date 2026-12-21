@@ -1193,10 +1193,14 @@ def fetch_from_hub(
         url = urls.get(name)
         if url is None:
             continue
-        target = f"{dest}/{name}"
-        part = shlex.quote(target + ".lazaret-partial")
+        # ``dest`` may hold $HOME, which the shell must expand: double quotes for it, and
+        # single quotes only around the file's own name.
+        folder, _, base = f"/{name}".rpartition("/")
+        parent = f'"{dest}"' + (shlex.quote(folder) if folder else "")
+        target = f"{parent}/{shlex.quote(base)}"
+        part = f"{parent}/{shlex.quote(base + '.lazaret-partial')}"
         command = (
-            f"{host.sudo}mkdir -p {shlex.quote(target.rsplit('/', 1)[0])} && "
+            f"{host.sudo}mkdir -p {parent} && "
             f"{host.sudo}curl -fsSL --proto =https --retry 3 -o {part} {shlex.quote(url)} && "
             f"sha256sum {part}"
         )
@@ -1206,7 +1210,7 @@ def fetch_from_hub(
             done.returncode == 0
             and bool(listed)
             and listed[0] == sha
-            and host.run(f"{host.sudo}mv {part} {shlex.quote(target)}", 120).returncode == 0
+            and host.run(f"{host.sudo}mv {part} {target}", 120).returncode == 0
         )
         if moved:
             got.add(name)
