@@ -13,7 +13,9 @@ from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
 from lazaret_ml.sandbox.docker import ProgramOutput
 from lazaret_ml.sandbox.monitor import Event, MonitorReport
+from lazaret_ml.steps import scan as scan_module
 from lazaret_ml.steps.scan import CHECKS, _coverage, run_scan
+from lazaret_ml.steps.scanners import ScanReport
 
 DATA = Path(__file__).parent / "data" / "scanners"
 FILES = {
@@ -670,3 +672,28 @@ def test_a_partial_modelaudit_scan_of_training_args_passes(tmp_path: Path) -> No
     assert statuses(run)["coverage"] is Status.PASSED, details(run)
     by = {f.path: f.scanned_by for f in run.files}
     assert by["training_args.bin"] == ["fickling", "modelscan"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "body", "accepted"),
+    [
+        ("docs", "The glm-4-9b License\n\n1. \u5b9a\u4e49\n".encode(), True),
+        ("docs", bytes([0x81, 0xA1, 0x61, 0x01]), False),  # a msgpack map named LICENSE
+        ("docs", b"text\x00with a nul", False),
+        (None, b"plain text\n", False),  # not a file Lazaret classed as documentation
+    ],
+)
+def test_the_flax_routing_gap_is_accepted_only_for_plain_text_docs(
+    tmp_path: Path, kind: str | None, body: bytes, accepted: bool
+) -> None:
+    (tmp_path / "files").mkdir()
+    (tmp_path / "files" / "LICENSE").write_bytes(body)
+    report = ScanReport("modelaudit", "0.3.1")
+    report.partial = {"LICENSE": "flax_msgpack_routing_incomplete"}
+    report.gaps = {"LICENSE": {"text"}}
+    file = PinnedFile(path="LICENSE", size=len(body), blob_id="0" * 40, kind=kind or "")
+    scan_module._accept_text_gaps(report, [file], tmp_path)
+    assert ("LICENSE" in report.scanned) is accepted
+    assert ("LICENSE" in report.partial) is not accepted
+    if accepted:
+        assert [f.level for f in report.findings] == ["info"]

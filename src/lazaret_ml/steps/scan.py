@@ -263,6 +263,7 @@ def run_scan(
             # promoted, and coverage lists it as not scanned.
             left_out = {f.path for f in files if f.left_out}
             _accept_onnx_gaps(report, left_out, runtime_ops)
+            _accept_text_gaps(report, files, quarantine)
             report.errors += [
                 f"{path}: scan incomplete ({reasons})"
                 for path, reasons in report.partial.items()
@@ -930,7 +931,7 @@ def _accept_onnx_gaps(report: ScanReport, left_out: set[str], runtime_ops: set[s
     Lazaret's parser has read every such model in full (the headers check).
     """
     for path, gaps in report.gaps.items():
-        if path in left_out or path not in report.partial:
+        if path in left_out or path not in report.partial or not gaps <= {"size", "schema"}:
             continue
         if "schema" in gaps and path not in runtime_ops:
             continue
@@ -943,6 +944,42 @@ def _accept_onnx_gaps(report: ScanReport, left_out: set[str], runtime_ops: set[s
         report.scanned.add(path)
         report.findings.append(
             Finding(report.scanner, "warn", path, "scan incomplete: " + "; ".join(why))
+        )
+
+
+MAX_TEXT_BYTES = 1024 * 1024
+
+
+def _plain_text(path: Path) -> bool:
+    """True for a small file that is strict UTF-8 with no control bytes but tab and
+    newlines: no msgpack, pickle or other binary can pass for it."""
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_TEXT_BYTES:
+            return False
+        text = path.read_bytes().decode("utf-8", errors="strict")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return not any((ord(ch) < 32 and ch not in "\t\n\r") or ord(ch) == 127 for ch in text)
+
+
+def _accept_text_gaps(report: ScanReport, files: list[PinnedFile], quarantine: Path) -> None:
+    """Accept ModelAudit's Flax routing gap on a documentation file that Lazaret has read
+    itself as plain text. It stays a note; any other gap or file still fails."""
+    docs = {f.path for f in files if f.kind == "docs" and not f.left_out}
+    for path, gaps in report.gaps.items():
+        if gaps != {"text"} or path not in report.partial or path not in docs:
+            continue
+        if not _plain_text(quarantine / "files" / path):
+            continue
+        del report.partial[path]
+        report.scanned.add(path)
+        report.findings.append(
+            Finding(
+                report.scanner,
+                "info",
+                path,
+                "Flax routing could not finish on this file; Lazaret read it as plain text",
+            )
         )
 
 

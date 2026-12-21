@@ -5,6 +5,11 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- ModelAudit sends a file without an extension, such as `LICENSE`, to its Flax msgpack check, which cannot finish on plain text and fails the scan. Lazaret now accepts that one gap only for a file it classed as documentation and has read itself as strict UTF-8 text with no control bytes; it is recorded as a note. Any other incomplete scan still fails.
+- ModelAudit exits with code 2 whenever coverage is incomplete. When it reports no errors and lists every incomplete file, the scan step now judges those files instead of failing on the exit code alone, so the known ONNX gaps are accepted on real reports too.
+
 ## [0.97.6] - 2026-12-21
 
 ### Fixed
