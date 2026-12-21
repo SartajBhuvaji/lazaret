@@ -324,6 +324,10 @@ class GpuTestConfig(_Strict):
     detonate_remote_code: bool = False
     agent_probes: bool = False
     capture_device_evidence: bool = False
+    # A rented machine fetches public, unchanged files from the Hub at the pinned commit
+    # instead of having them uploaded; each must still match the pinned hash, and any
+    # file that does not is uploaded as before. Gated and private models always upload.
+    fetch_from_hub: bool = True
     agent_tool_parser: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
     digitalocean: DigitalOceanGpu = DigitalOceanGpu()
     lambda_cloud: LambdaGpu = LambdaGpu()

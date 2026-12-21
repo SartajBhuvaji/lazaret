@@ -1597,3 +1597,66 @@ def test_parse_watch() -> None:
 
 def test_the_boot_script_installs_the_host_monitor() -> None:
     assert "apt-get install -y -q bpftrace" in boot_script(30)
+
+
+class HubHost(FakeHost):
+    """A FakeHost whose curl serves ``hub`` bytes by file name."""
+
+    def __init__(self, hub: dict[str, bytes]) -> None:
+        super().__init__()
+        self.hub = hub
+        self.uploaded: list[str] = []
+        self.pending = ("", b"")
+
+    def run(self, command: str, timeout: float) -> Completed:
+        if "curl " in command:
+            self.commands.append(command)
+            name = next(n for n in self.hub if f"/model/{n}.lazaret-partial" in command)
+            self.pending = (name, self.hub[name])
+            return Completed(0, f"{sha(self.hub[name])}  /r/model/{name}.lazaret-partial\n", "")
+        if command.startswith("sudo -n mv "):
+            self.commands.append(command)
+            name, data = self.pending
+            self.files[name] = data
+            return Completed(0, "", "")
+        return super().run(command, timeout)
+
+    def upload(self, files: Sequence[tuple[str, Path]], dest: str, timeout: float) -> None:
+        if dest.endswith("/model"):
+            self.uploaded += [name for name, _ in files]
+        super().upload(files, dest, timeout)
+
+
+def test_the_machine_fetches_public_files_and_uploads_the_rest(tmp_path: Path) -> None:
+    weights, config = tmp_path / "w", tmp_path / "c"
+    weights.write_bytes(b"weights")
+    config.write_bytes(b"{}")
+    files = [
+        ("model.safetensors", weights, sha(b"weights")),
+        ("config.json", config, sha(b"{}")),
+    ]
+    # The Hub serves the right weights and a different config.json.
+    host = HubHost({"model.safetensors": b"weights", "config.json": b"tampered"})
+    urls = {name: f"https://huggingface.co/org/m/resolve/{COMMIT}/{name}" for name, *_ in files}
+    session = Session()
+    run_session(host, files, replace(JOB, hub_urls=urls), session)
+    assert host.uploaded == ["config.json"]
+    assert session.fetched == 1
+    assert session.files_ok
+    assert "1 fetched from the Hub" in session.files_detail
+    assert any("rm -f" in c and "config.json.lazaret-partial" in c for c in host.commands)
+    assert all("--proto =https" in c for c in host.commands if "curl " in c)
+
+
+def test_hub_urls_only_for_public_unchanged_files(tmp_path: Path) -> None:
+    run = passed_run(tmp_path)
+    run.source.commit = COMMIT
+    name = run.files[0].path
+    quarantine = tmp_path / "q"
+    original = (name, quarantine / "files" / name, "x")
+    rebuilt = (name, quarantine / "rebuilt" / name, "x")
+    urls = step_module._hub_urls(run, quarantine, [original])
+    assert urls == {name: f"https://huggingface.co/{run.source.repo_id}/resolve/{COMMIT}/{name}"}
+    assert step_module._hub_urls(run, quarantine, [rebuilt]) == {}
+    run.source.gated = True
+    assert step_module._hub_urls(run, quarantine, [original]) == {}

@@ -8,8 +8,9 @@ modules in :mod:`lazaret_ml.providers`). Everything else is the same everywhere:
    against a known key rather than trusted on first use. Both are deleted afterwards.
 2. The boot script schedules a shutdown after ``gpu_test.max_minutes``, installs Docker
    if the image lacks it, and wires up the NVIDIA container runtime.
-3. The promoted files are streamed over SSH, then hashed on the machine: the folder must
-   hold exactly those files with exactly those hashes.
+3. Public, unchanged files are fetched by the machine from the Hub at the pinned commit
+   (see :func:`fetch_from_hub`); the rest are streamed over SSH. Then everything is
+   hashed on the machine: the folder must hold exactly those files with those hashes.
 4. The serving image is pulled by digest and run with the GPU, no network, a read-only
    root filesystem and the model mounted read-only (see :mod:`lazaret_ml.gpu.harness`).
    While it runs, ``bpftrace`` on the host records every program started on the machine
@@ -181,6 +182,7 @@ class Session:
     gpus: list[str] = field(default_factory=list)
     files_ok: bool = False
     files_detail: str = ""
+    fetched: int = 0  # files the machine fetched from the Hub instead of an upload
     result: dict[str, Any] | None = None
     error: str | None = None
     stage: str = "machine"
@@ -508,6 +510,9 @@ class Job:
     # the image the harness runs in, beside the model container.
     model_file: str | None = None
     harness_image: str | None = None
+    # Files the machine may fetch itself, by name: the public URL of that file at the
+    # pinned commit. The fetched bytes must match the file's hash or it is uploaded.
+    hub_urls: dict[str, str] = field(default_factory=dict)
 
     @property
     def gguf(self) -> bool:
@@ -854,7 +859,11 @@ def run_session(
     session.stage = "files"
     minutes = job.max_minutes * 60
     host.run(f'rm -rf "{root}/model" "{root}/job"', 120)
-    host.upload([(name, path) for name, path, _ in files], f"{root}/model", minutes)
+    fetched = fetch_from_hub(host, f"{root}/model", files, job.hub_urls, minutes)
+    session.fetched = len(fetched)
+    rest = [(name, path) for name, path, _ in files if name not in fetched]
+    if rest:
+        host.upload(rest, f"{root}/model", minutes)
     with tempfile.TemporaryDirectory(prefix="lazaret-job-") as scratch:
         job_file = Path(scratch) / "job.json"
         job_file.write_text(
@@ -891,6 +900,7 @@ def run_session(
         "; ".join(problems[:5])
         if problems
         else f"{len(files)} file(s) on the machine, hashes match the promoted set"
+        + (f" ({session.fetched} fetched from the Hub)" if session.fetched else "")
     )
     if problems:
         return
@@ -1163,6 +1173,46 @@ def error_lines(text: str, keep: int = 3, width: int = 600) -> str:
         if any(m in line for m in marks) and not line.startswith(MARKER)
     ]
     return " | ".join(found[-keep:])[-width:]
+
+
+def fetch_from_hub(
+    host: Host,
+    dest: str,
+    files: Sequence[tuple[str, Path, str]],
+    urls: dict[str, str],
+    timeout: float,
+) -> set[str]:
+    """Have the machine fetch the files in ``urls`` itself. Returns the names it got.
+
+    Each file is written beside its place and moved in only when its SHA-256 matches the
+    one checked here; anything else is removed, to be uploaded instead. No secret is
+    sent: only public files are listed. The whole folder is hashed again afterwards.
+    """
+    got: set[str] = set()
+    for name, _, sha in files:
+        url = urls.get(name)
+        if url is None:
+            continue
+        target = f"{dest}/{name}"
+        part = shlex.quote(target + ".lazaret-partial")
+        command = (
+            f"{host.sudo}mkdir -p {shlex.quote(target.rsplit('/', 1)[0])} && "
+            f"{host.sudo}curl -fsSL --proto =https --retry 3 -o {part} {shlex.quote(url)} && "
+            f"sha256sum {part}"
+        )
+        done = host.run(command, timeout)
+        listed = done.stdout.split()
+        moved = (
+            done.returncode == 0
+            and bool(listed)
+            and listed[0] == sha
+            and host.run(f"{host.sudo}mv {part} {shlex.quote(target)}", 120).returncode == 0
+        )
+        if moved:
+            got.add(name)
+            continue
+        host.run(f"{host.sudo}rm -f {part}", 120)
+    return got
 
 
 def compare_hashes(expected: dict[str, str], listing: str) -> list[str]:

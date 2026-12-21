@@ -55,6 +55,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from secrets import randbelow
 from typing import Any
+from urllib.parse import quote
 
 from lazaret_ml.config import Config, GpuTestConfig, Secrets
 from lazaret_ml.formats import headers
@@ -320,6 +321,11 @@ def run_gpu_test(
         capture_device_evidence=gpu.capture_device_evidence,
         shard=shard,
         shard_seed=randbelow(2**31),
+        hub_urls=(
+            _hub_urls(run, quarantine, files)
+            if gpu.fetch_from_hub and gpu.provider != "local"
+            else {}
+        ),
     )
     session = Session()
     try:
@@ -631,6 +637,30 @@ def _gpu_inputs(
                 raise GpuSetupError(f"{name}: differs from the pinned or rebuilt model files")
         inputs.append((name, path, sha256))
     return inputs
+
+
+def _hub_urls(
+    run: RunState, quarantine: Path, files: list[tuple[str, Path, str]]
+) -> dict[str, str]:
+    """Public URLs at the pinned commit for files the Hub serves unchanged.
+
+    Only for a public, ungated model, and never for a rebuilt file. The machine checks
+    each fetched file's SHA-256 against the one in ``files``, so a URL that serves
+    anything else only means that file is uploaded.
+    """
+    source = run.source
+    if source.gated or source.private or not source.commit:
+        return {}
+    originals = {file.path for file in run.files if not file.left_out}
+    urls = {}
+    for name, path, _ in files:
+        relative = path.relative_to(quarantine).as_posix()
+        if name in originals and not relative.startswith(f"{REBUILT_DIR}/"):
+            urls[name] = (
+                f"https://huggingface.co/{quote(source.repo_id)}/resolve/"
+                f"{source.commit}/{quote(name)}"
+            )
+    return urls
 
 
 def _judge(session: Session, job: Job, record: Callable[[str, Status, str], None]) -> None:

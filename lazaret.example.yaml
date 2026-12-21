@@ -76,6 +76,9 @@ gpu_test:
   agent_probes: false
   # Capture before/after GPU settings and NVIDIA core-device ioctl requests on a dedicated rental.
   capture_device_evidence: false
+  # A rented machine fetches public, unchanged files from the Hub at the pinned commit
+  # instead of an upload. Each must match its pinned hash or it is uploaded.
+  fetch_from_hub: true
   # agent_tool_parser: hermes
   # GGUF models are served by llama.cpp beside a Python harness container. Unset: the
   # pinned defaults. Overrides must be pinned by digest.
