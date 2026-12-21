@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.98.0] - 2026-12-21
+
 ### Added
 
 - The weight diff maps GGUF tensor names for the `glm4` architecture, including the fused `gate_up_proj` and GLM-4's two extra norms.
