@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.97.5] - 2026-12-21
+
 ### Changed
 
 - When DigitalOcean has no free GPU Droplet of the configured size in the region, the GPU test now records a capacity Warning ("not exercised") instead of a setup failure, like other cases where no machine can be had. The sandbox still treats it as a setup failure.
