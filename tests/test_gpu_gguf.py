@@ -4,6 +4,8 @@ by the harness from a pinned Python container beside it."""
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -12,7 +14,7 @@ import pytest
 from pydantic import ValidationError
 
 from lazaret_ml.config import GGUF_IMAGE, HARNESS_IMAGE
-from lazaret_ml.gpu import agent_probe, harness
+from lazaret_ml.gpu import agent_probe, harness, shard_probe
 from lazaret_ml.gpu.machine import LLAMA_SERVER, parse_watch
 from lazaret_ml.runs import Status
 from lazaret_ml.sandbox.docker import Completed
@@ -199,3 +201,26 @@ def test_gguf_serving_can_be_turned_off(tmp_path: Path) -> None:
         "not applicable: GGUF serving is off (gpu_test.serve_gguf)"
     )
     assert run.step("gpu-test").checks[0].routine is True
+
+
+def test_the_copied_harness_finds_its_probes_under_python_isolated_mode(tmp_path: Path) -> None:
+    # On the machine the files sit in /job and run as `python3 -I /job/harness.py`,
+    # which leaves /job off sys.path.
+    job = tmp_path / "job"
+    job.mkdir()
+    for module in (harness, agent_probe, shard_probe):
+        source = Path(module.__file__ or "")
+        (job / source.name).write_bytes(source.read_bytes())
+    script = (
+        "import runpy, sys; ns = runpy.run_path(sys.argv[1], run_name='harness'); "
+        "print(ns['_sibling']('agent_probe').__name__, ns['_sibling']('shard_probe').__name__)"
+    )
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-I", "-c", script, str(job / "harness.py")],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == ["agent_probe", "shard_probe"]

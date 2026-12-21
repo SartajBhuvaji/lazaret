@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import http.client
 import importlib
+import importlib.util
 import json
 import os
 import sys
@@ -144,8 +145,25 @@ def make_cache_dirs() -> None:
                 Path(folder).mkdir(parents=True, exist_ok=True)
 
 
+def _sibling(name: str) -> Any:  # noqa: ANN401
+    """A module shipped beside this one: from the package, or else by its file.
+
+    On the machine the harness runs as ``python3 -I /job/harness.py``, and ``-I`` leaves
+    the script's folder off ``sys.path``, so the sibling is loaded from its path.
+    """
+    if __package__:
+        return importlib.import_module(f"{__package__}.{name}")
+    path = Path(__file__).with_name(f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def run_native(job: dict[str, Any], result: dict[str, Any]) -> None:
-    probe = importlib.import_module(f"{__package__}.agent_probe" if __package__ else "agent_probe")
+    probe = _sibling("agent_probe")
     start = time.monotonic()
     deadline = start + int(job["max_minutes"]) * 60
     evidence: dict[str, Any] = {"complete": False, "turns": 0, "calls": [], "replies": []}
@@ -187,7 +205,7 @@ def wait_ready(probe: Any, deadline: float, sleep: Callable[[float], None] = tim
 
 def run_server(job: dict[str, Any], result: dict[str, Any]) -> None:
     """Drive a model server in another container: prompts, then the agent probe if on."""
-    probe = importlib.import_module(f"{__package__}.agent_probe" if __package__ else "agent_probe")
+    probe = _sibling("agent_probe")
     host, _, port = str(job["server"]).rpartition(":")
     vars(probe).update(HOST=host, PORT=int(port))
     start = time.monotonic()
@@ -248,7 +266,7 @@ def run(job: dict[str, Any], engines: dict[str, Any] = ENGINES) -> dict[str, Any
 
 def run_shard(job: dict[str, Any], result: dict[str, Any], model: str = MODEL) -> None:
     """Probe feed-forward units one at a time instead of serving the model."""
-    probe = importlib.import_module(f"{__package__}.shard_probe" if __package__ else "shard_probe")
+    probe = _sibling("shard_probe")
     result["shard"] = probe.probe(Path(model), float(job["shard_seconds"]), int(job["shard_seed"]))
     result["engine"] = "shard probe"
     result["ok"] = True
