@@ -45,6 +45,7 @@ from typing import IO, Any, Protocol
 
 from lazaret_ml import run_log
 from lazaret_ml.gpu import device_evidence
+from lazaret_ml.gpu.provisioning import GpuCapacityUnavailable
 from lazaret_ml.sandbox.docker import Completed, Runner
 
 HARNESS = Path(__file__).with_name("harness.py")
@@ -1286,6 +1287,8 @@ def rented(
                 machine_id = machines.create(name, user_data(keys, max_minutes, script))
             except GpuSetupError:
                 raise
+            except GpuCapacityUnavailable:
+                raise  # no free machine is coverage, which the step reports
             except Exception as exc:
                 raise GpuSetupError(f"cannot create the machine: {_reason(exc)}") from None
             session.teardown = f"machine {machine_id}"
