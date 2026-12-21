@@ -546,7 +546,7 @@ def docker_run(
     return " ".join(
         [
             host.docker,
-            f"run -d --name {name} --pull never --gpus {_gpu_arg(devices)} {network_args} --read-only",
+            f"run -d --name {name} --pull never --no-healthcheck --gpus {_gpu_arg(devices)} {network_args} --read-only",
             *([f"--platform {shlex.quote(platform)}"] if platform else []),
             # Scratch space is the only writable place. It allows exec: Triton and
             # TorchInductor compile small libraries there and load them.
@@ -583,7 +583,7 @@ def llama_run(
     return " ".join(
         [
             host.docker,
-            f"run -d --name {name} --pull never --gpus {_gpu_arg(devices)}",
+            f"run -d --name {name} --pull never --no-healthcheck --gpus {_gpu_arg(devices)}",
             f"{_canary_network_args(network)} --network-alias {SERVER_ALIAS} --read-only",
             *([f"--platform {shlex.quote(platform)}"] if platform else []),
             "--tmpfs /tmp:rw,size=1g --security-opt no-new-privileges --cap-drop ALL",
@@ -602,7 +602,7 @@ def harness_run(host: Host, job: Job, name: str, network: str) -> str:
     return " ".join(
         [
             host.docker,
-            f"run -d --name {name} --pull never {_canary_network_args(network)} --read-only",
+            f"run -d --name {name} --pull never --no-healthcheck {_canary_network_args(network)} --read-only",
             "--tmpfs /tmp:rw,size=64m --security-opt no-new-privileges --cap-drop ALL",
             "--user 65534:65534 --pids-limit 64",
             f'-v "{host.root}/job:/job:ro"',
@@ -665,7 +665,7 @@ def _canary_network(host: Host, job: Job, session: Session, name: str) -> Iterat
         )
         image = shlex.quote(job.python_image)
         launched = host.run(
-            f"{docker} run -d --name {gateway} --network-alias {CANARY_ALIAS} {args} {sandbox} "
+            f"{docker} run -d --no-healthcheck --name {gateway} --network-alias {CANARY_ALIAS} {args} {sandbox} "
             f"--log-driver json-file --entrypoint python3 {image} -u -c {shlex.quote(CANARY_SCRIPT)}",
             60,
         )
