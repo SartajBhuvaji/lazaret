@@ -191,7 +191,9 @@ def test_gpu_device_view_verifies_current_capture(
     state.save(run)
     (state.path(run.run_id).parent / name).write_bytes(raw + (b" " if replace_file else b""))
     view = served.client.get(f"/api/runs/{run.run_id}").json()["gpu_device"]
-    assert view == {"sha256": digest, "capture": None if replace_file else evidence}
+    # A capture saved before ioctl_calls existed still reads, with the count at 0.
+    expected = None if replace_file else {**evidence, "ioctl_calls": 0}
+    assert view == {"sha256": digest, "capture": expected}
 
 
 def test_exports_run_evidence_as_plain_text(config: Path, served: Served) -> None:

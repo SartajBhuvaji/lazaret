@@ -118,7 +118,7 @@ _EXPECTED = re.compile(
 )
 _IMAGE_EXEC_DIR = re.compile(
     r"/(?:usr/(?:local/)?(?:s?bin)|bin|sbin|usr/local/cuda(?:-[\d.]+)?/bin"
-    r"|usr/lib/gcc/(?:x86_64|aarch64)-linux-gnu/\d+"
+    r"|usr/(?:lib|libexec)/gcc/(?:x86_64|aarch64)-linux-gnu/\d+"
     r"|usr/local/lib/python\d+\.\d+/(?:dist|site)-packages/triton/backends/nvidia/bin"
     r"|opt/venv/bin|app)"
 )
@@ -768,7 +768,9 @@ def _review_device_evidence(
         record(
             "nvml-ioctls",
             Status.PASSED,
-            f"{len(evidence.ioctls)} NVIDIA device ioctl(s) captured" + reference,
+            f"{len(evidence.ioctls)} distinct NVIDIA device ioctl(s) captured"
+            + (f" from {evidence.ioctl_calls} call(s)" if evidence.ioctl_calls else "")
+            + reference,
         )
 
 

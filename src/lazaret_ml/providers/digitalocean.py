@@ -27,10 +27,12 @@ access to the trusted bucket only.
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lazaret_ml.gpu.machine import GpuSetupError
+from lazaret_ml.gpu.provisioning import GpuCapacityUnavailable
 from lazaret_ml.trust import bucket as store
 from lazaret_ml.trust.bucket import BucketError, S3Bucket, bucket_and_prefix, reason
 
@@ -181,6 +183,16 @@ class SpacesBucket(S3Bucket):
         return head
 
 
+# What the API says when a size has no free machine in a region at the moment.
+NO_CAPACITY = "Size is not available in this region"
+
+
+def _gpu_count(size: str) -> int:
+    """The GPU count in a size slug such as gpu-h100x8-640gb; 1 if it has none."""
+    found = re.match(r"^gpu-[a-z0-9]+x([1-9][0-9]*)-", size)
+    return int(found[1]) if found else 1
+
+
 class Droplets:
     """Droplets for one job, tagged ``lazaret``. Only this host holds the token."""
 
@@ -192,6 +204,7 @@ class Droplets:
         purpose: str = "the GPU test",
     ) -> None:
         self.config = config
+        self.purpose = purpose
         self.ssh_user = config.ssh_user
         if client is None:
             token = secrets.get("DIGITALOCEAN_TOKEN")
@@ -237,8 +250,16 @@ class Droplets:
             body["ssh_keys"] = [self.key_id]
         try:
             done = self.client.droplets.create(body=body)
-        except BaseException:
+        except BaseException as exc:
             self._forget_key()
+            # No machine of this size free in the region right now: coverage, not setup.
+            if self.purpose == "the GPU test" and NO_CAPACITY in str(exc):
+                count = _gpu_count(self.config.size)
+                raise GpuCapacityUnavailable(
+                    count,
+                    "digitalocean",
+                    f"{self.config.size} is not available in {self.config.region} right now",
+                ) from None
             raise
         return str(done["droplet"]["id"])
 
