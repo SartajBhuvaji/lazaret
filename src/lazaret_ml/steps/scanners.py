@@ -74,8 +74,8 @@ class ScanReport:
     # Files the scanner says it could not read fully, with its reasons. They do not count
     # as scanned; the scan step decides what that means for each file.
     partial: dict[str, str] = field(default_factory=dict)
-    # Of those, ONNX models whose only gaps are ones ModelAudit's report explains and
-    # Lazaret knows (see :func:`_onnx_gaps`): ``size`` and/or ``schema``.
+    # Of those, files whose only gaps are ones Lazaret knows: ONNX models' ``size`` and/or
+    # ``schema`` (see :func:`_onnx_gaps`), and ``text`` (see TEXT_ROUTING_REASON).
     gaps: dict[str, set[str]] = field(default_factory=dict)
 
 
@@ -163,6 +163,10 @@ SCHEMA_REASON = "onnx_schema_validation_failed"
 # in bounded pieces: no raw byte detectors, no network string scan, no schema check.
 SIZE_GAPS = frozenset({"raw_detector_budget_exceeded", "structured_text_unavailable"})
 SIZE_SCHEMA_REASON = "file_backed_structure_not_full_model_proto"
+# ModelAudit sends a file with no extension (LICENSE, NOTICE) to its Flax msgpack check,
+# which cannot finish on plain text. Lazaret accepts it only for a documentation file it
+# has read itself as plain text (see the scan step).
+TEXT_ROUTING_REASON = "flax_msgpack_routing_incomplete"
 
 
 def _onnx_gaps(path: str, reasons: str, checks: object) -> set[str] | None:
@@ -370,9 +374,22 @@ class ModelAudit:
                 gaps = _onnx_gaps(path, reasons, data.get("checks"))
                 if gaps:
                     report.gaps[path] = gaps
+                elif reasons == TEXT_ROUTING_REASON:
+                    report.gaps[path] = {"text"}
             if data.get("incomplete_coverage") and not partial:
                 report.errors.append("the scan reported incomplete coverage")
-            if data.get("has_errors") or output.exit_code not in self.exit_codes:
+            # ModelAudit exits 2 when coverage is incomplete. With no error reported and
+            # every incomplete file listed, the partial files say it all: the scan step
+            # fails each one unless it is a gap Lazaret knows and has checked itself.
+            incomplete_only = (
+                output.exit_code == 2
+                and not data.get("has_errors")
+                and bool(data.get("incomplete_coverage"))
+                and bool(report.partial)
+            )
+            if data.get("has_errors") or (
+                output.exit_code not in self.exit_codes and not incomplete_only
+            ):
                 report.errors.append(f"scan reported errors (exit code {output.exit_code})")
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             report.errors.append(f"cannot read the report: {exc}")
