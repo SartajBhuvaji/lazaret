@@ -406,6 +406,15 @@ def test_extract_checks_every_hash(tmp_path: Path) -> None:
         extract(tar_of([], {}), {"a.bin": expected(b"good")}, tmp_path)
 
 
+def test_extract_fails_when_the_copy_is_cut_off(tmp_path: Path) -> None:
+    body = b"tensor bytes" * 4096
+    whole = tar_of([regular("a.bin", body)], {"a.bin": body}).read()
+    for cut in (100, 600, len(body) // 2):
+        with pytest.raises(SandboxSetupError, match="cut off"):
+            extract(io.BytesIO(whole[:cut]), {"a.bin": expected(body)}, tmp_path)
+        assert list(tmp_path.iterdir()) == []
+
+
 @pytest.mark.parametrize("name", ["", "/etc/x", "a/../b", "./a", "a//b", "a\\b", "a/"])
 def test_unsafe_names_are_refused(name: str) -> None:
     with pytest.raises(SandboxSetupError):
