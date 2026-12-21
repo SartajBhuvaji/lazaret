@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.97.0] - 2026-12-21
+
 ### Changed
 
 - A rented GPU machine now fetches public, unchanged model files from the Hub at the pinned commit instead of having them uploaded from the controller. Each fetched file must match its pinned SHA-256 or it is removed and uploaded as before. Gated and private models, and rebuilt files, are always uploaded. Turn it off with `gpu_test.fetch_from_hub: false`.
