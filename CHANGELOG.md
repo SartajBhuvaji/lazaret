@@ -5,6 +5,11 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The GPU activity check now accepts the C compiler where Ubuntu 24.04 installs it (`/usr/libexec/gcc/<arch>/<version>/cc1` and `collect2`). Triton calls it on every vLLM load; the program names were already expected, only that folder was missing.
+- The NVIDIA ioctl capture keeps each distinct (process, device, request) once and records the total number of calls beside them. A vLLM load repeats the same requests thousands of times and filled the 4096-row limit, failing the check.
+
 ## [0.97.4] - 2026-12-21
 
 ### Fixed

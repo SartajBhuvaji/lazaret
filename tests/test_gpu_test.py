@@ -1549,6 +1549,14 @@ def test_expected_program_name_outside_image_directories_fails(tmp_path: Path) -
     assert "/scratch/gcc" in found["activity"][1]
 
 
+def test_the_compiler_in_libexec_is_expected_but_not_elsewhere() -> None:
+    # Ubuntu 24.04 keeps cc1 and collect2 in /usr/libexec; Triton calls them on a vLLM load.
+    assert step_module._expected_program("/usr/libexec/gcc/x86_64-linux-gnu/13/cc1")
+    assert step_module._expected_program("/usr/libexec/gcc/x86_64-linux-gnu/13/collect2")
+    assert not step_module._expected_program("/usr/libexec/gcc/x86_64-linux-gnu/13/miner")
+    assert not step_module._expected_program("/usr/libexec/cc1")
+
+
 def test_gpu_activity_includes_full_paths_and_sampled_arguments(tmp_path: Path) -> None:
     result = {**GOOD, "observed_argv": ["/usr/bin/python3: ['python3', '/job/harness.py']"]}
     found = gpu(tmp_path, ready_run(tmp_path), FakeHost(result=result))

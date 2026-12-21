@@ -40,7 +40,9 @@ class DeviceEvidence(BaseModel):
     after: dict[str, dict[str, str]] = Field(default_factory=dict)
     state_error: str | None = None
     ioctl_error: str | None = None
+    # Each distinct (pid, minor, request) once; ``ioctl_calls`` counts every call seen.
     ioctls: list[Ioctl] = Field(default_factory=list, max_length=MAX_IOCTLS)
+    ioctl_calls: int = Field(default=0, ge=0)
 
 
 def snapshot(text: str, devices: list[str]) -> dict[str, dict[str, str]]:
@@ -66,7 +68,11 @@ def ioctl_rows(text: str, cgroup: str, suffix: str) -> tuple[list[Ioctl], str | 
     rows: list[Ioctl] = []
     pattern = re.compile(rf"I {cgroup} ([0-9]+) ([0-9]+) ([0-9a-f]{{8}}){re.escape(suffix)}")
     lines = text.splitlines()
-    error = "ioctl capture reached its event limit" if len(lines) > MAX_IOCTLS else None
+    error = (
+        f"more than {MAX_IOCTLS} distinct NVIDIA ioctl requests"
+        if len(lines) > MAX_IOCTLS
+        else None
+    )
     for line in lines[:MAX_IOCTLS]:
         if (match := pattern.fullmatch(line)) is None:
             return rows, "invalid NVIDIA ioctl trace record"
