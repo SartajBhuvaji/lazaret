@@ -5,6 +5,11 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The weight diff maps GGUF tensor names for the `glm4` architecture, including the fused `gate_up_proj` and GLM-4's two extra norms.
+- The weight diff compares a base in the original ChatGLM layout (`transformer.encoder.layers.N`, such as `zai-org/glm-4-9b-chat`) with a candidate using the Hugging Face GLM names (its `-hf` conversion). The fused `query_key_value` is read as its q, k and v rows in place.
+
 ## [0.97.4] - 2026-12-21
 
 ### Fixed

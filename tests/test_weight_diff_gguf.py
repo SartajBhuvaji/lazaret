@@ -266,3 +266,17 @@ def test_no_base_leaves_gguf_uncompared(tmp_path: Path) -> None:
     found = diff(tmp_path, run, hub, sandbox)
     assert set(found) == {"gguf", "base"}
     assert INFO  # keeps the shared fixture import
+
+
+def test_glm4_names_follow_the_glm4_layout() -> None:
+    assert hf_name("blk.2.ffn_up.weight", "glm4") == "model.layers.2.mlp.gate_up_proj.weight"
+    assert hf_name("blk.2.post_attention_norm.weight", "glm4") == (
+        "model.layers.2.post_self_attn_layernorm.weight"
+    )
+    assert hf_name("blk.2.post_ffw_norm.weight", "glm4") == (
+        "model.layers.2.post_mlp_layernorm.weight"
+    )
+    assert hf_name("blk.2.ffn_norm.weight", "glm4") == (
+        "model.layers.2.post_attention_layernorm.weight"
+    )
+    assert hf_name("blk.2.ffn_up.weight") == "model.layers.2.mlp.up_proj.weight"

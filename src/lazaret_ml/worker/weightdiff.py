@@ -25,8 +25,9 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -276,6 +277,75 @@ def _onnx_index(root: Path, rel: str, external: list[str]) -> tuple[dict[str, En
     return found, len(tensors) - len(found)
 
 
+_CHATGLM_LAYER = re.compile(r"^transformer\.encoder\.layers\.(\d+)\.(.+)$")
+_CHATGLM_GLOBAL = {
+    "transformer.embedding.word_embeddings.weight": "model.embed_tokens.weight",
+    "transformer.encoder.final_layernorm.weight": "model.norm.weight",
+    "transformer.output_layer.weight": "lm_head.weight",
+}
+_CHATGLM_PARTS = {
+    "input_layernorm.weight": "input_layernorm.weight",
+    "post_attention_layernorm.weight": "post_attention_layernorm.weight",
+    "self_attention.dense.weight": "self_attn.o_proj.weight",
+    "mlp.dense_h_to_4h.weight": "mlp.gate_up_proj.weight",
+    "mlp.dense_4h_to_h.weight": "mlp.down_proj.weight",
+}
+
+
+def _rows(entry: Entry, start: int, count: int) -> Entry:
+    """Rows ``start`` to ``start + count`` of a stored tensor, read in place."""
+    rows = entry.shape[0]
+    if entry.inline is not None or entry.row_order is not None or entry.nbytes % rows:
+        raise TensorError("cannot take rows of this tensor")
+    width = entry.nbytes // rows
+    return replace(
+        entry,
+        shape=(count, *entry.shape[1:]),
+        offset=entry.offset + start * width,
+        nbytes=count * width,
+    )
+
+
+def chatglm_as_hf(tensors: dict[str, Entry]) -> dict[str, Entry] | None:
+    """A ChatGLM-layout checkpoint (``transformer.encoder.layers.N...``, as in
+    THUDM/zai-org glm-4-9b-chat) under the Hugging Face GLM names its ``-hf`` conversion
+    uses, or None if it is not one. The fused ``query_key_value`` is read as its q, k and v
+    row ranges: q has as many rows as ``self_attention.dense`` has columns, and k and v
+    share the rest equally. Anything not mapped keeps its name."""
+    if not any(_CHATGLM_LAYER.match(name) for name in tensors):
+        return None
+    out: dict[str, Entry] = {}
+    for name, entry in tensors.items():
+        layer = _CHATGLM_LAYER.match(name)
+        if name in _CHATGLM_GLOBAL:
+            out[_CHATGLM_GLOBAL[name]] = entry
+        elif layer and layer[2] in _CHATGLM_PARTS:
+            out[f"model.layers.{layer[1]}.{_CHATGLM_PARTS[layer[2]]}"] = entry
+        elif layer and layer[2] in (
+            "self_attention.query_key_value.weight",
+            "self_attention.query_key_value.bias",
+        ):
+            dense = tensors.get(
+                f"transformer.encoder.layers.{layer[1]}.self_attention.dense.weight"
+            )
+            if dense is None or len(dense.shape) != 2:
+                out[name] = entry
+                continue
+            q = dense.shape[1]
+            kv, odd = divmod(entry.shape[0] - q, 2)
+            if odd or kv <= 0:
+                out[name] = entry
+                continue
+            kind = name.rsplit(".", 1)[1]
+            prefix = f"model.layers.{layer[1]}.self_attn"
+            out[f"{prefix}.q_proj.{kind}"] = _rows(entry, 0, q)
+            out[f"{prefix}.k_proj.{kind}"] = _rows(entry, q, kv)
+            out[f"{prefix}.v_proj.{kind}"] = _rows(entry, q + kv, kv)
+        else:
+            out[name] = entry
+    return out
+
+
 def compare(
     candidate: Path,
     candidate_files: list[str],
@@ -286,15 +356,20 @@ def compare(
     gguf: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     theirs = index(base, base_files)
+    ours = index(candidate, candidate_files) if candidate_files else {}
+    # A base in the original ChatGLM layout, against a candidate that uses the Hugging Face
+    # names (a ``-hf`` conversion or its fine-tune): compare under the same names.
+    if ours and chatglm_as_hf(ours) is None and (renamed := chatglm_as_hf(theirs)) is not None:
+        theirs = renamed
     if not onnx and not gguf:
-        return _compare(index(candidate, candidate_files), theirs)
+        return _compare(ours, theirs)
     variants = {}
     for label, files in (gguf or {}).items():
         variants[label] = _gguf_variant(candidate, files, theirs)
     for rel in onnx or []:
         ours, omitted = _onnx_index(candidate, rel, external or [])
         variants[rel] = {**_compare(ours, theirs), "omitted": omitted}
-    primary = _compare(index(candidate, candidate_files), theirs) if candidate_files else {}
+    primary = _compare(ours, theirs) if candidate_files else {}
     return {"ok": True, "primary": primary, "variants": variants}
 
 
