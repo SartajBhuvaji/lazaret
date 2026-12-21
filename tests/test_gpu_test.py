@@ -977,6 +977,20 @@ def test_a_machine_that_cannot_be_created_is_a_setup_error() -> None:
     assert session.teardown == "no machine was created"
 
 
+def test_no_free_machine_passes_through_as_capacity() -> None:
+    class Full(FakeMachines):
+        def create(self, name: str, user_data: str) -> str:
+            raise GpuCapacityUnavailable(1, "fake", "region full")
+
+    session = Session()
+    with (
+        pytest.raises(GpuCapacityUnavailable, match="region full"),
+        rented(Full(), "x", 30, session, run=fake_keygen),
+    ):
+        pass
+    assert session.teardown == "no machine was created"
+
+
 def keys(tmp_path: Path) -> Keys:
     return Keys(tmp_path, tmp_path / "login", "ssh-ed25519 L", "PRIVATE", "ssh-ed25519 H")
 
@@ -1248,6 +1262,24 @@ def test_digitalocean_gpu_droplets_get_the_job_key_and_lose_it() -> None:
     with pytest.raises(RuntimeError):
         machines.create("lazaret-y", "#cloud-config")
     assert keys.deleted == [41, 41]
+
+
+def test_a_full_region_is_a_capacity_warning_not_a_setup_failure() -> None:
+    def full(body: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("(None) Size is not available in this region.")
+
+    droplets, keys = FakeDroplets(), FakeKeys()
+    droplets.create = full  # type: ignore[method-assign]
+    client = type("Client", (), {"droplets": droplets, "ssh_keys": keys})()
+    machines = Droplets(GpuTestConfig().digitalocean, Secrets(), client=client)
+    machines.authorize("lazaret-x", "ssh-ed25519 AAAA job")
+    with pytest.raises(GpuCapacityUnavailable, match="gpu-h100x1-80gb is not available in"):
+        machines.create("lazaret-x", "#cloud-config")
+    assert keys.deleted == [41]
+    # A sandbox Droplet that cannot be made is still a setup failure.
+    sandbox = Droplets(GpuTestConfig().digitalocean, Secrets(), client=client, purpose="x")
+    with pytest.raises(RuntimeError):
+        sandbox.create("lazaret-y", "#cloud-config")
 
 
 class FakeEc2:
