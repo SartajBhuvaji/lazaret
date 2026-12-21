@@ -469,8 +469,18 @@ def extract(stream: IO[bytes], wanted: dict[str, tuple[int, str]], quarantine: P
 
     Only regular files that were asked for are taken; each must match the size and
     SHA-256 the agent reported, or nothing more is written and SandboxSetupError is
-    raised. No link, device or path outside the quarantine is ever created.
+    raised. No link, device or path outside the quarantine is ever created. A stream
+    that ends early, as when the connection drops, is a SandboxSetupError too.
     """
+    try:
+        _extract_files(stream, wanted, quarantine)
+    except (tarfile.TarError, EOFError) as exc:
+        raise SandboxSetupError(
+            f"the copy back from the remote sandbox was cut off ({type(exc).__name__}: {exc})"
+        ) from None
+
+
+def _extract_files(stream: IO[bytes], wanted: dict[str, tuple[int, str]], quarantine: Path) -> None:
     seen: set[str] = set()
     with tarfile.open(fileobj=stream, mode="r|") as archive:
         for member in archive:
@@ -487,11 +497,15 @@ def extract(stream: IO[bytes], wanted: dict[str, tuple[int, str]], quarantine: P
             partial = target.with_name(target.name + ".lazaret-partial")
             digest = hashlib.sha256()
             size = 0
-            with partial.open("wb") as out:
-                while chunk := source.read(CHUNK):
-                    digest.update(chunk)
-                    size += len(chunk)
-                    out.write(chunk)
+            try:
+                with partial.open("wb") as out:
+                    while chunk := source.read(CHUNK):
+                        digest.update(chunk)
+                        size += len(chunk)
+                        out.write(chunk)
+            except BaseException:
+                partial.unlink(missing_ok=True)
+                raise
             if (size, digest.hexdigest()) != wanted[name]:
                 partial.unlink()
                 raise SandboxSetupError(
