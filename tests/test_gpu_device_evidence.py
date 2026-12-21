@@ -46,7 +46,10 @@ def test_device_evidence_survives_cleanup_and_blocks_missing_coverage(
                     "".join(f"{line}{self.suffix}\n" for line in self.watch_log().splitlines()),
                     "",
                 )
+            if f'grep -c "^I {CGROUP} ' in command:
+                return Completed(0, "9000\n", "")  # the same request, many times over
             if f"^I {CGROUP} " in command:
+                assert "| sort -u |" in command
                 return Completed(0, f"I {CGROUP} 57 0 00001234{self.suffix}\n", "")
             return original
 
@@ -91,6 +94,10 @@ def test_device_evidence_survives_cleanup_and_blocks_missing_coverage(
             assert checks["nvml-ioctls"].reason is Reason.COVERAGE
         else:
             assert evidence["ioctls"] == [{"pid": 57, "minor": 0, "request": "0x00001234"}]
+            assert evidence["ioctl_calls"] == 9000
+            assert "1 distinct NVIDIA device ioctl(s) captured from 9000 call(s)" in (
+                checks["nvml-ioctls"].detail
+            )
             log = (tmp_path / "run.log").read_text(encoding="utf-8")
             assert "DEBUG gpu exec:" in log and "DEBUG gpu ioctl: pid=57" in log
             assert host.suffix not in log
