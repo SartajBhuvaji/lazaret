@@ -281,3 +281,33 @@ def test_the_fickling_worker_keeps_every_distinct_finding(
     assert found["findings"][-1]["severity"] == "OVERTLY_MALICIOUS"
     monkeypatch.setattr(ficklingscan, "MAX_FINDINGS", 100)
     assert ficklingscan.scan_file(tmp_path / "a.bin")["truncated"] is True
+
+
+def license_report(has_errors: bool = False) -> str:
+    where = "/quarantine/files/LICENSE"
+    return json.dumps(
+        {
+            "assets": [{"path": where, "type": "unknown"}],
+            "issues": [],
+            "checks": [],
+            "has_errors": has_errors,
+            "incomplete_coverage": True,
+            "file_metadata": {
+                where: {
+                    "analysis_incomplete": True,
+                    "scan_outcome": "inconclusive",
+                    "scan_outcome_reasons": ["flax_msgpack_routing_incomplete"],
+                }
+            },
+        }
+    )
+
+
+def test_modelaudit_exit_2_for_incomplete_coverage_defers_to_the_partial_files() -> None:
+    # ModelAudit 0.3.1 exits 2 on a plain-text LICENSE it routes to its Flax check.
+    report = ModelAudit().parse(ProgramOutput(2, license_report(), ""), [])
+    assert report.errors == []
+    assert report.partial == {"LICENSE": "flax_msgpack_routing_incomplete"}
+    assert report.gaps == {"LICENSE": {"text"}}
+    errored = ModelAudit().parse(ProgramOutput(2, license_report(has_errors=True), ""), [])
+    assert errored.errors == ["scan reported errors (exit code 2)"]

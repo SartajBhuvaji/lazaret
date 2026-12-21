@@ -16,8 +16,9 @@ SERVING_GPU_MINIMUM = {"kimi_k2": 16, "minimax_m1": 8, "minimax_text_01": 8, "mi
 class GpuCapacityUnavailable(Exception):
     """No configured rental can meet the requested count."""
 
-    def __init__(self, count: int, provider: str) -> None:
-        super().__init__(f"not exercised: no {count}-GPU instance from {provider}")
+    def __init__(self, count: int, provider: str, detail: str | None = None) -> None:
+        why = f": {detail}" if detail else ""
+        super().__init__(f"not exercised: no {count}-GPU instance from {provider}{why}")
 
 
 def select_machine(gpu: GpuTestConfig, count: int) -> GpuTestConfig:

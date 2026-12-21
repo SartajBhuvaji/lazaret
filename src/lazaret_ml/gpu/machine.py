@@ -45,6 +45,7 @@ from typing import IO, Any, Protocol
 
 from lazaret_ml import run_log
 from lazaret_ml.gpu import device_evidence
+from lazaret_ml.gpu.provisioning import GpuCapacityUnavailable
 from lazaret_ml.sandbox.docker import Completed, Runner
 
 HARNESS = Path(__file__).with_name("harness.py")
@@ -1126,12 +1127,22 @@ def stop_watch(host: Host, pid: str | None, cgroup: str | None, session: Session
         if ended.returncode:
             evidence.ioctl_error = "NVIDIA ioctl trace did not finish cleanly"
             return
+        # A serving engine repeats the same requests many thousand times: keep each distinct
+        # (process, device, request) once, and the total number of calls beside them.
+        total = host.run(f'grep -c "^I {cgroup} " "{log}"', 60)
         ioctls = host.run(
-            f'grep "^I {cgroup} " "{log}" | head -n {device_evidence.MAX_IOCTLS + 1}', 60
+            f'grep "^I {cgroup} " "{log}" | sort -u | head -n {device_evidence.MAX_IOCTLS + 1}',
+            60,
         )
-        if ioctls.returncode not in (0, 1) or ioctls.stderr.strip():
+        if (
+            ioctls.returncode not in (0, 1)
+            or ioctls.stderr.strip()
+            or total.returncode not in (0, 1)
+            or not total.stdout.strip().isdigit()
+        ):
             evidence.ioctl_error = "could not read the NVIDIA ioctl trace"
             return
+        evidence.ioctl_calls = int(total.stdout.strip())
         evidence.ioctls, evidence.ioctl_error = device_evidence.ioctl_rows(
             ioctls.stdout, cgroup, session.watch_suffix
         )
@@ -1276,6 +1287,8 @@ def rented(
                 machine_id = machines.create(name, user_data(keys, max_minutes, script))
             except GpuSetupError:
                 raise
+            except GpuCapacityUnavailable:
+                raise  # no free machine is coverage, which the step reports
             except Exception as exc:
                 raise GpuSetupError(f"cannot create the machine: {_reason(exc)}") from None
             session.teardown = f"machine {machine_id}"

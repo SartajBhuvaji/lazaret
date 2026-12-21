@@ -10,6 +10,26 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - The weight diff maps GGUF tensor names for the `glm4` architecture, including the fused `gate_up_proj` and GLM-4's two extra norms.
 - The weight diff compares a base in the original ChatGLM layout (`transformer.encoder.layers.N`, such as `zai-org/glm-4-9b-chat`) with a candidate using the Hugging Face GLM names (its `-hf` conversion). The fused `query_key_value` is read as its q, k and v rows in place.
 
+## [0.97.7] - 2026-12-21
+
+### Fixed
+
+- ModelAudit sends a file without an extension, such as `LICENSE`, to its Flax msgpack check, which cannot finish on plain text and fails the scan. Lazaret now accepts that one gap only for a file it classed as documentation and has read itself as strict UTF-8 text with no control bytes; it is recorded as a note. Any other incomplete scan still fails.
+- ModelAudit exits with code 2 whenever coverage is incomplete. When it reports no errors and lists every incomplete file, the scan step now judges those files instead of failing on the exit code alone, so the known ONNX gaps are accepted on real reports too.
+
+## [0.97.6] - 2026-12-21
+
+### Fixed
+
+- The GPU activity check now accepts the C compiler where Ubuntu 24.04 installs it (`/usr/libexec/gcc/<arch>/<version>/cc1` and `collect2`). Triton calls it on every vLLM load; the program names were already expected, only that folder was missing.
+- The NVIDIA ioctl capture keeps each distinct (process, device, request) once and records the total number of calls beside them. A vLLM load repeats the same requests thousands of times and filled the 4096-row limit, failing the check.
+
+## [0.97.5] - 2026-12-21
+
+### Changed
+
+- When DigitalOcean has no free GPU Droplet of the configured size in the region, the GPU test now records a capacity Warning ("not exercised") instead of a setup failure, like other cases where no machine can be had. The sandbox still treats it as a setup failure.
+
 ## [0.97.4] - 2026-12-21
 
 ### Fixed
