@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.97.3] - 2026-12-21
+
 ### Fixed
 
 - The GPU harness for GGUF models could not import its agent probe: it runs as `python3 -I /job/harness.py`, and `-I` leaves `/job` off the import path. The harness now loads its probe modules from their files beside it.
