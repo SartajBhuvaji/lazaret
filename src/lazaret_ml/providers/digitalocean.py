@@ -205,20 +205,41 @@ class Droplets:
                 ) from None
             client = Client(token=token)
         self.client = client
+        self.key_id: int | None = None  # this job's account SSH key, while it exists
+
+    def authorize(self, name: str, public_key: str) -> None:
+        """Register this job's login key with the account, for images that require one.
+
+        The NVIDIA GPU images refuse a Droplet created without an account SSH key. The
+        key is this job's own, made for the session; it is removed again with the
+        Droplet, or at once if the Droplet cannot be created.
+        """
+        done = self.client.ssh_keys.create(body={"name": name, "public_key": public_key})
+        self.key_id = int(done["ssh_key"]["id"])
+
+    def _forget_key(self) -> None:
+        if self.key_id is not None:
+            self.client.ssh_keys.delete(ssh_key_identifier=self.key_id)
+            self.key_id = None
 
     def create(self, name: str, user_data: str) -> str:
-        done = self.client.droplets.create(
-            body={
-                "name": name,
-                "region": self.config.region,
-                "size": self.config.size,
-                "image": self.config.image,
-                "user_data": user_data,
-                "tags": ["lazaret"],
-                "monitoring": False,
-                "backups": False,
-            }
-        )
+        body: dict[str, Any] = {
+            "name": name,
+            "region": self.config.region,
+            "size": self.config.size,
+            "image": self.config.image,
+            "user_data": user_data,
+            "tags": ["lazaret"],
+            "monitoring": False,
+            "backups": False,
+        }
+        if self.key_id is not None:
+            body["ssh_keys"] = [self.key_id]
+        try:
+            done = self.client.droplets.create(body=body)
+        except BaseException:
+            self._forget_key()
+            raise
         return str(done["droplet"]["id"])
 
     def address(self, machine_id: str) -> str | None:
@@ -251,4 +272,7 @@ class Droplets:
         return str(row["id"]), row["status"]
 
     def destroy(self, machine_id: str) -> None:
-        self.client.droplets.destroy(droplet_id=int(machine_id))
+        try:
+            self.client.droplets.destroy(droplet_id=int(machine_id))
+        finally:
+            self._forget_key()

@@ -1211,6 +1211,43 @@ def test_digitalocean_gpu_droplets() -> None:
     assert droplets.destroyed == [7]
 
 
+class FakeKeys:
+    def __init__(self) -> None:
+        self.made: list[dict[str, Any]] = []
+        self.deleted: list[int] = []
+
+    def create(self, body: dict[str, Any]) -> dict[str, Any]:
+        self.made.append(body)
+        return {"ssh_key": {"id": 41}}
+
+    def delete(self, ssh_key_identifier: int) -> None:
+        self.deleted.append(ssh_key_identifier)
+
+
+def test_digitalocean_gpu_droplets_get_the_job_key_and_lose_it() -> None:
+    # The GPU images refuse a Droplet without an account SSH key.
+    droplets, keys = FakeDroplets(), FakeKeys()
+    client = type("Client", (), {"droplets": droplets, "ssh_keys": keys})()
+    machines = Droplets(GpuTestConfig().digitalocean, Secrets(), client=client)
+    machines.authorize("lazaret-x", "ssh-ed25519 AAAA job")
+    assert keys.made == [{"name": "lazaret-x", "public_key": "ssh-ed25519 AAAA job"}]
+    machines.create("lazaret-x", "#cloud-config")
+    assert droplets.body["ssh_keys"] == [41]
+    machines.destroy("7")
+    assert keys.deleted == [41]
+    machines.destroy("7")
+    assert keys.deleted == [41]
+
+    def refuse(body: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("no capacity")
+
+    droplets.create = refuse  # type: ignore[method-assign]
+    machines.authorize("lazaret-y", "ssh-ed25519 AAAA job")
+    with pytest.raises(RuntimeError):
+        machines.create("lazaret-y", "#cloud-config")
+    assert keys.deleted == [41, 41]
+
+
 class FakeEc2:
     def __init__(self) -> None:
         self.launch: dict[str, Any] = {}

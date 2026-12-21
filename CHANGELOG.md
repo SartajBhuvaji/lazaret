@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- DigitalOcean GPU Droplets could not be created: the NVIDIA GPU images refuse a Droplet without an account SSH key. The GPU test now registers its own session login key with the account for the run and deletes it with the Droplet, or at once if the Droplet cannot be created.
+
 ## [0.97.0] - 2026-12-21
 
 ### Changed
