@@ -1265,6 +1265,10 @@ def rented(
         machine_id: str | None = None
         try:
             try:
+                # Some providers' images refuse a machine without an account SSH key.
+                authorize = getattr(machines, "authorize", None)
+                if authorize is not None:
+                    authorize(name, keys.login_public)
                 machine_id = machines.create(name, user_data(keys, max_minutes, script))
             except GpuSetupError:
                 raise
