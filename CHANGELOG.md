@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.96.2] - 2026-12-21
+
 ### Fixed
 
 - A copy back from a remote sandbox that is cut off partway, for example by a dropped connection, now fails the download check instead of crashing the command and leaving the run stuck as running. The partial file is removed.
