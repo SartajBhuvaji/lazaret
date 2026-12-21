@@ -2,6 +2,7 @@
 
 import json
 import re
+import subprocess
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -29,6 +30,7 @@ from lazaret_ml.gpu.machine import (
     boot_script,
     compare_hashes,
     docker_run,
+    fetch_from_hub,
     parse_result,
     parse_watch,
     rented,
@@ -1648,7 +1650,7 @@ class HubHost(FakeHost):
     def run(self, command: str, timeout: float) -> Completed:
         if "curl " in command:
             self.commands.append(command)
-            name = next(n for n in self.hub if f"/model/{n}.lazaret-partial" in command)
+            name = next(n for n in self.hub if f'/model"/{n}.lazaret-partial' in command)
             self.pending = (name, self.hub[name])
             return Completed(0, f"{sha(self.hub[name])}  /r/model/{name}.lazaret-partial\n", "")
         if command.startswith("sudo -n mv "):
@@ -1683,6 +1685,56 @@ def test_the_machine_fetches_public_files_and_uploads_the_rest(tmp_path: Path) -
     assert "1 fetched from the Hub" in session.files_detail
     assert any("rm -f" in c and "config.json.lazaret-partial" in c for c in host.commands)
     assert all("--proto =https" in c for c in host.commands if "curl " in c)
+
+
+class ShellHost:
+    """Runs commands in a real shell, with HOME set and a fake curl on the PATH."""
+
+    sudo = ""
+
+    def __init__(self, home: Path, served: dict[str, bytes]) -> None:
+        self.root = "$HOME/lazaret"
+        self.home = home
+        bin_dir = home / "bin"
+        bin_dir.mkdir()
+        (home / "served").mkdir()
+        for name, data in served.items():
+            (home / "served" / name).write_bytes(data)
+        # curl ... -o OUT URL: copy the served file named by the URL's last part.
+        curl = bin_dir / "curl"
+        curl.write_text(
+            '#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\ncp "$HOME/served/${3##*/}" "$2"\n',
+            encoding="utf-8",
+        )
+        curl.chmod(0o755)
+
+    def run(self, command: str, timeout: float) -> Completed:
+        env = {"HOME": str(self.home), "PATH": f"{self.home}/bin:/usr/bin:/bin"}
+        done = subprocess.run(  # noqa: S603
+            ["/bin/sh", "-c", command],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=self.home,
+            check=False,
+        )
+        return Completed(done.returncode, done.stdout, done.stderr)
+
+
+def test_fetched_files_land_under_the_expanded_home(tmp_path: Path) -> None:
+    host = ShellHost(tmp_path, {"README.md": b"read me", "a.bin": b"wrong"})
+    files = [
+        ("README.md", tmp_path / "x", sha(b"read me")),
+        ("sub/a.bin", tmp_path / "y", sha(b"right")),
+    ]
+    urls = {"README.md": "https://h/README.md", "sub/a.bin": "https://h/a.bin"}
+    got = fetch_from_hub(host, "$HOME/lazaret/model", files, urls, 60)  # type: ignore[arg-type]
+    model = tmp_path / "lazaret" / "model"
+    assert got == {"README.md"}
+    assert (model / "README.md").read_bytes() == b"read me"
+    assert sorted(p.name for p in (model / "sub").iterdir()) == []
+    assert not (tmp_path / "$HOME").exists()
+    assert not (Path.cwd() / "$HOME").exists()
 
 
 def test_hub_urls_only_for_public_unchanged_files(tmp_path: Path) -> None:
