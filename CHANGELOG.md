@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.97.2] - 2026-12-21
+
 ### Fixed
 
 - Files a rented GPU machine fetched from the Hub were written under a folder literally named `$HOME` instead of the model folder, so the files check found them missing. The model folder is now expanded by the shell.
