@@ -58,18 +58,30 @@ _GLOBAL_NAMES = {
     "output_norm": "model.norm",
     "output": "lm_head",
 }
+# Per-architecture differences from those names. GLM-4 (0414, Glm4ForCausalLM) keeps the
+# gate and up projections fused in one tensor, which llama.cpp stores as ffn_up, and adds
+# a norm after attention and after the MLP. Checked against a real glm4 GGUF and the
+# base's safetensors index.
+_ARCH_LAYER_NAMES = {
+    "glm4": {
+        "ffn_up": "mlp.gate_up_proj",
+        "post_attention_norm": "post_self_attn_layernorm",
+        "post_ffw_norm": "post_mlp_layernorm",
+    },
+}
 # Architectures mapped, and whether llama.cpp permuted their query and key rows.
-ARCHITECTURES = {"llama": True, "qwen2": False, "qwen3": False}
+ARCHITECTURES = {"llama": True, "qwen2": False, "qwen3": False, "glm4": False}
 _BLOCK = re.compile(r"^blk\.(\d+)\.([a-z_]+)\.(weight|bias)$")
 _GLOBAL = re.compile(r"^([a-z_]+)\.(weight|bias)$")
 
 
-def hf_name(name: str) -> str | None:
+def hf_name(name: str, architecture: str = "llama") -> str | None:
     """The Hugging Face name of a llama.cpp tensor name, or None if it has none."""
     block = _BLOCK.match(name)
     if block:
         layer, part, kind = block.groups()
-        mapped = _LAYER_NAMES.get(part)
+        names = {**_LAYER_NAMES, **_ARCH_LAYER_NAMES.get(architecture, {})}
+        mapped = names.get(part)
         return f"model.layers.{layer}.{mapped}.{kind}" if mapped else None
     top = _GLOBAL.match(name)
     if top and top.group(1) in _GLOBAL_NAMES:
@@ -145,7 +157,7 @@ def index(root: Path, files: list[str]) -> Indexed:
             if architecture not in ARCHITECTURES:
                 unmapped.append(t.name)
                 continue
-            name = hf_name(t.name)
+            name = hf_name(t.name, architecture)
             if name is None:
                 unmapped.append(t.name)
                 continue

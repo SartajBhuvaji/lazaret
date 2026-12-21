@@ -737,3 +737,54 @@ def test_an_identical_model_and_a_fine_tune_match_the_base(tmp_path: Path) -> No
         # Similarity is evidence, not a record of how the model was trained.
         assert found.detail.startswith(f"close to the named base {BASE}: ")
         assert "not proof of how it was trained" in found.detail
+
+
+def test_a_chatglm_layout_base_is_compared_under_the_hf_glm_names(tmp_path: Path) -> None:
+    # zai-org/glm-4-9b-chat keeps q, k and v fused; its -hf conversion splits them.
+    rng = np.random.default_rng(5)
+    q, kv, hidden, ffn = 8, 2, 8, 6
+    qkv_w = rng.standard_normal((q + 2 * kv, hidden)).astype(np.float32)
+    qkv_b = rng.standard_normal(q + 2 * kv).astype(np.float32)
+    dense = rng.standard_normal((hidden, q)).astype(np.float32)
+    up = rng.standard_normal((2 * ffn, hidden)).astype(np.float32)
+    embed = rng.standard_normal((5, hidden)).astype(np.float32)
+    old = {
+        "transformer.embedding.word_embeddings.weight": embed,
+        "transformer.encoder.layers.0.self_attention.query_key_value.weight": qkv_w,
+        "transformer.encoder.layers.0.self_attention.query_key_value.bias": qkv_b,
+        "transformer.encoder.layers.0.self_attention.dense.weight": dense,
+        "transformer.encoder.layers.0.mlp.dense_h_to_4h.weight": up,
+        "transformer.rotary_pos_emb.inv_freq": np.ones(4, dtype=np.float32),
+    }
+    new = {
+        "model.embed_tokens.weight": embed,
+        "model.layers.0.self_attn.q_proj.weight": qkv_w[:q],
+        "model.layers.0.self_attn.k_proj.weight": qkv_w[q : q + kv],
+        "model.layers.0.self_attn.v_proj.weight": qkv_w[q + kv :] + 1,  # changed
+        "model.layers.0.self_attn.q_proj.bias": qkv_b[:q],
+        "model.layers.0.self_attn.k_proj.bias": qkv_b[q : q + kv],
+        "model.layers.0.self_attn.v_proj.bias": qkv_b[q + kv :],
+        "model.layers.0.self_attn.o_proj.weight": dense,
+        "model.layers.0.mlp.gate_up_proj.weight": up,
+    }
+    write(tmp_path / "b" / "m.safetensors", old)
+    write(tmp_path / "c" / "m.safetensors", new)
+    result = weightdiff.compare(
+        tmp_path / "c", ["m.safetensors"], tmp_path / "b", ["m.safetensors"]
+    )
+    assert result["only_candidate"] == []
+    assert result["only_base"] == ["transformer.rotary_pos_emb.inv_freq"]
+    changed = {n for n, v in result["tensors"].items() if v[0]}
+    assert changed == {"model.layers.0.self_attn.v_proj.weight"}
+    assert len(result["tensors"]) == 9
+
+
+def test_a_chatglm_candidate_against_a_chatglm_base_keeps_its_names(tmp_path: Path) -> None:
+    w = np.ones((4, 4), dtype=np.float32)
+    old = {"transformer.encoder.layers.0.mlp.dense_4h_to_h.weight": w}
+    write(tmp_path / "b" / "m.safetensors", old)
+    write(tmp_path / "c" / "m.safetensors", old)
+    result = weightdiff.compare(
+        tmp_path / "c", ["m.safetensors"], tmp_path / "b", ["m.safetensors"]
+    )
+    assert list(result["tensors"]) == ["transformer.encoder.layers.0.mlp.dense_4h_to_h.weight"]
