@@ -811,6 +811,33 @@ def test_a_chatglm_candidate_against_a_chatglm_base_keeps_its_names(tmp_path: Pa
 # -- peaks the base already has ----------------------------------------------------------
 
 
+def test_bert_layernorm_is_compared_across_old_and_new_names(tmp_path: Path) -> None:
+    new = {
+        "bert.embeddings.LayerNorm.weight": np.ones(4),
+        "bert.encoder.layer.0.output.LayerNorm.bias": np.full(4, 2.0),
+        "bert.encoder.layer.0.output.dense.weight": np.ones((4, 4)),
+        "cls.predictions.transform.LayerNorm.weight": np.ones(4),
+    }
+    old = {
+        n.replace("LayerNorm.weight", "LayerNorm.gamma").replace(
+            "LayerNorm.bias", "LayerNorm.beta"
+        ): v
+        for n, v in new.items()
+    }
+    for i, (ours, base) in enumerate([(new, old), (old, new), (old, old)]):
+        result = both_sides(tmp_path / str(i), ours, base)
+        assert set(result["tensors"]) == set(ours)
+        assert not result["only_candidate"] and not result["only_base"]
+        assert all(v[0] == 0 for v in result["tensors"].values())
+
+
+def test_a_bert_layernorm_under_both_names_is_reported(tmp_path: Path) -> None:
+    weight, gamma = "bert.embeddings.LayerNorm.weight", "bert.embeddings.LayerNorm.gamma"
+    both = {weight: np.ones(4), gamma: np.ones(4)}
+    assert both_sides(tmp_path / "a", both, {gamma: np.ones(4)})["only_candidate"] == [weight]
+    assert both_sides(tmp_path / "b", {weight: np.ones(4)}, both)["only_base"] == [gamma]
+
+
 def peak_ratio(values: np.ndarray[Any, Any]) -> float:
     as_f32 = values.astype("<f4").astype(np.float64)
     return float(np.abs(as_f32).max() / np.sqrt(np.mean(as_f32 * as_f32)))

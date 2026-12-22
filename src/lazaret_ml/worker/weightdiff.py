@@ -346,6 +346,25 @@ def chatglm_as_hf(tensors: dict[str, Entry]) -> dict[str, Entry] | None:
     return out
 
 
+_BERT_LAYERNORM = re.compile(r"^((?:bert|cls)\..*LayerNorm\.)(weight|bias|gamma|beta)$")
+_BERT_RENAMED = {"weight": "gamma", "bias": "beta", "gamma": "weight", "beta": "bias"}
+
+
+def bert_as_candidate(ours: dict[str, Entry], theirs: dict[str, Entry]) -> dict[str, Entry]:
+    """The base with its BERT LayerNorm tensors under the candidate's names. Old checkpoints
+    call the weight and bias ``gamma`` and ``beta``; transformers renames them on load, so a
+    fine-tune has the new names. A tensor either side stores under both names is left alone."""
+    out: dict[str, Entry] = {}
+    for name, entry in theirs.items():
+        match = _BERT_LAYERNORM.match(name)
+        if match:
+            other = match[1] + _BERT_RENAMED[match[2]]
+            if other in ours and name not in ours and other not in theirs:
+                name = other
+        out[name] = entry
+    return out
+
+
 def compare(
     candidate: Path,
     candidate_files: list[str],
@@ -362,15 +381,19 @@ def compare(
     # names (a ``-hf`` conversion or its fine-tune): compare under the same names.
     if ours and chatglm_as_hf(ours) is None and (renamed := chatglm_as_hf(theirs)) is not None:
         theirs = renamed
+    base_names, theirs = theirs, bert_as_candidate(ours, theirs)
     found = {"peaks": peak_pairs(ours, theirs, peaks)} if peaks else {}
     if not onnx and not gguf:
         return {**_compare(ours, theirs), **found}
     variants = {}
     for label, files in (gguf or {}).items():
-        variants[label] = _gguf_variant(candidate, files, theirs)
+        variants[label] = _gguf_variant(candidate, files, base_names)
     for rel in onnx or []:
         exported, omitted = _onnx_index(candidate, rel, external or [])
-        variants[rel] = {**_compare(exported, theirs), "omitted": omitted}
+        variants[rel] = {
+            **_compare(exported, bert_as_candidate(exported, base_names)),
+            "omitted": omitted,
+        }
     primary = {**_compare(ours, theirs), **found} if candidate_files else {}
     return {"ok": True, "primary": primary, "variants": variants}
 

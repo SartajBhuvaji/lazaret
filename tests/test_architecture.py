@@ -444,6 +444,59 @@ def test_bare_backbone_with_no_lm_head(tmp_path: Path) -> None:
     assert architecture.validate(tmp_path, write(tmp_path, c, bare))["status"] == "checked"
 
 
+def legacy_bert() -> tuple[dict[str, Any], Layout]:
+    """BERT with a language model head, as old checkpoints name its LayerNorm tensors."""
+    c, w = example("bert")
+    c["architectures"] = ["BertForMaskedLM"]
+    w["cls.predictions.bias"] = [8]
+    w["cls.predictions.transform.dense.weight"] = [4, 4]
+    w["cls.predictions.transform.dense.bias"] = [4]
+    w["cls.predictions.transform.LayerNorm.weight"] = [4]
+    w["cls.predictions.transform.LayerNorm.bias"] = [4]
+    return c, {
+        k.replace("LayerNorm.weight", "LayerNorm.gamma").replace(
+            "LayerNorm.bias", "LayerNorm.beta"
+        ): v
+        for k, v in w.items()
+    }
+
+
+LEGACY_LAYERNORMS = [
+    "bert.embeddings.LayerNorm.gamma",
+    "bert.encoder.layer.0.attention.output.LayerNorm.beta",
+    "bert.encoder.layer.0.output.LayerNorm.gamma",
+    "cls.predictions.transform.LayerNorm.beta",
+]
+
+
+def test_bert_legacy_layernorm_names(tmp_path: Path) -> None:
+    c, w = legacy_bert()
+    assert set(LEGACY_LAYERNORMS) < w.keys()
+    result = architecture.validate(tmp_path, write(tmp_path, c, w))
+    assert result["status"] == "checked", result
+    assert f"{len(w)} tensor shapes checked" in result["detail"]
+
+
+@pytest.mark.parametrize("name", LEGACY_LAYERNORMS)
+def test_bert_legacy_layernorm_is_checked_as_strictly(tmp_path: Path, name: str) -> None:
+    c, w = legacy_bert()
+    modern = name.replace(".gamma", ".weight").replace(".beta", ".bias")
+    for shape in ([5], [4, 1]):
+        result = architecture.validate(tmp_path, write(tmp_path, c, w | {name: shape}))
+        assert result["status"] == "invalid" and f"{name}: expected (4,)" in result["detail"]
+    result = architecture.validate(tmp_path, write(tmp_path, c, w | {modern: [4]}))
+    assert result["status"] == "invalid" and f"both {modern}" in result["detail"]
+    del w[name]
+    result = architecture.validate(tmp_path, write(tmp_path, c, w))
+    assert result["status"] == "invalid" and f"missing {modern}" in result["detail"]
+
+
+def test_legacy_layernorm_names_are_only_for_bert(tmp_path: Path) -> None:
+    c, w = example("gpt2")
+    w["transformer.ln_f.gamma"] = w.pop("transformer.ln_f.weight")
+    assert architecture.validate(tmp_path, write(tmp_path, c, w))["status"] == "invalid"
+
+
 def test_bert_declared_masked_lm_requires_head(tmp_path: Path) -> None:
     c, w = example("bert")
     c["architectures"] = ["BertForMaskedLM"]
