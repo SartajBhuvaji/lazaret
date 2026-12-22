@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.104.2] - 2026-12-22
+
 ### Fixed
 
 - The architecture check accepts BERT checkpoints that store LayerNorm tensors under their old names, `gamma` and `beta`, such as `google-bert/bert-base-uncased`. Shapes are checked as before, and a file with both names for one tensor fails.
