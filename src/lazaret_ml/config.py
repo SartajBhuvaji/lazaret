@@ -191,8 +191,12 @@ class DownloadConfig(_Strict):
 
 
 class WeightDiffConfig(_Strict):
-    # Bases larger than this are not downloaded: the diff is "not applicable", a warning.
+    # Bases larger than this are not downloaded: the diff is "not applicable".
     max_base_gb: float = Field(default=80, gt=0)
+    # What the diff finds (far from the base, an outlier or one-direction change, no base
+    # to compare with) is a note by default: fine-tuning changes weights. True makes those
+    # warnings that need sign-off again. A diff that cannot run is a failure either way.
+    warnings: bool = False
 
 
 # Serving images for the GPU test, pinned by digest (checked against the registry).

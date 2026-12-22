@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Weight diff findings are notes by default, since fine-tuning changes weights: far from the base, no base named, one layer changed more than the rest, tensors added or missing, and coverage gaps no longer need sign-off. A new `edits` check keeps the signs of a targeted edit as warnings: a matrix change concentrated in one direction unlike the same matrix in other layers (a rank-one edit), and NaN or infinite values. `weight_diff.warnings: true` makes every finding a warning again. A diff that cannot run still fails.
+
 ## [0.99.0] - 2026-12-22
 
 ### Changed

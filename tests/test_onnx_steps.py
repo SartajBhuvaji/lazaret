@@ -311,7 +311,10 @@ def test_extra_file_in_rebuilt_folder_fails(tmp_path: Path) -> None:
 
 def test_weight_diff_warns_about_onnx(tmp_path: Path) -> None:
     run, quarantine = place(tmp_path)
-    run_weight_diff(run, ONNX_CONFIG, Secrets(), FakeHub(), FakeSandbox(), quarantine)
+    config = ONNX_CONFIG.model_copy(
+        update={"weight_diff": ONNX_CONFIG.weight_diff.model_copy(update={"warnings": True})}
+    )
+    run_weight_diff(run, config, Secrets(), FakeHub(), FakeSandbox(), quarantine)
     checks = {c.name: c for c in run.step("weight-diff").checks}
     assert checks["onnx"].status is Status.WARNING
     assert "not compared with the base" in checks["onnx"].detail
