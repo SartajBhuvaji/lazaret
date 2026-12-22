@@ -8,8 +8,9 @@ tensor the two share (see :mod:`lazaret_ml.worker.weightdiff`); then ``base/`` i
 Checks:
 
 - ``base``: which base model, pinned to which commit. When the diff cannot apply, this
-  is the only check, and it is a warning that needs sign-off, so leaving ``base_model``
-  out of a model card does not quietly skip the diff. It cannot apply to: no base model
+  is the only check, and it says why: a note by default, a warning that needs sign-off
+  with ``weight_diff.warnings`` (see :func:`as_note`), so leaving ``base_model`` out of
+  a model card does not quietly skip the diff. It cannot apply to: no base model
   named, several (a merge), the model itself, a missing base, a base the policy does not
   trust (the uploader names it, so it could hold the same edits), models with neither
   top-level safetensors, GGUF nor kept ONNX, PEFT adapters, pre-quantised safetensors
@@ -278,7 +279,7 @@ def as_note(outcome: _Outcome, config: Config, name: str = "") -> _Outcome:
     return replace(
         outcome,
         status=Status.PASSED,
-        detail=NOTE + outcome.detail,
+        detail=NOTE + outcome.detail.removesuffix("; needs sign-off"),
         reason=None,
         routine=False,
         facts=[],
