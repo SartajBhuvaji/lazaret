@@ -994,3 +994,18 @@ def test_a_note_does_not_ask_for_sign_off(tmp_path: Path) -> None:
     assert "sign-off" not in found["base"][1]
     warned = diff(tmp_path / "w", *setup(tmp_path / "w", layers(), None, base_models=()))
     assert warned["base"][1].endswith("; needs sign-off")
+
+
+def test_a_heavily_retrained_model_still_inherits_a_peak_at_the_same_element(
+    tmp_path: Path,
+) -> None:
+    base, _ = peaked_models(inherited=True)
+    retrained = tuned(base, scale=1.1)
+    name = "model.layers.2.self_attn.q_proj.weight"
+    retrained[name] = with_outlier(tuned(base)[name], (17, 5), 116.0)
+    run, hub, sandbox = setup(tmp_path, retrained, base)
+    flag_peaks(run, retrained, [name])
+    found = diff(tmp_path, run, hub, sandbox, CONFIG)
+    assert found["lineage"][1].startswith("note: far from"), found["lineage"][1]
+    assert run.step("scan").checks[0].status is Status.PASSED
+    assert "at the same element" in found["inherited"][1]
