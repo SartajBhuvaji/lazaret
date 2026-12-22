@@ -1009,3 +1009,15 @@ def test_a_heavily_retrained_model_still_inherits_a_peak_at_the_same_element(
     assert found["lineage"][1].startswith("note: far from"), found["lineage"][1]
     assert run.step("scan").checks[0].status is Status.PASSED
     assert "at the same element" in found["inherited"][1]
+
+
+def test_computed_buffers_on_one_side_are_not_reported(tmp_path: Path) -> None:
+    base = layers()
+    candidate = tuned(base)
+    base["model.layers.0.self_attn.rotary_emb.inv_freq"] = np.arange(8.0)
+    candidate["transformer.rotary_pos_emb.inv_freq"] = np.arange(8.0)
+    run, hub, sandbox = setup(tmp_path, candidate, base)
+    found = diff(tmp_path, run, hub, sandbox, WARN)
+    assert "inv_freq" not in found["changes"][1]
+    assert "not in the base" not in found["changes"][1]
+    assert "not in the model" not in found["changes"][1]

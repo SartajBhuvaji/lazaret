@@ -717,16 +717,26 @@ def role(name: str) -> str:
     return _LAYER.sub(".#.", name, count=1)
 
 
+# Buffers some checkpoints save and others do not: they are computed from the config
+# (rotary position tables, attention masks), not trained, so one side lacking them says
+# nothing about the weights.
+_BUFFER = re.compile(r"(^|\.)(inv_freq|rotary_emb\.[^.]+|rotary_pos_emb\.[^.]+|masked_bias)$")
+
+
+def _buffer(name: str) -> bool:
+    return _BUFFER.search(name) is not None
+
+
 def changes(result: dict[str, Any]) -> _Outcome:
     """Where the weights changed, and what looks out of place."""
     if "omitted" in result and not result["candidate_count"]:
         return _Outcome(Status.WARNING, "no tensors to compare", reason=Reason.COVERAGE)
     tensors: dict[str, list[Any]] = result["tensors"]
     problems: list[str] = []
-    added = result["only_candidate"]
+    added = [n for n in result["only_candidate"] if not _buffer(n)]
     if added:
         problems.append(f"{len(added)} tensor(s) not in the base: {_names(added)}")
-    missing = result["only_base"]
+    missing = [n for n in result["only_base"] if not _buffer(n)]
     if missing:
         problems.append(f"{len(missing)} tensor(s) of the base not in the model: {_names(missing)}")
     reshaped = []
