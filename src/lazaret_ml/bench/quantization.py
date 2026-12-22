@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from lazaret_ml import __version__
-from lazaret_ml.bench.corpus import _safetensors
+from lazaret_ml.bench.files import _safetensors
 from lazaret_ml.bench.metrics import summarise
 from lazaret_ml.formats.scales import validate_profile
 

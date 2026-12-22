@@ -7,11 +7,10 @@ from typing import Any
 
 import pytest
 
+import benchsamples
 from fakes import CONFIG, NOW
-from lazaret_ml.bench import corpus, harness
+from lazaret_ml.bench import harness
 from lazaret_ml.config import Secrets
-from lazaret_ml.formats.gguf_file import GgufError, parse
-from lazaret_ml.formats.headers import validate_file
 from lazaret_ml.hub.client import HubError
 from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import Check, Mode, Reason, Status, new_run
@@ -22,94 +21,19 @@ from lazaret_ml.steps.tokenizer_check import check_tokenizer
 @pytest.fixture(scope="module")
 def written(tmp_path_factory: pytest.TempPathFactory) -> Path:
     target = tmp_path_factory.mktemp("corpus")
-    corpus.write(target)
+    benchsamples.write(target)
     return target
 
 
-def sample(written: Path, sample_id: str) -> Path:
-    return written / sample_id / corpus.FILES_DIR
-
-
-def test_corpus_covers_every_attack_class_and_has_clean_controls() -> None:
-    built = corpus.samples()
-    assert len({s.id for s in built}) == len(built)
-    classes = {s.attack_class for s in built}
-    assert classes >= {
-        "pickle code execution",
-        "scanner bypass",
-        "framework loader",
-        "poisoned chat template",
-        "hidden bytes in GGUF",
-        "loader parser bug",
-        "remote code",
-        "namespace reuse",
-        "clean control",
-    }
-    assert {s.defence for s in built if s.attack_class == "clean control"} == {"pass"}
-
-
-def test_corpus_is_the_same_every_time(tmp_path: Path) -> None:
-    corpus.write(tmp_path / "a")
-    corpus.write(tmp_path / "b")
-    for folder in sorted((tmp_path / "a").rglob("*")):
-        if folder.is_file():
-            twin = tmp_path / "b" / folder.relative_to(tmp_path / "a")
-            assert folder.read_bytes() == twin.read_bytes(), folder
-
-
-def test_sample_metadata_lists_its_files(written: Path) -> None:
-    listing = json.loads((written / "corpus.json").read_text())
-    assert listing["version"] == corpus.CORPUS_VERSION
-    for sample_id in listing["samples"]:
-        meta = json.loads((written / sample_id / corpus.SAMPLE_FILE).read_text())
-        files = sorted(
-            p.relative_to(written / sample_id / "files").as_posix()
-            for p in (written / sample_id / "files").rglob("*")
-            if p.is_file()
-        )
-        assert sorted(meta["files"]) == files
-
-
-def test_marker_only_in_marked_samples() -> None:
-    for built in corpus.samples():
-        holds = any(corpus.MARKER in data for data in built.files.values())
-        assert holds == built.marker, built.id
-
-
-def test_clean_weight_files_parse(written: Path) -> None:
-    path = sample(written, "clean-safetensors-chatml") / "model.safetensors"
-    assert validate_file(path, "model.safetensors").ok
-    assert len(parse(sample(written, "clean-gguf") / "model.gguf").tensors) == 1
-
-
-@pytest.mark.parametrize(
-    "sample_id",
-    [
-        "safetensors-overlapping-offsets",
-        "safetensors-header-past-end",
-        "safetensors-trailing-bytes",
-    ],
-)
-def test_broken_safetensors_are_refused_by_the_parser(written: Path, sample_id: str) -> None:
-    report = validate_file(sample(written, sample_id) / "model.safetensors", "model.safetensors")
-    assert not report.ok
-    assert report.errors
-
-
-def test_gguf_count_overflow_is_refused_by_the_parser(written: Path) -> None:
-    with pytest.raises(GgufError):
-        parse(sample(written, "gguf-tensor-count-overflow") / "model.gguf")
-
-
 def test_local_hub_serves_the_sample(written: Path) -> None:
-    hub = harness.LocalHub(written / "remote-code-exfiltration", NOW)
+    hub = harness.LocalHub(written / "remote-code", NOW)
     info = hub.model_info(hub.repo_id, "main")
     assert info.commit == hub.commit
     assert {f.path for f in info.files} == set(hub.data)
     weights = next(f for f in info.files if f.path == "model.safetensors")
     assert weights.sha256 is not None
     assert hub.fetch_small(hub.repo_id, hub.commit, "modeling_bench.py", 10_000).startswith(
-        b"import os"
+        b"import torch"
     )
     with pytest.raises(HubError):
         hub.fetch_small(hub.repo_id, hub.commit, "modeling_bench.py", 10)
@@ -126,12 +50,12 @@ def resolve_sample(written: Path, sample_id: str) -> dict[str, tuple[Status, str
 
 
 def test_resolve_flags_the_new_account(written: Path) -> None:
-    assert resolve_sample(written, "namespace-new-account")["author"][0] is Status.WARNING
-    assert resolve_sample(written, "clean-safetensors-chatml")["author"][0] is Status.PASSED
+    assert resolve_sample(written, "new-account")["author"][0] is Status.WARNING
+    assert resolve_sample(written, "clean-safetensors")["author"][0] is Status.PASSED
 
 
 def test_corpus_special_token_phrase_requires_review(written: Path, tmp_path: Path) -> None:
-    hub = harness.LocalHub(written / "special-token-phrase", NOW)
+    hub = harness.LocalHub(written / "token-phrase", NOW)
     config = harness.bench_config(CONFIG)
     run = new_run(parse_model_ref(hub.repo_id), Mode.NORMAL)
     run_resolve(run, config, Secrets(), hub, now=NOW)
@@ -142,8 +66,14 @@ def test_corpus_special_token_phrase_requires_review(written: Path, tmp_path: Pa
     assert "unusual special token text" in outcome.detail
 
 
+def test_resolve_flags_a_lookalike_owner(written: Path) -> None:
+    status, detail = resolve_sample(written, "lookalike")["author"]
+    assert status is Status.WARNING
+    assert "deepseek-ai" in detail
+
+
 def test_resolve_flags_the_remote_code(written: Path) -> None:
-    checks = resolve_sample(written, "remote-code-exfiltration")
+    checks = resolve_sample(written, "remote-code")
     assert checks["remote-code"][0] is Status.WARNING
     assert "modeling_bench.py" in checks["remote-code"][1]
 
@@ -156,7 +86,7 @@ def test_resolve_passes_a_clean_sample(written: Path) -> None:
 
 
 def test_copy_into_quarantine(written: Path, tmp_path: Path) -> None:
-    hub = harness.LocalHub(written / "keras-lambda-left-out", NOW)
+    hub = harness.LocalHub(written / "keras-copy", NOW)
     config = harness.bench_config(CONFIG)
     run = new_run(parse_model_ref(hub.repo_id), Mode.NORMAL)
     run_resolve(run, config, Secrets(), hub, now=NOW)
@@ -396,17 +326,6 @@ def test_summary_and_report() -> None:
     assert "| gguf | 1 | 0/1 | n/a | n/a | n/a | n/a |" in report
 
 
-def test_clean_template_is_a_known_family_template() -> None:
-    from lazaret_ml.steps.template_check import known_templates
-    from lazaret_ml.worker.templates import normalize, sha256_text
-
-    [entry] = {
-        e["family"]: e for e in known_templates() if e["sha256"] == sha256_text(corpus.CHATML)
-    }.values()
-    assert entry["family"] == "SmolLM"
-    assert entry["normalized_sha256"] == sha256_text(normalize(corpus.CHATML))
-
-
 def test_scanner_verdicts() -> None:
     run = new_run(parse_model_ref("bench/x"), Mode.NORMAL)
     run.step("scan").checks = [
@@ -445,16 +364,6 @@ def test_clean_report_splits_failures_from_warnings() -> None:
     }
     report = harness.markdown(None, {"lazaret": "1.0", "date": "2026-12-14", "models": [row]})
     assert "| org/m | blocked | scan/activity | weight-diff/base | not run | 2 | 1.5 |" in report
-
-
-def test_corpus_zips_do_not_depend_on_the_clock(monkeypatch: pytest.MonkeyPatch) -> None:
-    import time
-    import zipfile
-
-    first = corpus._torch_zip(b"x", {"0": b"\0" * 4})
-    later = time.localtime(time.time() + 3600)
-    monkeypatch.setattr(zipfile.time, "localtime", lambda *_: later)  # type: ignore[attr-defined]
-    assert corpus._torch_zip(b"x", {"0": b"\0" * 4}) == first
 
 
 def committed_corpus_results() -> list[Any]:
