@@ -5,6 +5,7 @@ the commands a person would run, so both front ends give the same advice."""
 
 from __future__ import annotations
 
+import importlib.util
 import re
 import shlex
 from dataclasses import dataclass
@@ -12,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from lazaret_ml import decisions, run_log
-from lazaret_ml.config import Settings
+from lazaret_ml.config import Config, Settings
 from lazaret_ml.runs import (
     STATE_KEY_NAME,
     Check,
@@ -250,3 +251,16 @@ def duration(seconds: float) -> str:
     if whole < 3600:
         return f"{whole // 60}m {whole % 60:02d}s"
     return f"{whole // 3600}h {whole % 3600 // 60:02d}m"
+
+
+def setup_warnings(config: Config) -> list[str]:
+    """Setup that would fail a check partway through a run, worth saying before it starts."""
+    found: list[str] = []
+    provider = (config.review_model or "").partition("/")[0]
+    if provider == "anthropic" and importlib.util.find_spec("anthropic") is None:
+        found.append(
+            "review_model uses anthropic, but the review extra is not installed "
+            '(pip install "lazaret-ml[review]"): a model with Python files will fail its '
+            "code review"
+        )
+    return found
