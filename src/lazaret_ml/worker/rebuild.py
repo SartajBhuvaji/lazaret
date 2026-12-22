@@ -20,6 +20,7 @@ the files never vouches for them. It also checks the rebuild reported the same h
 
 from __future__ import annotations
 
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -69,6 +70,7 @@ Errors = (
     OSError,
     ValueError,
     MemoryError,
+    zipfile.BadZipFile,
 )
 
 

@@ -52,6 +52,32 @@ def _pickles(data: bytes) -> list[tuple[str, Any]]:
     return [(f"pickle {i}", p) for i, p in enumerate(found)]
 
 
+def _bad_checksums(data: bytes) -> list[dict[str, str]]:
+    """Pickles in a zip whose bytes do not match their checksum. torch.load reads them
+    anyway, while tools that check it give up, so this is a finding and not a read error."""
+    if not zipfile.is_zipfile(io.BytesIO(data)):
+        return []
+    found = []
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for name in [n for n in archive.namelist() if n.endswith(".pkl")][:MAX_PICKLES]:
+            try:
+                archive.read(name)
+            except zipfile.BadZipFile as exc:
+                if not str(exc).startswith("Bad CRC-32"):
+                    raise
+                found.append(
+                    {
+                        "pickle": name,
+                        "analysis": "ZipChecksum",
+                        "severity": "OVERTLY_MALICIOUS",
+                        "trigger": "",
+                        "message": f"{name}: the zip checksum does not match the pickle, "
+                        "which hides it from tools that check it",
+                    }
+                )
+    return found
+
+
 def analyzer() -> Any:  # noqa: ANN401
     """fickling's analyses, with its ML allowlist in place of the stdlib-only import check.
 
@@ -69,11 +95,15 @@ def scan_file(path: Path) -> dict[str, Any]:
     cap here could hide the one finding that matters behind many harmless ones. A file
     with more than MAX_FINDINGS distinct findings is reported as ``truncated``, which the
     host treats as a scanner error, so it fails."""
-    checker = analyzer()
     findings: list[dict[str, str]] = []
     seen: set[tuple[str, ...]] = set()
     truncated = False
-    pickles = _pickles(path.read_bytes())
+    data = path.read_bytes()
+    damaged = _bad_checksums(data)
+    if damaged:
+        return {"pickles": len(damaged), "findings": damaged, "truncated": False}
+    checker = analyzer()
+    pickles = _pickles(data)
     for name, pickled in pickles:
         for result in checker.analyze(pickled).results:
             finding = {

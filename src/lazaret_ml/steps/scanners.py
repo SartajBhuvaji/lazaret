@@ -237,6 +237,18 @@ def _broken(report: ScanReport, output: ProgramOutput, codes: set[int]) -> bool:
     return False
 
 
+def _keras_reader_missing(error: object) -> bool:
+    """ModelScan saying its Lambda layer check for ``.keras`` files needs TensorFlow, which
+    the worker does not have. ModelAudit reads those layers, and coverage lists a left-out
+    file it did not finish, so only this one gap is a note. Kept files are never Keras."""
+    return (
+        isinstance(error, dict)
+        and error.get("category") == "DEPENDENCY"
+        and "modelscan.scanners.KerasLambdaDetectScan" in str(error.get("description"))
+        and str(error.get("source")).endswith(".keras")
+    )
+
+
 class ModelScan:
     """protectai/modelscan: pickle, PyTorch, Keras .h5/.keras, TensorFlow SavedModel."""
 
@@ -274,6 +286,16 @@ class ModelScan:
             # Archive members show as "model.bin:archive/data.pkl".
             report.scanned = {_relative(p).split(":", 1)[0] for p in scanned if isinstance(p, str)}
             for error in data.get("errors", []):
+                if _keras_reader_missing(error):
+                    report.findings.append(
+                        Finding(
+                            self.name,
+                            "info",
+                            _relative(error["source"]),
+                            "Lambda layers not read by ModelScan; ModelAudit reads them",
+                        )
+                    )
+                    continue
                 report.errors.append(str(error)[:300])
             for issue in data.get("issues", []):
                 level = self.levels.get(str(issue.get("severity")).upper(), "fail")
@@ -302,6 +324,18 @@ def _torch_rebuild_only(issue: dict[str, Any]) -> bool:
         isinstance(details, dict)
         and details.get("import_reference") in TORCH_REBUILD
         and details.get("source_backed_import_initialization_untrusted") is True
+    )
+
+
+def _keras_code(issue: dict[str, Any]) -> bool:
+    """Python code stored in a Keras Lambda layer, which runs when the model is loaded or
+    used. ModelAudit only warns when it cannot tell what the code does. Lambda layers that
+    name a function instead of holding its code keep ModelAudit's own level."""
+    details = issue.get("details")
+    return (
+        str(issue.get("type")).startswith("keras")
+        and isinstance(details, dict)
+        and str(details.get("function_format")).split("_")[0] in {"dict", "list"}
     )
 
 
@@ -354,6 +388,8 @@ class ModelAudit:
                 level = self.levels.get(str(issue.get("severity")).lower(), "fail")
                 if level == "warn" and _torch_rebuild_only(issue):
                     level = "info"
+                if level == "warn" and _keras_code(issue):
+                    level = "fail"
                 report.findings.append(
                     Finding(
                         self.name,
@@ -548,7 +584,7 @@ class Fickling:
 
     @staticmethod
     def level(severity: str, analysis: str, trigger: str) -> Level:
-        if severity == "OVERTLY_MALICIOUS" or is_gadget(trigger):
+        if severity == "OVERTLY_MALICIOUS" or analysis == "ZipChecksum" or is_gadget(trigger):
             return "fail"
         if severity == "LIKELY_OVERTLY_MALICIOUS":
             found = _FROM_IMPORT.match(trigger)
