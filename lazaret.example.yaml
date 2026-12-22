@@ -25,12 +25,16 @@ policy:
   # otherwise they are left out like other runtimes' copies.
   allowed_formats: [safetensors, gguf, pytorch-pickle]
   allowed_licenses: [apache-2.0, mit, llama3, gemma]
+  # Other licenses common among open chat models, to add once you have read them:
+  # llama3.1, llama3.2, llama3.3, qwen, deepseek, glm-4, nvidia-open-model-license.
   # Accounts, namespaces and repos younger than this many days get a warning.
   recent_days: 30
   # Base models trusted as a reference by the template, tokenizer and weight diff checks:
   # any repo of these Hub users or orgs, or these exact repos (for example ones you have
   # promoted). A base the model card names that is in neither is never compared with.
   trusted_base_orgs: [meta-llama, mistralai, Qwen, google, microsoft, HuggingFaceTB]
+  # Other publishers of base models: deepseek-ai, zai-org, THUDM, nvidia, ibm-granite,
+  # allenai, tiiuae, moonshotai, MiniMaxAI.
   trusted_bases: []
   # With onnx allowed: which ONNX models to keep, as file name patterns. Repos often ship
   # one model in many precisions (model_fp16.onnx, model_q4.onnx, ...); the rest are left
