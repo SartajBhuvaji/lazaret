@@ -15,8 +15,8 @@ taken by an unrelated package. The command-line tool is `lazaret`.
 
 ## Configure Lazaret
 
-Save [lazaret.example.yaml](../lazaret.example.yaml) as `lazaret.yaml` in your working
-directory. For a public preview, the example settings are enough. Run
+Run `lazaret init` to save [lazaret.example.yaml](../lazaret.example.yaml) as `lazaret.yaml`
+in your working directory. It never overwrites a file, and it lists what to set next. For a public preview, the example settings are enough. Run
 `lazaret config` to check the settings. Keep credentials in environment variables
 or a local `.env` file using [.env.example](../.env.example) as a template.
 
@@ -24,6 +24,10 @@ For a full run, edit the policy and storage settings, configure the
 [sandbox](sandbox.md), and review the [GPU requirements](runtime.md#gpu-test)
 and [promotion settings](promotion.md). See the [upgrade notes](migration.md)
 if you have an existing configuration.
+
+Set `LAZARET_STATE_KEY` (32 or more random characters) before you start a run you want to
+keep. A run started without it can never be approved, rejected or promoted, and `request`
+says so at the start.
 
 ## Preview an intake
 
@@ -60,8 +64,11 @@ See [approving and rejecting](promotion.md#approving-and-rejecting) before makin
 lazaret config                                    # loaded settings, and which secrets are set
 lazaret request https://huggingface.co/org/model  # start a run
 lazaret request org/model --testing --skip gpu-test,weight-diff   # testing mode, never promotable
-lazaret status <run-id>
+lazaret runs                                      # every run, newest first, and where it stands
+lazaret status                                    # the latest run: what blocks it, what to do next
+lazaret status <run-id> --all                     # also list the checks that passed
 lazaret checks <run-id> [--step scan]             # every check, in full, or one step's
+lazaret checks <run-id> --status warning          # only the checks to review
 lazaret approve <run-id> --check scan/fickling --reason "..." --by you@example.com
 lazaret approve <run-id> --routine --reason "..." --by you@example.com  # checks that could not apply
 lazaret reject <run-id> --reason "..." --by you@example.com    # never promote this run
@@ -70,7 +77,15 @@ lazaret status <run-id> --strict                  # exit 0 only if promotable or
 lazaret approver-key --out ~/.lazaret-approver    # team mode: your own approver key
 ```
 
-Use `--json` with `inspect`, `plan` or `status` for machine-readable output.
+A run ID can be shortened to its last 8 characters, or to any start or end that matches
+one run. `status`, `checks` and `report` use the latest run when you name none. Commands that
+decide or publish always need an ID.
+
+`request`, `gpu-test` and `promote` print each step to stderr as it starts and ends. The
+report on stdout lists the checks that need attention, then the commands to run next.
+`status` in another terminal shows a run that is still working, or one that was cut off.
+
+Use `--json` with `inspect`, `plan`, `runs`, `status` or `checks` for machine-readable output.
 
 Step 2 checks the size first: it refuses a run whose files to fetch add up to more than
 `download.max_total_gb` (200 by default), or that has less free disk than
@@ -160,7 +175,8 @@ environment it was started in.
 - It needs nothing beyond the base install. Runs started from the page are
   `lazaret request` processes; their errors are kept in `runs/ui-requests/`.
 
-Below the step views, each run shows what it tested:
+A run opens on the step that needs attention. The decision and the next command are beside
+it, and the other tabs cover the rest of the run. **What was tested** has:
 
 - **What this run tested**: the model family and its tier, the dequantised weight diff,
   GGUF serving, the GPU test tier, remote-code detonation, the agent probes and the

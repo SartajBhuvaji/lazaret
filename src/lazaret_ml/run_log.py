@@ -3,22 +3,28 @@
 from __future__ import annotations
 
 import gzip
+import json
 import os
 import re
 import shutil
 import sys
 import time
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
+from typing import Any
 
 from lazaret_ml.config import SECRET_NAMES, Secrets
 
 LOG_NAME = "run.log"
+# What a command is doing to a run right now, for `status` and the web UI. It is only ever
+# shown: the gate reads run.json. The lock says whether that command is still alive.
+ACTIVITY_NAME = "activity.json"
+ACTIVE_LOCK = ".active.lock"
 MAX_LOG_BYTES = 50 * 1024 * 1024
 _PRIVATE_KEY = re.compile(r"-----BEGIN [^-\r\n]*PRIVATE KEY-----[\s\S]*")
 _TOKEN = re.compile(r"\bhf_[A-Za-z0-9]{16,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")
@@ -36,6 +42,7 @@ class Log:
     path: Path
     verbose: int
     secrets: tuple[tuple[str, str], ...]
+    command: str = ""
 
     def redact(self, message: str) -> str:
         for value, kind in self.secrets:
@@ -79,17 +86,84 @@ def capture(folder: Path, verbose: int, secrets: Secrets, command: str) -> Itera
         ((value, name.lower()) for name in SECRET_NAMES if (value := secrets.get(name))),
         key=lambda item: -len(item[0]),
     )
-    logger = Log(folder / LOG_NAME, verbose, tuple(known))
+    logger = Log(folder / LOG_NAME, verbose, tuple(known), command)
     token = _current.set(logger)
     start = time.monotonic()
     try:
-        emit(f"command {command} started")
-        yield
+        with _active(folder):
+            emit(f"command {command} started")
+            yield
     finally:
         try:
             emit(f"command {command} ended after {time.monotonic() - start:.3f}s")
         finally:
             _current.reset(token)
+
+
+@contextmanager
+def _active(folder: Path) -> Iterator[None]:
+    """Hold the run's activity lock while a command works on it, and clear the activity
+    when it ends. A killed process loses the lock and leaves the activity behind, which is
+    how :func:`activity` tells an interrupted run. Showing this is never worth a failure."""
+    from lazaret_ml.runs import RunStateError, _FileLock
+
+    lock = _FileLock(folder / ACTIVE_LOCK, timeout=1)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        lock.__enter__()
+        held = True
+    except (OSError, RunStateError):  # another command is on this run, or no locking here
+        held = False
+    try:
+        if held:
+            _clear_activity(folder)  # left by a process that was killed
+        yield
+    finally:
+        if held:
+            _clear_activity(folder)
+            lock.__exit__(None, None, None)
+
+
+def _clear_activity(folder: Path) -> None:
+    with suppress(OSError):
+        (folder / ACTIVITY_NAME).unlink(missing_ok=True)
+
+
+def _set_activity(logger: Log, step: str) -> None:
+    from lazaret_ml.runs import _write_atomic
+
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    data = {"command": logger.command, "step": step, "started_at": now}
+    with suppress(OSError):
+        _write_atomic(logger.path.with_name(ACTIVITY_NAME), json.dumps(data).encode())
+
+
+def activity(folder: Path) -> dict[str, Any] | None:
+    """The command and step working on the run in ``folder``, and whether that process is
+    still ``alive``; None when no command is on it, or only the one asking."""
+    from lazaret_ml.runs import RunStateError, _FileLock
+
+    logger = _current.get()
+    if logger is not None and logger.path.parent == folder:
+        return None
+    try:
+        data = json.loads((folder / ACTIVITY_NAME).read_text(encoding="utf-8"))
+        found = {key: str(data[key]) for key in ("command", "step", "started_at")}
+        datetime.fromisoformat(found["started_at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    alive = False
+    if (folder / ACTIVE_LOCK).is_file():
+        try:
+            with _FileLock(folder / ACTIVE_LOCK, timeout=0):
+                pass
+        except RunStateError:
+            alive = True
+        except OSError:
+            return None
+    if not alive and not (folder / ACTIVITY_NAME).is_file():
+        return None  # it finished while this was looking
+    return {**found, "alive": alive}
 
 
 def emit(message: str, *, debug: bool = False) -> None:
@@ -136,6 +210,9 @@ def debug_events(source: str, messages: Iterable[str], limit: int) -> None:
 @contextmanager
 def phase(name: str) -> Iterator[None]:
     start = time.monotonic()
+    logger = _current.get()
+    if logger is not None:
+        _set_activity(logger, name)
     emit(f"step {name} started")
     try:
         yield

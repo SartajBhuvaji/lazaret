@@ -8,18 +8,23 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
+import sys
 import tempfile
+import textwrap
 import webbrowser
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from functools import partial
+from importlib.resources import files as package_files
 from pathlib import Path
 from typing import Annotated, Any, Literal, NoReturn, cast
 
 import typer
 
-from lazaret_ml import __version__, decisions, run_log
+from lazaret_ml import __version__, decisions, guidance, run_log
 from lazaret_ml import findings as identities
 from lazaret_ml.checkpoints import Checkpoints
 from lazaret_ml.config import (
@@ -34,14 +39,19 @@ from lazaret_ml.config import (
 from lazaret_ml.decisions import DecisionError
 from lazaret_ml.hub.client import HttpHubClient, HubClient
 from lazaret_ml.hub.source import SourceError, parse_model_ref
+from lazaret_ml.progress import STATUS_COLORS, Progress
 from lazaret_ml.providers import StoreProvider
 from lazaret_ml.runs import (
+    STATE_KEY_NAME,
     STEP_IDS,
+    Check,
     Mode,
+    Reason,
     RunState,
     RunStateError,
     RunStore,
     Status,
+    Step,
     StepId,
     new_run,
 )
@@ -73,13 +83,6 @@ LOCAL_SANDBOX_NOTE = (
     "provider so the checks run on a throwaway machine."
 )
 
-STATUS_COLORS = {
-    Status.PASSED: typer.colors.GREEN,
-    Status.WARNING: typer.colors.YELLOW,
-    Status.FAILED: typer.colors.RED,
-    Status.SKIPPED: typer.colors.MAGENTA,
-}
-
 # Who is approving or rejecting, when --by is not given.
 APPROVER_VARIABLE = "LAZARET_APPROVER"
 APPROVER_KEY_VARIABLE = "LAZARET_APPROVER_KEY"  # approver_keys.KEY_ENV
@@ -91,11 +94,29 @@ app = typer.Typer(
     add_completion=False,
 )
 
-sandbox_app = typer.Typer(help="Build and check the gVisor sandbox.", no_args_is_help=True)
-app.add_typer(sandbox_app, name="sandbox")
-bench_app = typer.Typer(help="Evaluation corpus and benchmark.", no_args_is_help=True)
-app.add_typer(bench_app, name="bench")
+# How `lazaret --help` groups the commands, in the order they are needed.
+START = "Start"
+FOLLOW = "Follow a run"
+DECIDE = "Decide"
+CONSUME = "After promotion"
+MAINTAIN = "Set up and maintain"
 
+sandbox_app = typer.Typer(help="Build and check the gVisor sandbox.", no_args_is_help=True)
+app.add_typer(sandbox_app, name="sandbox", rich_help_panel=MAINTAIN)
+bench_app = typer.Typer(help="Evaluation corpus and benchmark.", no_args_is_help=True)
+app.add_typer(bench_app, name="bench", rich_help_panel=MAINTAIN)
+
+RunArgument = Annotated[
+    str, typer.Argument(help="Run id, or the start or end of one (see `lazaret runs`).")
+]
+ReadRunArgument = Annotated[
+    str,
+    typer.Argument(help="Run id, the start or end of one, or `latest` (see `lazaret runs`)."),
+]
+ModelArgument = Annotated[str, typer.Argument(help="Hugging Face model URL or owner/name.")]
+RevisionOption = Annotated[
+    str | None, typer.Option(help="Branch, tag or commit. Defaults to main.")
+]
 JsonOption = Annotated[bool, typer.Option("--json", help="Print JSON instead of text.")]
 
 
@@ -104,6 +125,8 @@ class _Paths:
     config: Path
     env_file: Path
     verbose: int = 0
+    # How to call this command again with the same config, for the commands it suggests.
+    program: str = "lazaret"
 
 
 def _show_version(value: bool) -> None:
@@ -138,10 +161,41 @@ def main(
         typer.Option("--version", callback=_show_version, is_eager=True, help="Show the version."),
     ] = False,
 ) -> None:
-    ctx.obj = _Paths(config=config, env_file=env_file, verbose=min(2, verbose))
+    program = "lazaret"
+    for option, name, path in (
+        ("--config", "config", config),
+        ("--env-file", "env_file", env_file),
+    ):
+        source = ctx.get_parameter_source(name)
+        if source is not None and source.name == "COMMANDLINE":
+            program += f" {option} {shlex.quote(str(path))}"
+    ctx.obj = _Paths(config=config, env_file=env_file, verbose=min(2, verbose), program=program)
 
 
-@app.command("config")
+@app.command(rich_help_panel=START)
+def init(ctx: typer.Context) -> None:
+    """Write a commented lazaret.yaml to edit. Never overwrites one."""
+    paths = cast(_Paths, ctx.obj)
+    template = package_files("lazaret_ml") / "data" / "lazaret.example.yaml"
+    try:
+        with paths.config.open("x", encoding="utf-8", newline="\n") as handle:
+            handle.write(template.read_text(encoding="utf-8"))
+    except FileExistsError:
+        _fail(f"{paths.config} exists; not overwriting it", False)
+    except OSError as exc:
+        _fail(f"cannot write {paths.config}: {exc.strerror}", False)
+    typer.echo(f"Wrote {paths.config}. Next:")
+    typer.echo("  1. Preview a model. This needs no other setup:")
+    typer.echo(f"       {paths.program} plan Qwen/Qwen2.5-0.5B-Instruct")
+    typer.echo("  2. Set storage.trusted_bucket and approvals.approvers in that file.")
+    typer.echo(f"  3. Put {STATE_KEY_NAME} in {paths.env_file}: runs started without it can never")
+    typer.echo("     be promoted. This prints a new one:")
+    typer.echo('       python -c "import secrets; print(secrets.token_hex(32))"')
+    typer.echo("  4. Check the sandbox that full runs need:")
+    typer.echo(f"       {paths.program} sandbox check")
+
+
+@app.command("config", rich_help_panel=MAINTAIN)
 def show_config(ctx: typer.Context, json_out: JsonOption = False) -> None:
     """Show the loaded configuration and which secrets are set (never their values)."""
     settings = _settings(ctx, json_out)
@@ -163,17 +217,23 @@ def show_config(ctx: typer.Context, json_out: JsonOption = False) -> None:
         typer.echo(f"  {name}: {state}")
 
 
-@app.command("inspect")
+@app.command("inspect", rich_help_panel=START)
 def inspect_model(
-    ctx: typer.Context, model: str, revision: str | None = None, json_out: JsonOption = False
+    ctx: typer.Context,
+    model: ModelArgument,
+    revision: RevisionOption = None,
+    json_out: JsonOption = False,
 ) -> None:
     """Check Hub metadata and policy without fetching repository files."""
     _preview(ctx, model, revision, json_out, plan=False)
 
 
-@app.command()
+@app.command(rich_help_panel=START)
 def plan(
-    ctx: typer.Context, model: str, revision: str | None = None, json_out: JsonOption = False
+    ctx: typer.Context,
+    model: ModelArgument,
+    revision: RevisionOption = None,
+    json_out: JsonOption = False,
 ) -> None:
     """Preview the pinned file selection, download budget and local disk requirement."""
     _preview(ctx, model, revision, json_out, plan=True)
@@ -204,13 +264,11 @@ def _preview(
         raise typer.Exit(1)
 
 
-@app.command()
+@app.command(rich_help_panel=START)
 def request(
     ctx: typer.Context,
-    model: Annotated[str, typer.Argument(help="Hugging Face model URL or owner/name.")],
-    revision: Annotated[
-        str | None, typer.Option(help="Branch, tag or commit. Defaults to main.")
-    ] = None,
+    model: ModelArgument,
+    revision: RevisionOption = None,
     testing: Annotated[
         bool,
         typer.Option("--testing", help="Testing mode: steps can be skipped; never promotable."),
@@ -252,12 +310,20 @@ def request(
     except (SourceError, RunStateError, ValueError) as exc:
         _fail(str(exc), json_out)
 
+    progress = Progress(len(STEP_IDS), shown=not json_out)
+    if not json_out:
+        ref_id = guidance.short_id(run.run_id)
+        typer.echo(f"Run {run.run_id} for {ref.repo_id} @ {ref.revision}", err=True)
+        typer.echo(f"Follow it elsewhere with `{ctx.obj.program} status {ref_id}`", err=True)
+        if not store.keyed and run.mode is Mode.NORMAL:
+            typer.secho(f"Warning: {guidance.NO_STATE_KEY}", fg=typer.colors.YELLOW, err=True)
+
     hub = _hub(settings)
     sandbox: Sandbox | None = None
     run_dir = store.path(run.run_id).parent
     quarantine = run_dir / "quarantine"
     try:
-        with run_log.phase("resolve"):
+        with progress.step("resolve", lambda: run.step("resolve")), run_log.phase("resolve"):
             run_resolve(run, settings.config, settings.secrets, hub)
         _log_step(run, "resolve")
         identities.assign_all(run, quarantine, settings.config)
@@ -312,9 +378,14 @@ def request(
         for name, step in zip(names, steps, strict=True):
             if run.rejected is not None:  # a reviewer rejected it while it ran: stop
                 break
-            with run_log.phase(name):
-                step()
-            if name != "sandbox-close":
+            if name == "sandbox-close":
+                with run_log.phase(name):
+                    step()
+            else:
+                if run.stopped is not None:
+                    progress.shown = False  # the steps left return at once; the report says why
+                with progress.step(name, partial(run.step, name)), run_log.phase(name):
+                    step()
                 _log_step(run, name)
             identities.assign_all(run, quarantine, settings.config)
             store.save(run)
@@ -325,15 +396,11 @@ def request(
             close()
         _close_sandbox(sandbox)
 
-    found = _report(run, settings, json_out)
+    if not json_out:
+        typer.echo("", err=True)
+    found = _report(ctx, run, settings, json_out)
     if not json_out and settings.config.sandbox.provider == "local":
         typer.echo(LOCAL_SANDBOX_NOTE, err=True)
-    if not json_out and settings.config.gpu_test.provider == "none":
-        typer.echo(
-            "The GPU test has not run: set gpu_test.provider, then run "
-            f"`lazaret gpu-test {run.run_id}`.",
-            err=True,
-        )
     _exit_for(found, strict)
 
 
@@ -344,10 +411,10 @@ def _log_step(run: RunState, name: StepId) -> None:
         run_log.emit(f"check {name}/{check.name} status={check.status.value}", debug=True)
 
 
-@app.command("gpu-test")
+@app.command("gpu-test", rich_help_panel=FOLLOW)
 def gpu_test(
     ctx: typer.Context,
-    run_id: Annotated[str, typer.Argument(help="Run id from `lazaret request`.")],
+    run_id: RunArgument,
     json_out: JsonOption = False,
 ) -> None:
     """Run (or run again) step 6, the GPU test, for a run whose rebuild has passed.
@@ -359,7 +426,10 @@ def gpu_test(
         _fail("set gpu_test.provider in lazaret.yaml first", json_out)
     try:
         store = _store(settings)
-        run = store.load(run_id, require_mac=settings.secrets.is_set("LAZARET_STATE_KEY"))
+        run = store.load(
+            guidance.find_run(store, run_id),
+            require_mac=settings.secrets.is_set("LAZARET_STATE_KEY"),
+        )
     except RunStateError as exc:
         _fail(str(exc), json_out)
     if run.promoted is not None:
@@ -371,13 +441,14 @@ def gpu_test(
     run_dir = store.path(run.run_id).parent
     ctx.with_resource(run_log.capture(run_dir, ctx.obj.verbose, settings.secrets, "gpu-test"))
     try:
-        with run_log.phase("gpu-test"):
+        progress = Progress(1, shown=not json_out)
+        with progress.step("gpu-test", lambda: run.step("gpu-test")), run_log.phase("gpu-test"):
             run_gpu_test(run, settings.config, settings.secrets, run_dir / "quarantine", store.root)
         _log_step(run, "gpu-test")
         identities.assign_all(run, run_dir / "quarantine", settings.config)
     finally:
         store.save(run)
-    _report(run, settings, json_out)
+    _report(ctx, run, settings, json_out)
 
 
 def _sandbox_runs(settings: Settings) -> Path:
@@ -527,7 +598,7 @@ def sandbox_check(ctx: typer.Context, json_out: JsonOption = False) -> None:
         raise typer.Exit(1)
 
 
-@app.command("cleanup-uploads")
+@app.command("cleanup-uploads", rich_help_panel=MAINTAIN)
 def cleanup_uploads(
     ctx: typer.Context,
     days: Annotated[int, typer.Option("--days", min=1, max=36500, help="Minimum idle days.")],
@@ -570,10 +641,10 @@ def cleanup_uploads(
         raise typer.Exit(1)
 
 
-@app.command()
+@app.command(rich_help_panel=DECIDE)
 def promote(
     ctx: typer.Context,
-    run_id: Annotated[str, typer.Argument(help="Run id from `lazaret request`.")],
+    run_id: RunArgument,
     new_attempt: Annotated[
         bool,
         typer.Option(
@@ -592,13 +663,14 @@ def promote(
     settings = _settings(ctx, json_out)
     try:
         store = _store(settings)
-        run = store.load(run_id, require_mac=True)
+        run = store.load(guidance.find_run(store, run_id), require_mac=True)
     except RunStateError as exc:
         _fail(str(exc), json_out)
     run_dir = store.path(run.run_id).parent
     ctx.with_resource(run_log.capture(run_dir, ctx.obj.verbose, settings.secrets, "promote"))
     try:
-        with run_log.phase("promote"):
+        progress = Progress(1, shown=not json_out)
+        with progress.step("promote", lambda: run.step("promote")), run_log.phase("promote"):
             run_promote(
                 run,
                 settings.config,
@@ -611,15 +683,15 @@ def promote(
         _log_step(run, "promote")
     finally:
         store.save(run)
-    _report(run, settings, json_out)
+    _report(ctx, run, settings, json_out)
     if run.promoted is None:
         raise typer.Exit(1)
 
 
-@app.command()
+@app.command(rich_help_panel=FOLLOW)
 def report(
     ctx: typer.Context,
-    run_id: Annotated[str, typer.Argument(help="Run id from `lazaret request`.")],
+    run_id: ReadRunArgument = guidance.LATEST,
     json_out: JsonOption = False,
 ) -> None:
     """Render a report from authenticated run evidence."""
@@ -627,7 +699,8 @@ def report(
 
     settings = _settings(ctx, json_out)
     try:
-        run = _store(settings).load(run_id, require_mac=True)
+        store = _store(settings)
+        run = store.load(guidance.find_run(store, run_id, allow_latest=True), require_mac=True)
     except RunStateError as exc:
         _fail(str(exc), json_out)
     data = run_report.evidence(run, settings.config)
@@ -637,28 +710,80 @@ def report(
         typer.echo(run_report.markdown(data), nl=False)
 
 
-@app.command()
+@app.command(rich_help_panel=FOLLOW)
+def runs(
+    ctx: typer.Context,
+    decision: Annotated[
+        str | None,
+        typer.Option(help=f"Only runs in this state: {', '.join(guidance.STATES)}."),
+    ] = None,
+    limit: Annotated[int, typer.Option("--limit", "-n", min=1, help="Newest runs to show.")] = 20,
+    json_out: JsonOption = False,
+) -> None:
+    """List runs, newest first, with where each one stands."""
+    settings = _settings(ctx, json_out)
+    if decision is not None and decision not in guidance.STATES:
+        _fail(f"unknown state {decision!r}; states are {', '.join(guidance.STATES)}", json_out)
+    try:
+        store = _store(settings)
+        rows, more = guidance.list_runs(store, settings, limit, decision)
+    except RunStateError as exc:
+        _fail(str(exc), json_out)
+    if json_out:
+        _print_json({"runs": rows, "more": more})
+        return
+    if not rows:
+        typer.echo(
+            "No runs yet. Start one with `lazaret request <owner/model>`."
+            if decision is None
+            else f"No runs are {decision}."
+        )
+        return
+    width = max(len(row["model"]) for row in rows)
+    typer.secho(f"{'RUN':<8}  {'MODEL':<{width}}  {'STATE':<12}  {'STARTED':<8}  NOTE", bold=True)
+    for row in rows:
+        state = row["state"]
+        started = guidance.ago(datetime.fromisoformat(row["created_at"]), datetime.now(UTC))
+        typer.echo(f"{guidance.short_id(row['run_id'])}  {row['model']:<{width}}  ", nl=False)
+        color = typer.colors.CYAN if state == "running" else DECISION_COLORS.get(state)
+        typer.secho(f"{state:<12}", fg=color, nl=False)
+        typer.echo(f"  {started:<8}  {_printable(row['note'])}")
+    if more:
+        typer.echo(f"{more} older run(s) not shown; use --limit")
+
+
+@app.command(rich_help_panel=FOLLOW)
 def status(
     ctx: typer.Context,
-    run_id: Annotated[str, typer.Argument(help="Run id from `lazaret request`.")],
+    run_id: ReadRunArgument = guidance.LATEST,
+    show_all: Annotated[
+        bool, typer.Option("--all", "-a", help="Also list the checks that passed.")
+    ] = False,
     strict: StrictOption = False,
     json_out: JsonOption = False,
 ) -> None:
-    """Show where a run is and what blocks promotion. Exit statuses as for `request`."""
+    """Show where a run is, what blocks promotion and what to do next.
+
+    Exit statuses as for `request`."""
     settings = _settings(ctx, json_out)
     try:
-        run = _store(settings).load(run_id)
+        store = _store(settings)
+        run = store.load(guidance.find_run(store, run_id, allow_latest=True))
     except RunStateError as exc:
         _fail(str(exc), json_out)
-    _exit_for(_report(run, settings, json_out), strict)
+    _exit_for(_report(ctx, run, settings, json_out, show_all=show_all), strict)
 
 
-@app.command()
+@app.command(rich_help_panel=FOLLOW)
 def checks(
     ctx: typer.Context,
-    run_id: Annotated[str, typer.Argument(help="Run id from `lazaret request`.")],
+    run_id: ReadRunArgument = guidance.LATEST,
     step: Annotated[
         str | None, typer.Option(help=f"Only this step: {', '.join(STEP_IDS)}.")
+    ] = None,
+    only: Annotated[
+        Status | None,
+        typer.Option("--status", help="Only checks with this status, for example warning."),
     ] = None,
     json_out: JsonOption = False,
 ) -> None:
@@ -670,7 +795,8 @@ def checks(
     if step is not None and step not in STEP_IDS:
         _fail(f"unknown step {step!r}; steps are {', '.join(STEP_IDS)}", json_out)
     try:
-        run = _store(settings).load(run_id)
+        store = _store(settings)
+        run = store.load(guidance.find_run(store, run_id, allow_latest=True))
     except RunStateError as exc:
         _fail(str(exc), json_out)
     approvers = settings.config.approvals.approvers
@@ -700,6 +826,7 @@ def checks(
         for s in run.steps
         if step is None or s.id == step
         for c in s.checks
+        if only is None or c.status is only
     ]
     if run.mode is Mode.TESTING:
         typer.secho(TESTING_WARNING, fg=typer.colors.YELLOW, err=True)
@@ -707,18 +834,49 @@ def checks(
         _print_json({"run_id": run.run_id, "checks": rows})
         return
     if not rows:
-        typer.echo("No checks yet." if step is None else f"No checks yet in step {step}.")
+        what = "checks yet" if only is None else f"checks with status {only.value}"
+        typer.echo(f"No {what}{'' if step is None else f' in step {step}'}.")
     for row in rows:
-        typer.echo(f"{row['step']:<12} {row['name']:<14} ", nl=False)
-        typer.secho(f"{row['status']:<8}", fg=STATUS_COLORS.get(Status(row["status"])), nl=False)
-        typer.echo(f" {row['detail']}")
+        _show_check(f"{row['step']:<12} {row['name']:<18}", row["status"], row["detail"])
         if row["status"] == Status.WARNING.value:
             kind = "routine" if row["routine"] else "finding"
             signed = ", ".join(row["approvers"]) or "nobody yet"
-            typer.echo(f"{'':<36}{kind}; signed off by {signed}")
+            _show_wrapped(" " * 41, f"{kind}; signed off by {signed}")
         _show_coverage(row.get("tensor_coverage", {}))
         for item in row["items"]:
-            typer.echo(f"{'':<36}- {item}")
+            _show_wrapped(" " * 41, f"- {item}", hang=2)
+
+
+def _printable(text: str) -> str:
+    """Text from the Hub or a scanner, without control characters a terminal would obey."""
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def _show_wrapped(lead: str, text: str, hang: int = 0) -> None:
+    """``text`` after ``lead``, with its further lines under its first. Only wrapped on a
+    terminal, so piped output keeps one line per check."""
+    text = _printable(text)
+    width = shutil.get_terminal_size().columns
+    if not sys.stdout.isatty() or width - len(lead) < 30:
+        typer.echo(lead + text)
+        return
+    pad = " " * (len(lead) + hang)
+    lines = textwrap.wrap(text, width - 1, initial_indent=" " * len(lead), subsequent_indent=pad)
+    typer.echo(lead + "\n".join(lines or [""])[len(lead) :])
+
+
+def _show_check(lead: str, status: str, detail: str) -> None:
+    """One check: its name, its colored status, and its detail."""
+    typer.echo(f"{lead} ", nl=False)
+    typer.secho(f"{status:<8}", fg=STATUS_COLORS.get(Status(status)), nl=False)
+    taken = len(lead) + 9
+    text = _printable(detail)
+    width = shutil.get_terminal_size().columns
+    if sys.stdout.isatty() and width - taken >= 30:
+        pad = " " * (taken + 1)
+        text = "\n".join(textwrap.wrap(text, width - 1, initial_indent=pad, subsequent_indent=pad))
+        text = text[len(pad) :]
+    typer.echo(f" {text}")
 
 
 def _show_coverage(coverage: dict[str, dict[str, int]]) -> None:
@@ -738,10 +896,10 @@ ByOption = Annotated[
 ]
 
 
-@app.command()
+@app.command(rich_help_panel=DECIDE)
 def approve(
     ctx: typer.Context,
-    run_id: Annotated[str, typer.Argument(help="Run id from `lazaret request`.")],
+    run_id: RunArgument,
     reason: Annotated[str, typer.Option(help="Why the warnings are acceptable.")],
     check: Annotated[
         list[str] | None,
@@ -764,10 +922,11 @@ def approve(
     if not (who or "").strip():
         _fail(f"say who you are with --by or {APPROVER_VARIABLE}", json_out)
     try:
+        store = _store(settings)
         run, warnings = decisions.approve(
-            _store(settings),
+            store,
             settings.config.approvals,
-            run_id,
+            guidance.find_run(store, run_id),
             who,
             reason,
             check or [],
@@ -780,13 +939,13 @@ def approve(
         typer.echo(f"Signed off by {run.approvals[-1].by}:")
         for step_id, warned in warnings:
             typer.echo(f"  {step_id}/{warned.name}: {warned.detail}")
-    _report(run, settings, json_out)
+    _report(ctx, run, settings, json_out)
 
 
-@app.command()
+@app.command(rich_help_panel=DECIDE)
 def reject(
     ctx: typer.Context,
-    run_id: Annotated[str, typer.Argument(help="Run id from `lazaret request`.")],
+    run_id: RunArgument,
     reason: Annotated[str, typer.Option(help="Why this model must not be promoted.")],
     by: ByOption = None,
     json_out: JsonOption = False,
@@ -797,20 +956,21 @@ def reject(
     if not (who or "").strip():
         _fail(f"say who you are with --by or {APPROVER_VARIABLE}", json_out)
     try:
+        store = _store(settings)
         run = decisions.reject(
-            _store(settings),
+            store,
             settings.config.approvals,
-            run_id,
+            guidance.find_run(store, run_id),
             who,
             reason,
             private_key=os.environ.get(APPROVER_KEY_VARIABLE),
         )
     except (DecisionError, RunStateError) as exc:
         _fail(str(exc), json_out)
-    _report(run, settings, json_out)
+    _report(ctx, run, settings, json_out)
 
 
-@app.command("rehearse-vsa")
+@app.command("rehearse-vsa", rich_help_panel=CONSUME)
 def rehearse_vsa(
     folder: Annotated[Path, typer.Argument(help="Local promoted revision folder.")],
     artifact: Annotated[str, typer.Option(help="Provenance subject relative to model/.")],
@@ -832,7 +992,7 @@ def rehearse_vsa(
         typer.echo(f"Signed test summary for {result['resource']} in {out}")
 
 
-@app.command("verify-vsa")
+@app.command("verify-vsa", rich_help_panel=CONSUME)
 def verify_vsa(
     artifact: Annotated[Path, typer.Argument(help="Exact local file named in the statement.")],
     envelope: Annotated[Path, typer.Option(help="DSSE verification summary envelope.")],
@@ -860,7 +1020,7 @@ def verify_vsa(
         typer.echo(f"Verified {artifact.name} against {verifier_id} ({result['level']})")
 
 
-@app.command()
+@app.command(rich_help_panel=CONSUME)
 def verify(
     ctx: typer.Context,
     location: Annotated[
@@ -970,7 +1130,7 @@ def verify(
         raise typer.Exit(1)
 
 
-@app.command()
+@app.command(rich_help_panel=CONSUME)
 def rescan(
     ctx: typer.Context,
     location: Annotated[
@@ -1216,7 +1376,7 @@ def _publish_status(
     return f"{repo_id}/{commit}{status.STATUS_SUFFIX}/{status.record_name(made.sequence)}"
 
 
-@app.command()
+@app.command(rich_help_panel=CONSUME)
 def revoke(
     ctx: typer.Context,
     location: Annotated[
@@ -1280,7 +1440,7 @@ def _reader(location: str, region: str | None, secrets: Secrets, provider: Store
     return make_reader(location, region, secrets, provider)
 
 
-@app.command("approver-key")
+@app.command("approver-key", rich_help_panel=MAINTAIN)
 def approver_key(
     out: Annotated[
         Path, typer.Option(help="Where to write your private key. It must not exist yet.")
@@ -1305,7 +1465,7 @@ def approver_key(
     typer.echo(f"  {public}")
 
 
-@app.command()
+@app.command(rich_help_panel=FOLLOW)
 def ui(
     ctx: typer.Context,
     by: ByOption = None,
@@ -1333,7 +1493,15 @@ def ui(
     try:
         _store(settings)
         server = make_server(
-            UiApp(settings, paths.config.resolve(), paths.env_file.resolve(), who), host, port
+            UiApp(
+                settings,
+                paths.config.resolve(),
+                paths.env_file.resolve(),
+                who,
+                program=paths.program,
+            ),
+            host,
+            port,
         )
     except (RunStateError, ValueError, OSError) as exc:
         _fail(str(exc), False)
@@ -1623,7 +1791,8 @@ def _settings(ctx: typer.Context, json_out: bool) -> Settings:
     try:
         return load_settings(paths.config, paths.env_file)
     except ConfigError as exc:
-        _fail(str(exc), json_out)
+        hint = "" if paths.config.exists() else "; `lazaret init` writes one to edit"
+        _fail(f"{exc}{hint}", json_out)
 
 
 def _store(settings: Settings) -> RunStore:
@@ -1687,10 +1856,15 @@ def _exit_for(found: str, strict: bool) -> None:
         raise typer.Exit(EXIT_WAITING)
 
 
-def _report(run: RunState, settings: Settings, json_out: bool) -> str:
+def _report(
+    ctx: typer.Context,
+    run: RunState,
+    settings: Settings,
+    json_out: bool,
+    show_all: bool = False,
+) -> str:
     """Print the run; return its decision (decisions.decision)."""
     approvals = settings.config.approvals
-    blockers = run.promotion_blockers(approvals.required, approvals.approvers, approvals.keys)
     if run.mode is Mode.TESTING:
         typer.secho(TESTING_WARNING, fg=typer.colors.YELLOW, err=True)
     if json_out:
@@ -1698,38 +1872,136 @@ def _report(run: RunState, settings: Settings, json_out: bool) -> str:
         _print_json(report)
         return str(report["decision"])
 
-    commit = run.source.commit or "commit not pinned yet"
-    typer.echo(f"Run      {run.run_id}")
-    typer.echo(f"Model    {run.source.repo_id} @ {run.source.requested_revision} ({commit})")
+    store = _store(settings)
+    busy = run_log.activity(store.path(run.run_id).parent)
+    revision, commit = run.source.requested_revision, run.source.commit
+    pinned = "" if commit == revision else f" ({commit or 'commit not pinned yet'})"
+    typer.echo(f"Run      {run.run_id} ({guidance.ago(run.created_at, datetime.now(UTC))})")
+    typer.echo(f"Model    {run.source.repo_id} @ {revision}{pinned}")
     typer.echo(f"Mode     {run.mode.value}")
     typer.echo("Steps")
     for step in run.steps:
-        typer.echo(f"  {step.id:<12} ", nl=False)
-        typer.secho(step.status.value, fg=STATUS_COLORS.get(step.status))
-        for check in step.checks:
-            typer.echo(f"    {check.name:<12} ", nl=False)
-            typer.secho(f"{check.status.value:<8}", fg=STATUS_COLORS.get(check.status), nl=False)
-            routine = " (routine)" if check.routine and check.status is Status.WARNING else ""
-            typer.echo(f" {check.detail}{routine}")
-            _show_coverage({k: v.model_dump() for k, v in check.tensor_coverage.items()})
-    if run.excluded_files:
-        typer.echo("Left out (other formats, training logs and arguments; never promoted):")
-        _, not_scanned = files_to_download(run, settings.config)
-        too_large = {f.path for f in not_scanned}
-        pinned = {f.path: f for f in run.files}
-        for path in run.excluded_files:
-            file = pinned.get(path)
-            if file is not None and file.kind == TRAINING_LOG_KIND:
-                note = " (training log, not downloaded)"
-            elif file is not None and file.scanned_by:
-                note = f" (scanned by {', '.join(file.scanned_by)})"
-            elif path in too_large:
-                note = " (not scanned)"
-            elif file is not None and file.downloaded:
-                note = " (downloaded for scanning)"
-            else:
-                note = ""
-            typer.echo(f"  {path}{note}")
+        _show_step(run, step, busy, show_all)
+    _show_left_out(run, settings, show_all)
+    _show_decisions(run, settings)
+    if run.stopped:
+        typer.secho(f"Stopped: {_printable(run.stopped)}", fg=typer.colors.RED)
+    blockers = run.promotion_blockers(approvals.required, approvals.approvers, approvals.keys)
+    if run.promoted is not None:
+        typer.echo(f"Promoted to {run.promoted.location}")
+    elif blockers:
+        typer.echo("Promotion blocked:")
+        for blocker in _short_blockers(run, blockers):
+            _show_wrapped("  - ", blocker)
+    else:
+        typer.echo("Promotion: nothing blocks it")
+    found = decisions.decision(run, approvals)
+    typer.echo("Decision ", nl=False)
+    typer.secho(found, fg=DECISION_COLORS.get(found), bold=True)
+    _show_next(ctx, run, settings, store, busy)
+    return found
+
+
+DECISION_COLORS = {
+    "promoted": typer.colors.GREEN,
+    "promotable": typer.colors.GREEN,
+    "needs-review": typer.colors.YELLOW,
+    "failed": typer.colors.RED,
+    "stopped": typer.colors.RED,
+    "rejected": typer.colors.RED,
+}
+
+
+def _show_step(run: RunState, step: Step, busy: dict[str, Any] | None, show_all: bool) -> None:
+    """A step, how its checks went, and each check that did not pass."""
+    status = step.status
+    if busy and busy["alive"] and busy["step"] == step.id:
+        status = Status.RUNNING
+    # The gate's detail only repeats the blockers, as they were when it ran; they are
+    # listed below as they are now.
+    gate = next((c for c in step.checks if c.name == "gate"), None)
+    gated = step.id == "promote" and run.promoted is None and gate is not None
+    gated = gated and gate is not None and gate.status in (Status.FAILED, Status.PENDING)
+    skipped = [c for c in step.checks if _not_run(c)]
+    absent = [c for c in step.checks if c.status is Status.PASSED and _inapplicable(c)]
+    absent = [c for c in absent if not guidance.is_note(c)]
+    notes = [c for c in step.checks if guidance.is_note(c)]
+    others = [c for c in step.checks if c not in skipped and c not in absent and c not in notes]
+    parts = [f"{n} {s.value}" for s in Status if (n := sum(c.status is s for c in others))]
+    parts += [f"{len(notes)} with a note"] if notes else []
+    parts += [f"{len(absent)} not applicable"] if absent else []
+    parts += [f"{len(skipped)} not run"] if skipped else []
+    if gated:
+        parts = ["see what blocks it below"]
+    typer.echo(f"  {step.id:<12} ", nl=False)
+    typer.secho(f"{status.value:<8}", fg=STATUS_COLORS.get(status), nl=False)
+    typer.echo(f" {', '.join(parts)}".rstrip())
+    for check in step.checks:
+        quiet = check.status is Status.PASSED and check not in notes
+        if not show_all and (quiet or gated or check in skipped):
+            continue
+        routine = " (routine)" if check.routine and check.status is Status.WARNING else ""
+        _show_check(f"    {check.name:<12}", check.status.value, f"{check.detail}{routine}")
+        _show_coverage({k: v.model_dump() for k, v in check.tensor_coverage.items()})
+
+
+def _inapplicable(check: Check) -> bool:
+    return check.reason is Reason.INAPPLICABLE
+
+
+def _not_run(check: Check) -> bool:
+    return check.why() is Reason.NOT_RUN
+
+
+def _short_blockers(run: RunState, blockers: list[str]) -> list[str]:
+    """The gate's blockers without its repeats: a failed step whose failed checks are
+    listed too, and one line for all the steps still to run."""
+    named = {
+        f"step {s.id} is {s.status.value}"
+        for s in run.steps
+        if any(b.startswith(f"check {s.id}/") for b in blockers)
+    }
+    pending = [s.id for s in run.steps if f"step {s.id} is {Status.PENDING.value}" in blockers]
+    lines = [
+        b
+        for b in blockers
+        if b not in named and b not in {f"step {p} is {Status.PENDING.value}" for p in pending}
+    ]
+    if pending:
+        lines.append(f"not run yet: {', '.join(pending)}")
+    return lines
+
+
+def _show_left_out(run: RunState, settings: Settings, show_all: bool) -> None:
+    if not run.excluded_files:
+        return
+    typer.echo("Left out (other formats, training logs and arguments; never promoted):")
+    _, not_scanned = files_to_download(run, settings.config)
+    too_large = {f.path for f in not_scanned}
+    pinned = {f.path: f for f in run.files}
+    shown = run.excluded_files if show_all else run.excluded_files[:MAX_LEFT_OUT]
+    for path in shown:
+        file = pinned.get(path)
+        if file is not None and file.kind == TRAINING_LOG_KIND:
+            note = " (training log, not downloaded)"
+        elif file is not None and file.scanned_by:
+            note = f" (scanned by {', '.join(file.scanned_by)})"
+        elif path in too_large:
+            note = " (not scanned)"
+        elif file is not None and file.downloaded:
+            note = " (downloaded for scanning)"
+        else:
+            note = ""
+        typer.echo(f"  {_printable(path)}{note}")
+    if len(shown) < len(run.excluded_files):
+        typer.echo(f"  and {len(run.excluded_files) - len(shown)} more (--all lists them)")
+
+
+MAX_LEFT_OUT = 8
+
+
+def _show_decisions(run: RunState, settings: Settings) -> None:
+    approvals = settings.config.approvals
     digest = run.warnings_digest()
     current = {check.key(step_id) for step_id, check in run.warnings()}
     for approval in run.approvals:
@@ -1737,7 +2009,7 @@ def _report(run: RunState, settings: Settings, json_out: bool) -> str:
         note = "" if counted else " (not counted: those warnings have changed since)"
         when = f"{approval.at:%Y-%m-%d %H:%M} UTC"
         what = f" for {', '.join(approval.checks)}" if approval.checks else ""
-        if not note and not run.approval_counts(approval, settings.config.approvals.keys):
+        if not note and not run.approval_counts(approval, approvals.keys):
             note = " (not counted: no valid signature by this approver's key)"
         typer.echo(f"Approved by {approval.by} at {when}{what}{note}: {approval.reason}")
     if run.rejected:
@@ -1747,19 +2019,33 @@ def _report(run: RunState, settings: Settings, json_out: bool) -> str:
             fg=typer.colors.RED,
         )
         typer.echo(f"Rejection signature: {decisions.rejection_signature(run, approvals)}")
-    if run.stopped:
-        typer.secho(f"Stopped: {run.stopped}", fg=typer.colors.RED)
-    if blockers:
-        typer.echo("Promotion blocked:")
-        for blocker in blockers:
-            typer.echo(f"  - {blocker}")
-    elif run.promoted is not None:
-        typer.echo(f"Promoted to {run.promoted.location}")
-    else:
-        typer.echo("Promotion: nothing blocks it")
-    found = decisions.decision(run, approvals)
-    typer.echo(f"Decision {found}")
-    return found
+
+
+def _show_next(
+    ctx: typer.Context,
+    run: RunState,
+    settings: Settings,
+    store: RunStore,
+    busy: dict[str, Any] | None,
+) -> None:
+    program = cast(_Paths, ctx.obj).program
+    if busy:
+        since = guidance.ago(datetime.fromisoformat(busy["started_at"]), datetime.now(UTC))
+        if busy["alive"]:
+            typer.echo(f"Running  {busy['step']} (started {since})")
+            return
+        typer.secho(
+            f"Interrupted during {busy['step']}: `lazaret {busy['command']}` is no longer running",
+            fg=typer.colors.YELLOW,
+        )
+    problem = guidance.decision_problem(store, run.run_id)
+    steps = guidance.next_steps(run, settings, problem, program, busy)
+    if steps:
+        typer.echo("Next")
+    for item in steps:
+        typer.echo(f"  {item.text}" + (":" if item.command else ""))
+        if item.command:
+            typer.secho(f"    {item.command}", fg=typer.colors.CYAN)
 
 
 def _print_json(data: object) -> None:

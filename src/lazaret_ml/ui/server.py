@@ -38,12 +38,12 @@ from importlib.resources import files as package_files
 from pathlib import Path
 from typing import Any
 
-from lazaret_ml import decisions, run_report
+from lazaret_ml import decisions, guidance, run_log, run_report
 from lazaret_ml.approver_keys import KEY_ENV
 from lazaret_ml.config import Settings
 from lazaret_ml.gpu import agent_probe, device_evidence
 from lazaret_ml.hub.source import SourceError, parse_model_ref
-from lazaret_ml.runs import RUN_FILE, Mode, RunState, RunStateError, RunStore, Status
+from lazaret_ml.runs import RUN_FILE, Mode, RunState, RunStateError, RunStore, Status, Step
 from lazaret_ml.steps.template_check import BASE_DIR
 
 TOKEN_HEADER = "X-Lazaret-Token"  # noqa: S105 - a header name, not a secret
@@ -52,6 +52,7 @@ DRAIN_LIMIT = 1024 * 1024
 MAX_TEMPLATE = 200_000
 MAX_DIFF_ROWS = 600
 MAX_GPU_TRANSCRIPT = 1024 * 1024
+OUTPUT_SUFFIX = ".json"  # what a request printed, beside its log
 SHA256 = re.compile(r"[0-9a-f]{64}")
 GPU_TRANSCRIPT = re.compile(r"(?:^|\s)evidence agent-probe-([0-9a-f]{64})\.json(?=$|\s)")
 GPU_DEVICE_EVIDENCE = re.compile(r"(?:^|\s)evidence gpu-device-([0-9a-f]{64})\.json$")
@@ -68,6 +69,7 @@ STEP_NAMES = {
 STATIC = {
     "/static/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/static/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/static/icon.svg": ("icon.svg", "image/svg+xml"),
 }
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
@@ -111,12 +113,25 @@ class Request:
     process: subprocess.Popen[bytes]
     log: Path
 
+    def result(self) -> dict[str, Any]:
+        """What the finished command printed: the run, or why there is none."""
+        try:
+            data = json.loads(self.log.with_suffix(OUTPUT_SUFFIX).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
     def summary(self) -> dict[str, Any]:
         code = self.process.poll()
+        found = self.result() if code is not None else {}
+        run_id = found.get("run_id")
         tail: list[str] = []
-        if code not in (None, 0):
+        if code not in (None, 0) and run_id is None:
+            # No run came of it. (Exit 1 with a run only says that the gate refused it.)
             text = self.log.read_text(encoding="utf-8", errors="replace")
             tail = [line[:300] for line in text.splitlines()[-5:]]
+            if found.get("error"):
+                tail.append(str(found["error"])[:300])
         return {
             "id": self.id,
             "model": self.model,
@@ -124,6 +139,7 @@ class Request:
             "started_at": self.started_at.isoformat(),
             "running": code is None,
             "exit_code": code,
+            "run_id": run_id,
             "error": tail,
         }
 
@@ -132,10 +148,10 @@ Spawner = Callable[[list[str], Path], "subprocess.Popen[bytes]"]
 
 
 def spawn(command: list[str], log: Path) -> subprocess.Popen[bytes]:
-    """Start a command with its stderr in ``log`` and no shell."""
-    with log.open("ab") as handle:
+    """Start a command with its stderr in ``log``, its output beside it, and no shell."""
+    with log.open("ab") as handle, log.with_suffix(OUTPUT_SUFFIX).open("wb") as output:
         return subprocess.Popen(  # noqa: S603 - fixed argv, the model ref is validated
-            command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=handle
+            command, stdin=subprocess.DEVNULL, stdout=output, stderr=handle
         )
 
 
@@ -150,6 +166,7 @@ class UiApp:
     token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     spawner: Spawner = spawn
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
+    program: str = "lazaret"  # how the commands the page suggests start
     requests: list[Request] = field(default_factory=list)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -176,6 +193,16 @@ class UiApp:
                 found.append(self.summary(run))
         with self.lock:
             requests = [r.summary() for r in reversed(self.requests)]
+        for item in requests:
+            # A request names its run only when it ends. Until then, link the run if it can
+            # only be that one.
+            if item["running"]:
+                same = [
+                    r["run_id"]
+                    for r in found
+                    if r.get("model") == item["model"] and r["created_at"] >= item["started_at"]
+                ]
+                item["run_id"] = same[0] if len(same) == 1 else None
         return {
             "runs": found,
             "requests": requests,
@@ -184,8 +211,10 @@ class UiApp:
         }
 
     def summary(self, run: RunState) -> dict[str, Any]:
-        report = decisions.run_report(run, self.settings.config.approvals)
-        kind, headline = state(run, report["blockers"])
+        approvals = self.settings.config.approvals
+        blockers = run.promotion_blockers(approvals.required, approvals.approvers, approvals.keys)
+        busy = run_log.activity(self.store().path(run.run_id).parent)
+        kind, headline = state(run, blockers, busy)
         return {
             "run_id": run.run_id,
             "model": run.source.repo_id,
@@ -195,7 +224,8 @@ class UiApp:
             "updated_at": run.updated_at.isoformat(),
             "state": kind,
             "headline": headline,
-            "steps": {step.id: step.status.value for step in run.steps},
+            "note": guidance.standing(run, self.settings, busy)[1],
+            "steps": {step.id: shown_status(step, busy) for step in run.steps},
         }
 
     def export_report(self, run_id: str) -> str:
@@ -213,7 +243,20 @@ class UiApp:
             raise UiError(HTTPStatus.NOT_FOUND, str(exc)) from exc
         approvals = self.settings.config.approvals
         report = decisions.run_report(run, approvals)
-        kind, headline = state(run, report["blockers"])
+        folder = store.path(run_id).parent
+        busy = run_log.activity(folder)
+        problem = guidance.decision_problem(store, run_id)
+        kind, headline = state(run, report["blockers"], busy)
+        for shown, step in zip(report["steps"], run.steps, strict=True):
+            shown["status"] = shown_status(step, busy)
+            for row, check in zip(shown["checks"], step.checks, strict=True):
+                row["note"] = guidance.is_note(check)
+        report["activity"] = busy
+        report["decision_problem"] = problem
+        report["next_steps"] = [
+            {"text": item.text, "command": item.command}
+            for item in guidance.next_steps(run, self.settings, problem, self.program, busy)
+        ]
         report["state"] = kind
         report["headline"] = headline
         report["step_names"] = STEP_NAMES
@@ -233,7 +276,6 @@ class UiApp:
         report["approvals_required"] = approvals.required
         report["approver"] = self.approver
         report["now"] = self.now().isoformat()
-        folder = store.path(run_id).parent
         report["template_views"] = template_views(run, folder / "templates")
         report["gpu_probe"] = gpu_probe_view(run, folder)
         report["gpu_device"] = gpu_device_view(run, folder)
@@ -316,8 +358,23 @@ class UiApp:
         return self.run(run_id)
 
 
-def state(run: RunState, blockers: list[str]) -> tuple[str, str]:
-    """A short state for the run and a headline that says where it is and why."""
+def shown_status(step: Step, busy: dict[str, Any] | None) -> str:
+    """A step's status, or running while a command works on it (saved only when it ends)."""
+    if busy and busy["alive"] and busy["step"] == step.id:
+        return Status.RUNNING.value
+    return step.status.value
+
+
+def state(
+    run: RunState, blockers: list[str], busy: dict[str, Any] | None = None
+) -> tuple[str, str]:
+    """A short state for the run and a headline that says where it is and why. ``busy`` is
+    from run_log.activity."""
+    if busy:
+        name = STEP_NAMES.get(busy["step"], busy["step"]).lower()
+        if busy["alive"]:
+            return "running", f"Running: {name}"
+        return "interrupted", f"Interrupted: the command stopped during {name}"
     if run.rejected is not None:
         return "rejected", f"Rejected by {run.rejected.by}"
     if run.promoted is not None:
@@ -335,9 +392,11 @@ def state(run: RunState, blockers: list[str]) -> tuple[str, str]:
         return "failed", "A check failed, so this model can't be promoted"
     if run.mode is Mode.TESTING:
         return "testing", "Testing, not promotable"
-    if any("need sign-off" in b for b in blockers):
-        count = len(run.warnings())
-        return "review", f"Waiting on review: {count} warning(s) need sign-off"
+    short = next((b for b in blockers if "need sign-off" in b), None)
+    if short:
+        count = short.split(" ", 1)[0]  # the gate's own count of those still short
+        noun = "warning needs" if count == "1" else "warnings need"
+        return "review", f"{count} {noun} sign-off"
     if not blockers:
         return "ready", "Nothing blocks promotion"
     pending = [s for s in run.steps if s.status is Status.PENDING and s.id != "promote"]

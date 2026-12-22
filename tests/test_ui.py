@@ -14,7 +14,15 @@ import pytest
 from lazaret_ml.config import SECRET_NAMES, load_settings
 from lazaret_ml.runs import Check, Mode, Status, TemplateRecord
 from lazaret_ml.steps.template_check import BASE_DIR
-from lazaret_ml.ui.server import TOKEN_HEADER, UiApp, loopback, make_server, side_by_side, state
+from lazaret_ml.ui.server import (
+    OUTPUT_SUFFIX,
+    TOKEN_HEADER,
+    UiApp,
+    loopback,
+    make_server,
+    side_by_side,
+    state,
+)
 from test_decisions import CONFIG, KEY, saved, store
 
 
@@ -429,7 +437,8 @@ def test_review_progress_follows_the_gate(config: Path) -> None:
     assert "approvals_counted" not in detail
     script = (Path(__file__).parents[1] / "src/lazaret_ml/ui/static/app.js").read_text("utf-8")
     assert "approvals_counted" not in script
-    assert script.count("const signedOff = data.review.complete;") == 2
+    assert "const signedOff = data.review.complete;" in script
+    assert "data.review.short.map((s) => s.label)" in script  # per warning, also the gate's
 
 
 def test_review_progress_lists_what_is_short(config: Path) -> None:
@@ -437,3 +446,38 @@ def test_review_progress_lists_what_is_short(config: Path) -> None:
     detail = make_app(config).run(run.run_id)
     assert detail["review"]["complete"] is False
     assert detail["review"]["short"] == [{"label": "scan/modelaudit", "approvals": 0}]
+
+
+def test_run_detail_carries_the_next_commands(config: Path, served: Served) -> None:
+    run = saved(config)
+    detail = served.client.get(f"/api/runs/{run.run_id}").json()
+    assert detail["decision_problem"] is None and detail["activity"] is None
+    assert any(" approve " in item["command"] for item in detail["next_steps"])
+    (config.parent / ".env").write_text("", encoding="utf-8")
+    unkeyed = make_app(config).run(run.run_id)
+    assert unkeyed["decision_problem"]
+    assert not any(" approve " in item["command"] for item in unkeyed["next_steps"])
+
+
+def test_failed_request_reports_its_error(config: Path) -> None:
+    app = make_app(config)
+
+    class Ended:
+        def poll(self) -> int:
+            return 2
+
+    def spawner(command: list[str], log: Path) -> Any:
+        log.write_text("", encoding="utf-8")
+        log.with_suffix(OUTPUT_SUFFIX).write_text('{"error": "no such model"}', encoding="utf-8")
+        return Ended()
+
+    app.spawner = spawner
+    item = app.request({"model": "org/model"})
+    assert item["running"] is False
+    assert "no such model" in str(item["error"])
+
+
+def test_icon_is_served(served: Served) -> None:
+    reply = served.client.get("/static/icon.svg")
+    assert reply.status_code == 200
+    assert reply.headers["content-type"].startswith("image/svg+xml")

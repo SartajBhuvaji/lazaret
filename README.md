@@ -21,11 +21,12 @@ skipped checks block promotion. A passing scan cannot rule out a backdoor.
 
 ## Try it without downloading weights
 
-Use Python 3.11 or newer. Save the [example configuration](https://github.com/SartajBhuvaji/lazaret/blob/main/lazaret.example.yaml) as `lazaret.yaml`
-in a new directory. Run these commands there.
+Use Python 3.11 or newer. Run these commands in a new directory. `lazaret init` saves the
+[example configuration](https://github.com/SartajBhuvaji/lazaret/blob/main/lazaret.example.yaml) there as `lazaret.yaml`.
 
 ```bash
 python -m pip install lazaret-ml
+lazaret init
 lazaret plan Qwen/Qwen2.5-0.5B-Instruct
 ```
 
