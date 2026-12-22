@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.102.0] - 2026-12-22
+
 ### Added
 
 - `lazaret init` writes a commented `lazaret.yaml`, and `lazaret runs` lists runs with where each one stands.
