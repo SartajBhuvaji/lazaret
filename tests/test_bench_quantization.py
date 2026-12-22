@@ -60,7 +60,7 @@ def test_quantization_cli_reports_coverage_separately() -> None:
 def test_invalid_global_scale(tmp_path: Path, value: float) -> None:
     import struct
 
-    from lazaret_ml.bench.corpus import _safetensors
+    from lazaret_ml.bench.files import _safetensors
     from lazaret_ml.formats.scales import validate_profile
 
     path = tmp_path / "test.safetensors"
@@ -88,7 +88,7 @@ def test_invalid_global_scale(tmp_path: Path, value: float) -> None:
 def test_mx_scale_contract(
     tmp_path: Path, shape: list[int], kind: str, data: bytes, accepted: bool
 ) -> None:
-    from lazaret_ml.bench.corpus import _safetensors
+    from lazaret_ml.bench.files import _safetensors
     from lazaret_ml.formats.scales import validate_profile
 
     path = tmp_path / "test.safetensors"

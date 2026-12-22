@@ -5,6 +5,15 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `bench all` runs the attack corpus and six pinned Hub models in one go and writes one results file. `bench report --all` prints it, with attacks and good models scored apart.
+- A corpus sample can name the account it was uploaded by, to test lookalike names.
+
+### Removed
+
+- `bench corpus`. The script that builds the attack samples is no longer in the package or the repository. `bench run` and `bench all` take a built corpus folder.
+
 ## [0.103.0] - 2026-12-22
 
 ### Added

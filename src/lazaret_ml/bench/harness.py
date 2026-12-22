@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from lazaret_ml import __version__
-from lazaret_ml.bench.corpus import FILES_DIR, MARKER, SAMPLE_FILE
+from lazaret_ml.bench.files import FILES_DIR, MARKER, SAMPLE_FILE
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import Account, HubClient, HubError, ModelInfo, RepoFile
 from lazaret_ml.hub.source import parse_model_ref
@@ -101,7 +101,8 @@ class LocalHub:
     def __init__(self, folder: Path, now: datetime | None = None) -> None:
         self.folder = folder
         self.meta: dict[str, Any] = json.loads((folder / SAMPLE_FILE).read_text(encoding="utf-8"))
-        self.repo_id = f"{OWNER}/{self.meta['id']}"
+        self.owner: str = self.meta.get("owner", OWNER)
+        self.repo_id = f"{self.owner}/{self.meta['id']}"
         self.now = now or datetime.now(UTC)
         root = folder / FILES_DIR
         self.data = {
@@ -134,7 +135,7 @@ class LocalHub:
         return ModelInfo(
             repo_id=self.repo_id,
             commit=self.commit,
-            author=OWNER,
+            author=self.owner,
             created_at=created,
             last_modified=created,
             gated=False,
@@ -152,11 +153,11 @@ class LocalHub:
         return self._info()
 
     def account(self, name: str) -> Account | None:
-        if name != OWNER:
+        if name != self.owner:
             return None
         account = self.meta.get("account") or {}
         return Account(
-            name=OWNER,
+            name=self.owner,
             kind="user",
             created_at=self.now - timedelta(days=int(account.get("age_days", 1500))),
             num_models=int(account.get("models", 40)),
