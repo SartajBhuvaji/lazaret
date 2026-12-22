@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A `digitalocean` review provider: `review_model: digitalocean/<model>` sends the code review to DigitalOcean serverless inference, which speaks the OpenAI Chat Completions API, with a model access key in `REVIEW_MODEL_API_KEY`.
+
 ## [0.100.0] - 2026-12-22
 
 ### Fixed
