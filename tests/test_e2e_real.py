@@ -39,8 +39,6 @@ WEIGHTS = "tiny-random-LlamaForCausalLM.gguf"
 APPROVER = "tester@example.com"
 WARNINGS = {
     "template/gguf-tokenizer",
-    "weight-diff/base",
-    "weight-diff/gguf",
     "gpu-test/machine",
 }
 

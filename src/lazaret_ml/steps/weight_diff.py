@@ -49,7 +49,7 @@ import os
 import re
 import shutil
 import statistics
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -61,7 +61,9 @@ from lazaret_ml.steps.download import _Outcome, fetch_files, listed, stopped_rea
 from lazaret_ml.steps.scan import TENSOR_ANOMALIES, _Activity, prove_sandbox
 from lazaret_ml.tensor_findings import PEAK_LIMIT
 
-CHECKS = ("base", "download", "diff", "lineage", "changes", "activity")
+CHECKS = ("base", "download", "diff", "lineage", "changes", "edits", "activity")
+# Checks whose warnings stay warnings by default: signs of a targeted edit, not tuning.
+SUSPICIOUS = frozenset({"edits"})
 BASE_DIR = "base"
 GB = 1024**3
 SHOWN = 5
@@ -107,8 +109,9 @@ def run_weight_diff(
     results: dict[str, _Outcome] = {}
 
     def record(name: str, outcome: _Outcome) -> None:
+        # ``results`` keeps what the check found; what the step records may be a note.
         results[name] = outcome
-        step.checks.append(outcome.check(name))
+        step.checks.append(as_note(outcome, config, name).check(name))
 
     def not_run(reason: str) -> None:
         for name in CHECKS:
@@ -252,6 +255,7 @@ def run_weight_diff(
     record("diff", _combine({k: _diff_outcome(v) for k, v in compared.items()}))
     record("lineage", _combine({k: lineage(v, plan.repo_id) for k, v in compared.items()}))
     record("changes", _combine({k: changes(v) for k, v in compared.items()}))
+    record("edits", _combine({k: edits(v) for k, v in compared.items()}))
     record("activity", activity.outcome())
     primary = compared.get("") or compared.get("safetensors")
     if primary is not None and results["lineage"].status is Status.PASSED:
@@ -259,6 +263,26 @@ def run_weight_diff(
         if notes:
             record("inherited", _Outcome(Status.PASSED, listed(notes), items=notes))
     step.finish()
+
+
+NOTE = "note: "
+
+
+def as_note(outcome: _Outcome, config: Config, name: str = "") -> _Outcome:
+    """A warning of this step as a note (a passed check that keeps the finding in its
+    detail), unless ``weight_diff.warnings`` is on. Fine-tuning changes weights, so by
+    default the diff informs and does not block, except for the SUSPICIOUS checks: signs
+    of a targeted edit stay warnings. Failures are left as they are."""
+    if outcome.status is not Status.WARNING or config.weight_diff.warnings or name in SUSPICIOUS:
+        return outcome
+    return replace(
+        outcome,
+        status=Status.PASSED,
+        detail=NOTE + outcome.detail,
+        reason=None,
+        routine=False,
+        facts=[],
+    )
 
 
 # A scan finding of a value far above its tensor's RMS is inherited from the base when the
@@ -684,12 +708,6 @@ def changes(result: dict[str, Any]) -> _Outcome:
         return _Outcome(Status.WARNING, "no tensors to compare", reason=Reason.COVERAGE)
     tensors: dict[str, list[Any]] = result["tensors"]
     problems: list[str] = []
-    if "nonfinite" in result:
-        broken = sorted(result["nonfinite"])
-    else:  # older results marked them by leaving both numbers out
-        broken = sorted(n for n, v in tensors.items() if v[0] is None and v[1] is None)
-    if broken:
-        problems.append(f"{len(broken)} tensor(s) with NaN or infinite values: {_names(broken)}")
     added = result["only_candidate"]
     if added:
         problems.append(f"{len(added)} tensor(s) not in the base: {_names(added)}")
@@ -718,12 +736,6 @@ def changes(result: dict[str, Any]) -> _Outcome:
         problems.append(
             f"{len(outliers)} tensor(s) changed far more than the same tensor in other layers: "
             + "; ".join(outliers[:SHOWN])
-        )
-    focused = _concentrated(tensors, types)
-    if focused:
-        problems.append(
-            f"{len(focused)} matrix change(s) concentrated in one direction, unlike the same "
-            "matrix in other layers (a rank-one edit?): " + "; ".join(focused[:SHOWN])
         )
     absolute = [
         f"{name[:80]} ({share:.0%} in one direction)"
@@ -784,6 +796,32 @@ def changes(result: dict[str, Any]) -> _Outcome:
         f"median relative change {statistics.median(rels):.4f}, largest {biggest[0]:.4f} "
         f"in {biggest[1][:80]}; no layer stands out{resized}{extra}",
     )
+
+
+def edits(result: dict[str, Any]) -> _Outcome:
+    """What looks like a targeted edit rather than tuning: a matrix whose change lies in one
+    direction unlike the same matrix in other layers (ROME-style edits plant a fact or a
+    trigger as a rank-one change to one layer), and NaN or infinite values. These stay
+    warnings when the rest of the diff is notes (see :func:`as_note`)."""
+    if "omitted" in result and not result["candidate_count"]:
+        return _Outcome(Status.PASSED, "no tensors to compare")
+    tensors: dict[str, list[Any]] = result["tensors"]
+    found: list[str] = []
+    if "nonfinite" in result:
+        broken = sorted(result["nonfinite"])
+    else:  # older results marked them by leaving both numbers out
+        broken = sorted(n for n, v in tensors.items() if v[0] is None and v[1] is None)
+    if broken:
+        found.append(f"{len(broken)} tensor(s) with NaN or infinite values: {_names(broken)}")
+    focused = _concentrated(tensors, result.get("types") or {})
+    if focused:
+        found.append(
+            f"{len(focused)} matrix change(s) concentrated in one direction, unlike the same "
+            "matrix in other layers (a rank-one edit?): " + "; ".join(focused[:SHOWN])
+        )
+    if found:
+        return _Outcome(Status.WARNING, "; ".join(found), reason=Reason.FINDING)
+    return _Outcome(Status.PASSED, "no change looks like a targeted edit")
 
 
 def _peers(name: str, types: dict[str, str]) -> str:

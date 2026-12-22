@@ -13,7 +13,14 @@ from lazaret_ml.config import Secrets
 from lazaret_ml.hub.client import HubError, RepoFile
 from lazaret_ml.hub.source import parse_model_ref
 from lazaret_ml.runs import Check, PinnedFile, Reason, RunState, Status, new_run
-from lazaret_ml.steps.weight_diff import _inherited, changes, lineage, role, run_weight_diff
+from lazaret_ml.steps.weight_diff import (
+    _inherited,
+    changes,
+    edits,
+    lineage,
+    role,
+    run_weight_diff,
+)
 from lazaret_ml.tensor_findings import PEAK_LIMIT, TensorFinding
 from lazaret_ml.worker import weightdiff
 from weightfiles import safetensors
@@ -21,6 +28,10 @@ from weightfiles import safetensors
 BASE = "base-org/base"
 BASE_COMMIT = "b" * 40
 RNG = np.random.default_rng(7)
+# Most tests check what the diff detects, so they keep its findings as warnings.
+WARN = CONFIG.model_copy(
+    update={"weight_diff": CONFIG.weight_diff.model_copy(update={"warnings": True})}
+)
 
 
 def f32(values: np.ndarray[Any, Any]) -> bytes:
@@ -276,7 +287,8 @@ def test_added_tensors_shapes_and_nan_are_warnings() -> None:
     other = {"model.layers.0.mlp.up_proj.weight": [[16, 8], [8, 8]]}
     assert "changed shape" in changes(result_for({}, shape_differs=other)).detail
     assert "not in the base: extra" in changes(result_for({}, only_candidate=["extra"])).detail
-    assert "NaN or infinite" in changes(result_for({"x": [None, None, 2, None]})).detail
+    nan = edits(result_for({"x": [None, None, 2, None]}))
+    assert nan.status is Status.WARNING and "NaN or infinite" in nan.detail
 
 
 def test_top_share_tells_a_rank_one_edit_from_noise(tmp_path: Path) -> None:
@@ -296,7 +308,7 @@ def test_top_share_tells_a_rank_one_edit_from_noise(tmp_path: Path) -> None:
 def test_a_change_in_one_direction_is_a_warning() -> None:
     tensors = per_layer([0.07] * 6)
     tensors["model.layers.3.mlp.down_proj.weight"][3] = 0.45
-    found = changes(result_for(tensors))
+    found = edits(result_for(tensors))
     assert found.status is Status.WARNING
     assert "concentrated in one direction" in found.detail
     assert "model.layers.3.mlp.down_proj.weight (45% in one direction, median 5%)" in found.detail
@@ -375,9 +387,9 @@ def setup(
 
 
 def diff(
-    tmp_path: Path, run: RunState, hub: FakeHub, sandbox: FakeSandbox
+    tmp_path: Path, run: RunState, hub: FakeHub, sandbox: FakeSandbox, config: Any = WARN
 ) -> dict[str, tuple[Status, str]]:
-    run_weight_diff(run, CONFIG, Secrets(), hub, sandbox, tmp_path / "q")
+    run_weight_diff(run, config, Secrets(), hub, sandbox, tmp_path / "q")
     return {c.name: (c.status, c.detail) for c in run.step("weight-diff").checks}
 
 
@@ -514,9 +526,14 @@ def test_a_planted_rank_one_edit_is_a_warning(tmp_path: Path) -> None:
     )
     run, hub, sandbox = setup(tmp_path, candidate, base)
     found = diff(tmp_path, run, hub, sandbox)
-    assert found["changes"][0] is Status.WARNING, found
-    assert "model.layers.2.mlp.down_proj.weight" in found["changes"][1]
-    assert "concentrated in one direction" in found["changes"][1]
+    assert found["edits"][0] is Status.WARNING, found
+    assert "model.layers.2.mlp.down_proj.weight" in found["edits"][1]
+    assert "concentrated in one direction" in found["edits"][1]
+    # It stays a warning when the rest of the diff is notes.
+    run, hub, sandbox = setup(tmp_path / "notes", candidate, base)
+    found = diff(tmp_path / "notes", run, hub, sandbox, CONFIG)
+    assert found["edits"][0] is Status.WARNING, found
+    assert run.step("weight-diff").status is Status.WARNING
 
 
 def test_a_model_that_names_the_wrong_base_is_a_warning(tmp_path: Path) -> None:
@@ -579,8 +596,8 @@ def test_missing_or_large_base(tmp_path: Path) -> None:
         Status.FAILED,
         f"cannot read the base {BASE}: timeout",
     )
-    data = CONFIG.model_dump(mode="json")
-    data["weight_diff"] = {"max_base_gb": 0.000001}
+    data = WARN.model_dump(mode="json")
+    data["weight_diff"] = {"max_base_gb": 0.000001, "warnings": True}
     run, hub, sandbox = setup(tmp_path / "big", layers(), layers())
     run_weight_diff(
         run, type(CONFIG).model_validate(data), Secrets(), hub, sandbox, tmp_path / "big" / "q"
@@ -922,4 +939,50 @@ def test_a_failed_lineage_inherits_nothing(tmp_path: Path) -> None:
     flag_peaks(run, unrelated, [name])
     found = diff(tmp_path, run, hub, sandbox)
     assert found["lineage"][0] is Status.WARNING
+    assert run.step("scan").checks[0].status is Status.WARNING
+
+
+# -- findings are notes by default ----------------------------------------------------------
+
+
+def test_by_default_what_the_diff_finds_is_a_note(tmp_path: Path) -> None:
+    base = layers()
+    edited = tuned(base, edit={"model.layers.3.mlp.down_proj.weight": 2.0})
+    run, hub, sandbox = setup(tmp_path, edited, base)
+    found = diff(tmp_path, run, hub, sandbox, CONFIG)
+    assert found["changes"][0] is Status.PASSED
+    assert found["changes"][1].startswith("note: ")
+    assert "model.layers.3.mlp.down_proj.weight" in found["changes"][1]
+    assert run.step("weight-diff").status is Status.PASSED
+    assert not [c for c in run.step("weight-diff").checks if c.status is Status.WARNING]
+
+
+def test_by_default_no_named_base_is_a_note(tmp_path: Path) -> None:
+    run, hub, sandbox = setup(tmp_path, layers(), None, base_models=())
+    found = diff(tmp_path, run, hub, sandbox, CONFIG)
+    assert found["base"][0] is Status.PASSED
+    assert found["base"][1].startswith("note: not applicable")
+    assert run.promotion_blockers() == [] or not any(
+        "weight-diff" in b for b in run.promotion_blockers()
+    )
+
+
+def test_a_diff_that_cannot_run_still_fails(tmp_path: Path) -> None:
+    base = layers()
+    run, hub, sandbox = setup(tmp_path, tuned(base), base)
+    sandbox.base_contents = {"model.safetensors": b"something else"}
+    found = diff(tmp_path, run, hub, sandbox, CONFIG)
+    assert found["download"][0] is Status.FAILED
+    assert run.step("weight-diff").status is Status.FAILED
+
+
+def test_inherited_peaks_still_need_lineage_when_findings_are_notes(tmp_path: Path) -> None:
+    base, _ = peaked_models(inherited=True)
+    unrelated = {n: np.random.default_rng(3).normal(size=v.shape) for n, v in base.items()}
+    name = "model.layers.2.self_attn.q_proj.weight"
+    unrelated[name] = with_outlier(unrelated[name], (17, 5), 116.0)
+    run, hub, sandbox = setup(tmp_path, unrelated, base)
+    flag_peaks(run, unrelated, [name])
+    found = diff(tmp_path, run, hub, sandbox, CONFIG)
+    assert found["lineage"][1].startswith("note: not derived")
     assert run.step("scan").checks[0].status is Status.WARNING
