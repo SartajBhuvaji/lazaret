@@ -5,6 +5,14 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Short, readable notes in safetensors metadata are dropped with a note instead of needing sign-off. Long or unreadable metadata still needs it.
+
+### Fixed
+
+- PyTorch checkpoints that also hold training state, such as `optimizer` or `step`, are rebuilt without it instead of being refused. The report lists what was left out. Other entries that are not tensors are still refused.
+
 ## [0.105.0] - 2026-12-22
 
 ### Added

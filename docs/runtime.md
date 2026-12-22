@@ -12,12 +12,17 @@ Every weight file is written again by Lazaret, in a sandbox, under `quarantine/r
   knows the functions PyTorch uses to rebuild tensors, so any other code in the pickle is an
   error rather than something that runs. Both the zip format and the older format from
   before torch 1.6 are read; storage views and bytes after the last storage are refused.
+  Training state under a well-known name, such as `optimizer`, `lr_scheduler` or `step`, is
+  left out and listed as a note, or needs sign-off if it holds more than 4,096 characters of
+  text. Anything else that is not a tensor is refused, including weights nested under
+  another name.
   `pytorch_model.bin` becomes `model.safetensors`
   (shards keep their numbering, with a new `model.safetensors.index.json`). Where a folder
   also has safetensors weights, its pickle files are dropped and the safetensors copy is
   used.
 - Safetensors files are written again, sorted and packed. Only the `format` metadata key is
-  kept; any other metadata is dropped and is a warning that needs sign-off.
+  kept. Up to 4,096 characters of other readable metadata is dropped with a note. Longer or
+  unreadable metadata, or an unknown `format`, is dropped and needs sign-off.
 - GGUF files keep only standard metadata: the `general.`, `tokenizer.`, `quantize.`, `split.`
   and `adapter.` namespaces and the model's own architecture prefix, with values outside
   `tokenizer.` at most 64 KiB. Other keys are dropped and are a warning that needs sign-off.

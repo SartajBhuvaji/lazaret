@@ -29,7 +29,9 @@ hashes as the first. Checks:
   bytes: what canonical form clears is reported by ``canonical``.
 - ``canonical``: the rebuilt files are canonical. Hidden bytes found in the source (data
   under a zero scale, in padding, or after the last tensor) are a warning: they are
-  cleared, but someone put them there.
+  cleared, but someone put them there. So is unknown metadata, unless it is only short,
+  readable notes in a safetensors file. Those, and training state left out of a PyTorch
+  checkpoint, are listed as a note.
 - ``load``: every rebuilt ONNX model loads in onnxruntime, in a third container with
   quarantine read-only. Each is also run once with inputs of zeros; a run that fails is a
   warning that needs sign-off. Passed when there are no ONNX models.
@@ -500,10 +502,21 @@ def _canonical_outcome(
             notes.append(f"{target}: {cleanup['doc_strings']} doc string(s) dropped")
         dropped = cleanup.get("dropped_metadata")
         if isinstance(dropped, dict) and dropped.get("count"):
-            names = ", ".join(str(k) for k in dropped.get("keys", []))
-            more = dropped["count"] - len(dropped.get("keys", []))
-            names += f" (+{more} more)" if more > 0 else ""
-            warns.append(f"{target}: {dropped['count']} unknown metadata key(s) dropped: {names}")
+            warns.append(
+                f"{target}: {dropped['count']} unknown metadata key(s) dropped: {_keys(dropped)}"
+            )
+        short = cleanup.get("dropped_notes")
+        if isinstance(short, dict) and short.get("count"):
+            notes.append(f"{target}: {short['count']} metadata note(s) dropped: {_keys(short)}")
+        training = cleanup.get("training_state")
+        if isinstance(training, dict) and training.get("count"):
+            line = f"{target}: training state left out: {_keys(training)}"
+            if training.get("tensors"):
+                line += f", with {training['tensors']} tensor(s)"
+            if training.get("long_text") is not False:
+                warns.append(f"{line}; it held a lot of text")
+            else:
+                notes.append(line)
         if hidden:
             warns.append(f"{target}: {', '.join(hidden)}, cleared")
         if cleanup.get("stale_subblocks"):
@@ -523,6 +536,12 @@ def _canonical_outcome(
         )
     head = f"{len(after)} rebuilt file(s) are canonical"
     return _Outcome(Status.PASSED, _listed([head, *notes]))
+
+
+def _keys(dropped: dict[str, Any]) -> str:
+    shown = [str(k) for k in dropped.get("keys", [])]
+    more = dropped["count"] - len(shown)
+    return ", ".join(shown) + (f" (+{more} more)" if more > 0 else "")
 
 
 def _digest(items: Iterable[tuple[str, list[Any]]]) -> str:

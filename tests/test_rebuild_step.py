@@ -19,6 +19,7 @@ from weightfiles import (
     f32,
     gguf,
     glob,
+    num,
     q8_block,
     safetensors,
     simple_checkpoint,
@@ -318,6 +319,43 @@ def test_unknown_safetensors_metadata_is_dropped_and_warned_about(tmp_path: Path
     out = (tmp_path / "quarantine/rebuilt/model.safetensors").read_bytes()
     header = json.loads(out[8 : 8 + int.from_bytes(out[:8], "little")])
     assert header["__metadata__"] == {"format": "pt"}
+
+
+def test_short_metadata_notes_are_dropped_with_a_note(tmp_path: Path) -> None:
+    source = safetensors(
+        tmp_path / "s.safetensors",
+        {"w": ("F32", [2], f32(1, 2))},
+        metadata={"format": "pt", "training": "3 epochs\nlr 1e-4", "source": "https://a.invalid"},
+    )
+    run = rebuild(tmp_path, make_run(tmp_path, {"model.safetensors": source}))
+    assert run.step("rebuild").status is Status.PASSED, details(run)
+    assert "2 metadata note(s) dropped: training, source" in details(run)["canonical"]
+    out = (tmp_path / "quarantine/rebuilt/model.safetensors").read_bytes()
+    assert b"epochs" not in out
+
+
+@pytest.mark.parametrize("value", ["x" * 5000, "a\u200bb", "a\x00b"])
+def test_long_or_unreadable_metadata_needs_sign_off(tmp_path: Path, value: str) -> None:
+    source = safetensors(
+        tmp_path / "s.safetensors", {"w": ("F32", [2], f32(1, 2))}, metadata={"note": value}
+    )
+    run = rebuild(tmp_path, make_run(tmp_path, {"model.safetensors": source}))
+    assert statuses(run)["canonical"] is Status.WARNING
+    assert "1 unknown metadata key(s) dropped: note" in details(run)["canonical"]
+
+
+@pytest.mark.parametrize(("size", "status"), [(10, Status.PASSED), (5000, Status.WARNING)])
+def test_training_state_is_left_out_of_the_rebuild(
+    tmp_path: Path, size: int, status: Status
+) -> None:
+    weight = tensor(storage("FloatStorage", "0", 2), 0, (2,), (1,))
+    state = state_dict([("w", weight), ("optimizer", text("x" * size)), ("step", num(1000))])
+    source = torch_zip(tmp_path / "a.bin", state, {"0": f32(1, 2)})
+    run = rebuild(tmp_path, make_run(tmp_path, {"pytorch_model.bin": source}))
+    assert statuses(run)["tensors"] is Status.PASSED, details(run)
+    assert statuses(run)["canonical"] is status
+    assert "training state left out: optimizer, step" in details(run)["canonical"]
+    assert "1 tensor(s) in 1 file(s)" in details(run)["tensors"]
 
 
 def test_odd_format_value_is_dropped(tmp_path: Path) -> None:
