@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.103.0] - 2026-12-22
+
 ### Added
 
 - `weight_diff.bases` names the base of a model whose card does not, such as a distilled model that names it only in its README.
