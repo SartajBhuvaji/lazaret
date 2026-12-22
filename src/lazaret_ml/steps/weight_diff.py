@@ -259,7 +259,7 @@ def run_weight_diff(
     record("edits", _combine({k: edits(v) for k, v in compared.items()}))
     record("activity", activity.outcome())
     primary = compared.get("") or compared.get("safetensors")
-    if primary is not None and results["lineage"].status is Status.PASSED:
+    if primary is not None and _related(results["lineage"]):
         notes = inherit_peaks(run, primary.get("peaks"), plan.repo_id)
         if notes:
             record("inherited", _Outcome(Status.PASSED, listed(notes), items=notes))
@@ -308,9 +308,23 @@ def _tensor_check(run: RunState) -> Check | None:
     return None
 
 
+def _related(lineage: _Outcome) -> bool:
+    """Whether the weights come from the named base, close to it or far from it (heavily
+    retrained). A peak at the very element where the base peaks is strong evidence on its
+    own, so only a model that is not derived from the base inherits nothing."""
+    if lineage.status is Status.PASSED:
+        return True
+    return (
+        lineage.status is Status.WARNING
+        and lineage.reason is Reason.FINDING
+        and "not derived" not in lineage.detail
+    )
+
+
 def inherit_peaks(run: RunState, peaks: object, base: str) -> list[str]:
     """Turn the scan's peak findings the named base already has into notes. Call only
-    once lineage has passed. Returns a line per inherited finding."""
+    for a model that comes from the base (see :func:`_related`). Returns a line per
+    inherited finding."""
     check = _tensor_check(run)
     if check is None or not isinstance(peaks, dict) or not check.tensor_findings:
         return []
@@ -703,16 +717,26 @@ def role(name: str) -> str:
     return _LAYER.sub(".#.", name, count=1)
 
 
+# Buffers some checkpoints save and others do not: they are computed from the config
+# (rotary position tables, attention masks), not trained, so one side lacking them says
+# nothing about the weights.
+_BUFFER = re.compile(r"(^|\.)(inv_freq|rotary_emb\.[^.]+|rotary_pos_emb\.[^.]+|masked_bias)$")
+
+
+def _buffer(name: str) -> bool:
+    return _BUFFER.search(name) is not None
+
+
 def changes(result: dict[str, Any]) -> _Outcome:
     """Where the weights changed, and what looks out of place."""
     if "omitted" in result and not result["candidate_count"]:
         return _Outcome(Status.WARNING, "no tensors to compare", reason=Reason.COVERAGE)
     tensors: dict[str, list[Any]] = result["tensors"]
     problems: list[str] = []
-    added = result["only_candidate"]
+    added = [n for n in result["only_candidate"] if not _buffer(n)]
     if added:
         problems.append(f"{len(added)} tensor(s) not in the base: {_names(added)}")
-    missing = result["only_base"]
+    missing = [n for n in result["only_base"] if not _buffer(n)]
     if missing:
         problems.append(f"{len(missing)} tensor(s) of the base not in the model: {_names(missing)}")
     reshaped = []

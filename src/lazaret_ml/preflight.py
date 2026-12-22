@@ -1,11 +1,13 @@
 """Read-only Hub previews. Never persist the partial resolve step."""
 
+import shutil
 from datetime import UTC, datetime
 from math import ceil
+from pathlib import Path
 from typing import Any
 
-from lazaret_ml.config import Settings
-from lazaret_ml.guidance import size
+from lazaret_ml.config import Config, Settings
+from lazaret_ml.guidance import setup_warnings, size
 from lazaret_ml.hub.client import HubClient
 from lazaret_ml.runs import RunState, Status
 from lazaret_ml.steps.download import GB, files_to_download, size_refusal
@@ -18,6 +20,9 @@ def preview(run: RunState, settings: Settings, hub: HubClient, *, plan: bool) ->
     checks = [
         {"name": c.name, "status": c.status.value, "detail": c.detail}
         for c in run.step("resolve").checks
+    ]
+    checks += [
+        {"name": "setup", "status": "warning", "detail": line} for line in setup_warnings(config)
     ]
     report: dict[str, Any] = {
         "scope": "plan" if plan else "inspect",
@@ -49,6 +54,8 @@ def preview(run: RunState, settings: Settings, hub: HubClient, *, plan: bool) ->
             total = sum(f.size for f in wanted)
             folder = settings.config_path.parent / config.runs_dir
             refusal = size_refusal(total, config, folder)
+            if info.base_models and refusal is None:
+                checks.append(base_disk(total, config, folder))
             checks.append(
                 {
                     "name": "download-budget",
@@ -115,3 +122,28 @@ def render(report: dict[str, Any]) -> str:
         for f in sorted(report["files"], key=lambda f: -f["bytes"]):
             lines.append(f"  {f['action']:<10} {size(f['bytes']):>10}  {f['path']}")
     return "\n".join("".join(ch if ch.isprintable() else "?" for ch in line) for line in lines)
+
+
+def base_disk(total: int, config: Config, folder: Path) -> dict[str, str]:
+    """Whether the disk also holds the base the weight diff downloads, up to
+    weight_diff.max_base_gb. Only a warning: the base may be much smaller."""
+    need = total * config.download.disk_factor + config.weight_diff.max_base_gb * GB
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    try:
+        free = shutil.disk_usage(folder).free
+    except OSError as exc:
+        return {"name": "base-disk", "status": "warning", "detail": f"cannot read free disk: {exc}"}
+    if free < need:
+        return {
+            "name": "base-disk",
+            "status": "warning",
+            "detail": f"the model and a base of up to {config.weight_diff.max_base_gb:g} GB "
+            f"(weight_diff.max_base_gb) need about {size(int(need))}, {size(free)} free at "
+            f"{folder}; the weight diff fails if the base does not fit",
+        }
+    return {
+        "name": "base-disk",
+        "status": "passed",
+        "detail": f"room for the model and a base of up to {config.weight_diff.max_base_gb:g} GB",
+    }

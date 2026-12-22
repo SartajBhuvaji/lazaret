@@ -83,6 +83,10 @@ FAMILIES = {
         "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B",
         "deepseek-ai/DeepSeek-R1-Distill-Llama-8B",
     ],
+    "Nemotron": [
+        "nvidia/Llama-3.1-Nemotron-Nano-4B-v1.1",
+        "nvidia/Llama-3.1-Nemotron-Nano-8B-v1",
+    ],
     "OLMo": ["allenai/OLMo-2-0425-1B-Instruct", "allenai/OLMo-2-1124-7B-Instruct"],
     "Granite": ["ibm-granite/granite-3.1-2b-instruct", "ibm-granite/granite-3.3-2b-instruct"],
     "Falcon": ["tiiuae/Falcon3-1B-Instruct", "tiiuae/Falcon3-7B-Instruct"],

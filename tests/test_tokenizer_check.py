@@ -202,17 +202,37 @@ def test_a_special_token_not_in_the_vocabulary_warns(tmp_path: Path) -> None:
 
 
 def test_changed_special_tokens_require_review(tmp_path: Path) -> None:
-    files = {**CLEAN, "tokenizer_config.json": config(eos_token="<s>")}
+    files = {**CLEAN, "tokenizer_config.json": config(bos_token="</s>")}
     status, detail = judge(files, tmp_path, base=CLEAN)
     assert status is Status.WARNING
-    assert "special tokens changed: eos_token '</s>'->'<s>'" in detail
+    assert "special tokens changed: bos_token '<s>'->'</s>'" in detail
+
+
+def test_an_end_token_the_base_already_has_is_a_note(tmp_path: Path) -> None:
+    files = {**CLEAN, "tokenizer_config.json": config(eos_token="<s>", pad_token="</s>")}
+    status, detail = judge(files, tmp_path, base=CLEAN)
+    assert status is Status.PASSED
+    assert "end or padding token changed to one the base already has" in detail
+    assert "eos_token '</s>'->'<s>'" in detail
+    assert "pad_token None->'</s>'" in detail
+
+
+def test_an_end_token_new_to_the_base_still_warns(tmp_path: Path) -> None:
+    vocab = {**VOCAB, "<|im_end|>": 6}
+    files = {
+        "tokenizer.json": tokenizer_json(vocab=vocab),
+        "tokenizer_config.json": config(eos_token="<|im_end|>"),
+    }
+    status, detail = judge(files, tmp_path, base=CLEAN)
+    assert status is Status.WARNING
+    assert "special tokens changed: eos_token '</s>'->'<|im_end|>'" in detail
 
 
 def test_added_special_token_key_requires_review(tmp_path: Path) -> None:
-    files = {**CLEAN, "tokenizer_config.json": config(pad_token="<s>")}
+    files = {**CLEAN, "tokenizer_config.json": config(unk_token="<s>")}
     status, detail = judge(files, tmp_path, base=CLEAN)
     assert status is Status.WARNING
-    assert "special tokens changed: pad_token None->'<s>'" in detail
+    assert "special tokens changed: unk_token None->'<s>'" in detail
 
 
 def test_removed_special_token_key_requires_review(tmp_path: Path) -> None:

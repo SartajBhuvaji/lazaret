@@ -62,7 +62,7 @@ import fnmatch
 import json
 import re
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
@@ -246,6 +246,9 @@ def resolve_metadata(
         step.finish()
         return None
 
+    named = config.weight_diff.bases.get(run.source.repo_id)
+    if named:
+        info = replace(info, base_models=(named,))
     commit = _check_commit(run.source.repo_id, run.source.requested_revision, info)
     record("commit", commit)
     if commit.status is not Status.FAILED:
@@ -672,6 +675,14 @@ class CodeReferences:
     remote: list[str]
     other_repos: list[str]
     kernels: list[str]
+    # Modules auto_map names ("modeling_x" for "modeling_x.ModelX"): what transformers
+    # imports itself with trust_remote_code.
+    modules: list[str] = field(default_factory=list)
+
+
+def _auto_map_modules(value: object) -> list[str]:
+    names = value if isinstance(value, list) else [value]
+    return [n.split("--")[-1].rsplit(".", 1)[0] for n in names if isinstance(n, str) and "." in n]
 
 
 def code_references(path: str, data: object) -> CodeReferences:
@@ -683,6 +694,9 @@ def code_references(path: str, data: object) -> CodeReferences:
             for key, value in node.items():
                 if key in REMOTE_CODE_KEYS and f"{key} in {path}" not in refs.remote:
                     refs.remote.append(f"{key} in {path}")
+                if key == "auto_map" and isinstance(value, dict):
+                    for item in value.values():
+                        refs.modules.extend(_auto_map_modules(item))
                 stack.append(value)
         elif isinstance(node, list):
             stack.extend(node)
@@ -795,9 +809,11 @@ def _remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> tuple[_Outcom
     kernels: list[str] = []
     unpinned: list[str] = []
     other_repos: dict[str, list[str]] = {}
+    modules: set[str] = set()
 
     def add(refs: CodeReferences, path: str) -> None:
         found.extend(r for r in refs.remote if r not in found)
+        modules.update(refs.modules)
         if refs.kernels:
             kernels.append(f"{path} ({', '.join(refs.kernels)})")
         for repo in refs.other_repos:
@@ -868,6 +884,15 @@ def _remote_code(repo_id: str, info: ModelInfo, hub: HubClient) -> tuple[_Outcom
     if not found and not kernels:
         return _Outcome(Status.PASSED, "no remote code"), texts
     detail = f"remote code needs human sign-off: {', '.join(found)}" if found else ""
+    # A .py file auto_map does not name is not imported by transformers on its own: a
+    # helper the model code imports, or a plugin for a serving engine (a vLLM tool call
+    # parser, say). It is reviewed all the same; loading it is a separate decision.
+    unnamed = [p for p in code if PurePosixPath(p).stem not in modules]
+    if unnamed:
+        detail += (
+            f"; not named in auto_map, so transformers does not import it on its own "
+            f"(a helper, or a plugin for a serving engine): {', '.join(unnamed)}"
+        )
     if kernels:
         loads = f"loads custom kernels: {'; '.join(dict.fromkeys(kernels))}"
         detail = f"{detail}; {loads}" if detail else f"needs human sign-off: {loads}"

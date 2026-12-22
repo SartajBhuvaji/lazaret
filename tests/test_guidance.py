@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from fakes import CONFIG
 from lazaret_ml import guidance, run_log
-from lazaret_ml.config import Secrets, load_settings
+from lazaret_ml.config import Secrets, WeightDiffConfig, load_settings
 from lazaret_ml.progress import Progress
 from lazaret_ml.runs import Check, RunState, RunStateError, RunStore, Status, Step
 from lazaret_ml.ui.server import state
@@ -225,3 +226,33 @@ def test_progress_lines(capsys: pytest.CaptureFixture[str]) -> None:
     with Progress(1, shown=False).step("scan", lambda: step):
         pass
     assert capsys.readouterr().err == ""
+
+
+def test_a_missing_review_extra_is_said_before_a_run() -> None:
+    import importlib.util
+
+    config = CONFIG.model_copy(update={"review_model": "anthropic/claude-opus-5-5"})
+    lines = guidance.setup_warnings(config)
+    if importlib.util.find_spec("anthropic") is None:
+        assert lines and "lazaret-ml[review]" in lines[0]
+    else:
+        assert lines == []
+    other = CONFIG.model_copy(update={"review_model": "digitalocean/some-model"})
+    assert guidance.setup_warnings(other) == []
+
+
+def test_the_review_extra_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("importlib.util.find_spec", lambda name: None)
+    config = CONFIG.model_copy(update={"review_model": "anthropic/claude-opus-5-5"})
+    assert "lazaret-ml[review]" in guidance.setup_warnings(config)[0]
+
+
+def test_the_base_disk_check(tmp_path: Path) -> None:
+    from lazaret_ml.preflight import base_disk
+
+    small = CONFIG.model_copy(update={"weight_diff": WeightDiffConfig(max_base_gb=0.001)})
+    assert base_disk(1000, small, tmp_path)["status"] == "passed"
+    huge = CONFIG.model_copy(update={"weight_diff": WeightDiffConfig(max_base_gb=10_000_000)})
+    found = base_disk(1000, huge, tmp_path / "not-yet")
+    assert found["status"] == "warning"
+    assert "weight_diff.max_base_gb" in found["detail"]
