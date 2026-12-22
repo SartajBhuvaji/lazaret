@@ -5,6 +5,24 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `lazaret init` writes a commented `lazaret.yaml`, and `lazaret runs` lists runs with where each one stands.
+- `request`, `gpu-test` and `promote` show each step as it runs. `status`, `runs` and the web UI tell a run that is still working from one that was interrupted.
+- Run IDs can be shortened, and `status`, `checks` and `report` use the latest run when none is named. `checks --status` filters by status.
+- Reports end with the commands to run next, in the CLI and the web UI.
+- `request` warns at the start when `LAZARET_STATE_KEY` is not set, since such a run can never be approved or promoted.
+
+### Changed
+
+- The web UI has a new design with light and dark themes and a phone layout. Each run shows its eight steps, the decision to make beside the checks, and tabs for what was tested, files and the record.
+- `status` lists the checks that need attention and any notes; `--all` lists the passed checks too. `plan` puts the result first and uses readable sizes. JSON output keeps its existing fields.
+
+### Fixed
+
+- A request started from the web UI that fails now shows its error on the page.
+- The web UI keeps ticked warnings and a typed reason when the page refreshes.
+
 ## [0.101.0] - 2026-12-22
 
 ### Added
