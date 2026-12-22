@@ -1357,3 +1357,18 @@ def test_a_failed_new_attempt_keeps_the_first_on_record(tmp_path: Path, key: Pat
     attempt(restarted, config, new_attempt=True)
     assert restarted.promoted is not None, checks(restarted)
     assert [a.plan for a in restarted.abandoned_publications] == [plan]
+
+
+def test_the_manifest_lists_inherited_findings(tmp_path: Path) -> None:
+    from lazaret_ml.trust import manifest
+
+    run = passed_run(tmp_path)
+    run.step("scan").checks.append(
+        Check(name="tensor-anomalies", status=Status.PASSED, detail="ok", inherited=["b", "a"])
+    )
+    bom = manifest.build(run, [])
+    props = {p["name"]: p["value"] for p in bom["properties"]}
+    assert props["lazaret:inherited:findings"] == "a b"
+    assert "lazaret:inherited:findings" not in {
+        p["name"] for p in manifest.build(passed_run(tmp_path / "other"), [])["properties"]
+    }

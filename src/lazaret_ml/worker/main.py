@@ -463,6 +463,7 @@ def main(argv: list[str] | None = None) -> int:
                     job.get("onnx"),
                     job.get("external"),
                     job.get("gguf"),
+                    job.get("peaks"),
                 ),
             }
         except (

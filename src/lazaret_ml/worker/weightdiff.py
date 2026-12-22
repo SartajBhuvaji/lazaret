@@ -354,6 +354,7 @@ def compare(
     onnx: list[str] | None = None,
     external: list[str] | None = None,
     gguf: dict[str, list[str]] | None = None,
+    peaks: list[str] | None = None,
 ) -> dict[str, Any]:
     theirs = index(base, base_files)
     ours = index(candidate, candidate_files) if candidate_files else {}
@@ -361,16 +362,59 @@ def compare(
     # names (a ``-hf`` conversion or its fine-tune): compare under the same names.
     if ours and chatglm_as_hf(ours) is None and (renamed := chatglm_as_hf(theirs)) is not None:
         theirs = renamed
+    found = {"peaks": peak_pairs(ours, theirs, peaks)} if peaks else {}
     if not onnx and not gguf:
-        return _compare(ours, theirs)
+        return {**_compare(ours, theirs), **found}
     variants = {}
     for label, files in (gguf or {}).items():
         variants[label] = _gguf_variant(candidate, files, theirs)
     for rel in onnx or []:
-        ours, omitted = _onnx_index(candidate, rel, external or [])
-        variants[rel] = {**_compare(ours, theirs), "omitted": omitted}
-    primary = _compare(ours, theirs) if candidate_files else {}
+        exported, omitted = _onnx_index(candidate, rel, external or [])
+        variants[rel] = {**_compare(exported, theirs), "omitted": omitted}
+    primary = {**_compare(ours, theirs), **found} if candidate_files else {}
     return {"ok": True, "primary": primary, "variants": variants}
+
+
+MAX_PEAKS = 64
+
+
+def peak(entry: Entry) -> tuple[float, int] | None:
+    """The tensor's largest magnitude over its RMS, and the flat index of that value.
+    None for an empty, all-zero or non-finite tensor."""
+    total = 0.0
+    count = 0
+    best = -1.0
+    where = -1
+    for chunk in float_chunks(entry):
+        if not np.isfinite(chunk).all():
+            return None
+        if chunk.size:
+            i = int(np.argmax(np.abs(chunk)))
+            if abs(chunk[i]) > best:
+                best, where = float(abs(chunk[i])), count + i
+        total += float(np.dot(chunk, chunk))
+        count += chunk.size
+    if not count or total <= 0:
+        return None
+    return best / math.sqrt(total / count), where
+
+
+def peak_pairs(
+    ours: dict[str, Entry], theirs: dict[str, Entry], names: list[str]
+) -> dict[str, list[Any]]:
+    """For each named tensor in both models with the same shape and a float dtype:
+    ``[candidate ratio, candidate index, base ratio, base index]`` (see :func:`peak`)."""
+    found: dict[str, list[Any]] = {}
+    for name in names[:MAX_PEAKS]:
+        a, b = ours.get(name), theirs.get(name)
+        if a is None or b is None or a.shape != b.shape:
+            continue
+        if a.dtype not in FLOATS or b.dtype not in FLOATS:
+            continue
+        mine, base = peak(a), peak(b)
+        if mine is not None and base is not None:
+            found[name] = [mine[0], mine[1], base[0], base[1]]
+    return found
 
 
 def _compare(

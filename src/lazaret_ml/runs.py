@@ -241,6 +241,10 @@ class Check(_Model):
     # Further independent facts, each with its own reason and severity (see Fact).
     facts: list[Fact] = Field(default_factory=list)
     tensor_coverage: dict[str, TensorCoverage] = Field(default_factory=dict)
+    # Identities of findings this check raised that the weight diff showed the named base
+    # already has (steps.weight_diff.inherit_peaks). They are notes now, not warnings;
+    # the manifest lists them so a rescan, which has no base, does not raise them again.
+    inherited: list[str] = Field(default_factory=list)
 
     def why(self) -> Reason | None:
         """The check's reason: the one recorded, else from its status and detail."""

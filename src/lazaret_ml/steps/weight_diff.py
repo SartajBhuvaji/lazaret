@@ -55,10 +55,11 @@ from typing import Any
 
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import HubClient, HubError
-from lazaret_ml.runs import PinnedFile, Reason, RunState, Status
+from lazaret_ml.runs import Check, PinnedFile, Reason, RunState, Status
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
-from lazaret_ml.steps.download import _Outcome, fetch_files, stopped_reason
-from lazaret_ml.steps.scan import _Activity, prove_sandbox
+from lazaret_ml.steps.download import _Outcome, fetch_files, listed, stopped_reason
+from lazaret_ml.steps.scan import TENSOR_ANOMALIES, _Activity, prove_sandbox
+from lazaret_ml.tensor_findings import PEAK_LIMIT
 
 CHECKS = ("base", "download", "diff", "lineage", "changes", "activity")
 BASE_DIR = "base"
@@ -194,6 +195,7 @@ def run_weight_diff(
                     "base": [f.path for f in plan.files],
                     "onnx": onnx,
                     "gguf": gguf,
+                    "peaks": peak_names(run),
                     "external": [
                         f.path
                         for f in run.files
@@ -251,7 +253,95 @@ def run_weight_diff(
     record("lineage", _combine({k: lineage(v, plan.repo_id) for k, v in compared.items()}))
     record("changes", _combine({k: changes(v) for k, v in compared.items()}))
     record("activity", activity.outcome())
+    primary = compared.get("") or compared.get("safetensors")
+    if primary is not None and results["lineage"].status is Status.PASSED:
+        notes = inherit_peaks(run, primary.get("peaks"), plan.repo_id)
+        if notes:
+            record("inherited", _Outcome(Status.PASSED, listed(notes), items=notes))
     step.finish()
+
+
+# A scan finding of a value far above its tensor's RMS is inherited from the base when the
+# base has its largest value at the same element, already at least INHERITED_SHARE of the
+# limit, and the fine-tune has not raised the ratio by more than INHERITED_GROWTH.
+INHERITED_SHARE = 0.9
+INHERITED_GROWTH = 1.25
+
+
+def peak_names(run: RunState) -> list[str]:
+    """Tensors the scan's tensor check flagged for a peak far above their RMS."""
+    check = _tensor_check(run)
+    if check is None:
+        return []
+    return sorted({f.tensor for f in check.tensor_findings if f.code == "peak_rms"})
+
+
+def _tensor_check(run: RunState) -> Check | None:
+    for check in run.step("scan").checks:
+        if check.name == TENSOR_ANOMALIES and check.status is Status.WARNING:
+            return check
+    return None
+
+
+def inherit_peaks(run: RunState, peaks: object, base: str) -> list[str]:
+    """Turn the scan's peak findings the named base already has into notes. Call only
+    once lineage has passed. Returns a line per inherited finding."""
+    check = _tensor_check(run)
+    if check is None or not isinstance(peaks, dict) or not check.tensor_findings:
+        return []
+    if len(check.tensor_findings) != len(check.items) or (
+        check.findings and len(check.findings) != len(check.items)
+    ):
+        return []
+    keep: list[int] = []
+    notes: list[str] = []
+    for index, finding in enumerate(check.tensor_findings):
+        pair = peaks.get(finding.tensor) if finding.code == "peak_rms" else None
+        theirs = _inherited(pair, finding.observed)
+        if theirs is None:
+            keep.append(index)
+            continue
+        notes.append(
+            f"{finding.label()}: peak {finding.observed:.1f} times RMS, "
+            f"{theirs:.1f} in {base} at the same element"
+        )
+        if check.findings:
+            check.inherited.append(check.findings[index])
+    if not notes:
+        return []
+    head = check.detail.split(", ", 2)
+    counts = ", ".join(head[:2])
+    check.tensor_findings = [check.tensor_findings[i] for i in keep]
+    check.items = [check.items[i] for i in keep]
+    check.findings = [check.findings[i] for i in keep] if check.findings else []
+    noted = f"; {len(notes)} peak(s) inherited from {base} (notes)"
+    if check.items:
+        check.detail = f"{counts}, {listed(check.items)}{noted}"
+    else:
+        check.status = Status.PASSED
+        check.reason = None
+        check.detail = f"{counts}{noted}"
+    run.step("scan").finish()
+    return notes
+
+
+def _inherited(pair: object, observed: object) -> float | None:
+    """The base's ratio when the finding is inherited (see INHERITED_SHARE), else None."""
+    if not (
+        isinstance(pair, list)
+        and len(pair) == 4
+        and all(isinstance(v, int | float) and not isinstance(v, bool) for v in pair)
+        and isinstance(observed, float)
+    ):
+        return None
+    mine, mine_at, theirs, theirs_at = (float(v) for v in pair)
+    inherited = (
+        mine_at == theirs_at
+        and theirs >= INHERITED_SHARE * PEAK_LIMIT
+        and mine <= INHERITED_GROWTH * theirs
+        and abs(mine - observed) <= 0.01 * observed
+    )
+    return theirs if inherited else None
 
 
 def _plan(run: RunState, config: Config, hub: HubClient, quarantine: Path) -> _Base | _Outcome:

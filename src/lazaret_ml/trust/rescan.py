@@ -49,6 +49,7 @@ from lazaret_ml.trust.verify import (
 )
 
 APPROVAL_PREFIX = "lazaret:approval:"
+INHERITED = "lazaret:inherited:findings"
 
 
 @dataclass
@@ -112,7 +113,8 @@ def signed_off_findings(manifest: Path) -> set[str]:
     # In team mode an approval counted at the gate only with a valid signature; one that
     # did not is no sign-off here either.
     team = props.get("lazaret:approvals_mode") == "team"
-    found: set[str] = set()
+    # Findings the weight diff showed the base already has were notes at promotion.
+    found: set[str] = set(props.get(INHERITED, "").split())
     for name, value in props.items():
         if name.startswith(APPROVAL_PREFIX) and name.endswith(":findings"):
             base = name.removesuffix(":findings")
