@@ -5,6 +5,7 @@ from math import ceil
 from typing import Any
 
 from lazaret_ml.config import Settings
+from lazaret_ml.guidance import size
 from lazaret_ml.hub.client import HubClient
 from lazaret_ml.runs import RunState, Status
 from lazaret_ml.steps.download import GB, files_to_download, size_refusal
@@ -82,30 +83,35 @@ def preview(run: RunState, settings: Settings, hub: HubClient, *, plan: bool) ->
 
 
 def render(report: dict[str, Any]) -> str:
-    lines = [f"Model  {report['model']}", f"Commit  {report['commit'] or 'unresolved'}"]
+    """The report as text: the answer first, then the model, the checks and the files."""
+    ok = "No preflight blockers. Full intake required."
+    rows = [("Result", "Blocked, see the failed checks" if report["blocked"] else ok)]
+    rows += [("Model", report["model"]), ("Commit", report["commit"] or "unresolved")]
     if "architecture" in report:
         counts = report["safetensors_parameters"]
         parameters = ", ".join(f"{n:,} {dtype}" for dtype, n in counts.items())
-        lines.extend(
-            [
-                f"Safetensors parameters  {parameters or 'unknown'}",
-                f"GPU test provider  {report['gpu_provider']}",
-                f"Architecture  {report['architecture'] or 'unknown'}",
-                f"Declared bases  {', '.join(report['declared_bases']) or 'none'}",
-                f"Python files  {report['python_files']}",
-                f"Repository  {report['repository_bytes'] / GB:.3f} GiB",
-            ]
-        )
+        rows += [
+            ("Architecture", report["architecture"] or "unknown"),
+            ("Parameters", parameters or "unknown (no safetensors metadata)"),
+            ("Base models", ", ".join(report["declared_bases"]) or "none declared"),
+            ("Python files", str(report["python_files"])),
+            ("Repository", size(report["repository_bytes"])),
+        ]
     if "download_bytes" in report:
-        lines.extend(
-            [
-                f"Download  {report['download_bytes'] / GB:.3f} GiB in {report['files_to_download']} files",
-                f"Local disk required  {report['required_local_bytes'] / GB:.3f} GiB",
-                f"Left out without scanning  {len(report['unscanned_files'])}",
-            ]
-        )
-        lines.extend(f"{f['action']:10} {f['bytes']:>14}  {f['path']}" for f in report["files"])
-    lines.extend(f"{c['status']:8} {c['name']}  {c['detail']}" for c in report["checks"])
-    lines.append("Deferred checks include " + ", ".join(report["deferred"]))
-    lines.append("Blocked" if report["blocked"] else "No preflight blockers. Full intake required.")
+        count = report["files_to_download"]
+        rows += [
+            ("Download", f"{size(report['download_bytes'])} in {count} files"),
+            ("Disk needed", size(report["required_local_bytes"])),
+            ("Not scanned", f"{len(report['unscanned_files'])} left-out files"),
+        ]
+    if "gpu_provider" in report:
+        rows.append(("GPU test", report["gpu_provider"]))
+    lines = [f"{label:<13} {value}" for label, value in rows]
+    lines += ["", "Checks"]
+    lines += [f"  {c['status']:<8} {c['name']:<16} {c['detail']}" for c in report["checks"]]
+    lines.append(f"  {'later':<8} {', '.join(report['deferred'])}")
+    if report.get("files"):
+        lines += ["", "Files (largest first)"]
+        for f in sorted(report["files"], key=lambda f: -f["bytes"]):
+            lines.append(f"  {f['action']:<10} {size(f['bytes']):>10}  {f['path']}")
     return "\n".join("".join(ch if ch.isprintable() else "?" for ch in line) for line in lines)

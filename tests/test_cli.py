@@ -607,3 +607,25 @@ def test_preview_blockers(config: Path, fake_hub: FakeHub) -> None:
         report = json.loads(result.stdout)
         assert report["blocked"] and report["commit"] is None
         assert "download_bytes" not in report
+
+
+def test_request_shows_progress_on_stderr_only(config: Path, fake_hub: FakeHub) -> None:
+    result = run(config, "request", "org/model")
+    assert "[1/" in result.stderr and "[1/" not in result.stdout
+    quiet = run(config, "request", "org/model", "--json")
+    json.loads(quiet.stdout)
+    assert "[1/" not in quiet.output
+
+
+def test_request_warns_without_a_state_key(config: Path, fake_hub: FakeHub) -> None:
+    warning = "can never be approved, rejected or promoted"
+    assert warning in run(config, "request", "org/model").stderr
+    keyed = run(config, "request", "org/model", env={"LAZARET_STATE_KEY": "k" * 40})
+    assert warning not in keyed.output
+
+
+def test_progress_ends_where_the_run_stopped(config: Path, fake_hub: FakeHub) -> None:
+    fake_hub.info = replace(INFO, license=None)
+    result = run(config, "request", "org/model")
+    assert "Stopped: resolve/license" in result.stdout
+    assert "[1/8] resolve" in result.stderr and "[2/8]" not in result.stderr
