@@ -9,7 +9,8 @@ Readers parse strictly and never run anything from the file:
 - :func:`read_torch` reads a PyTorch checkpoint, zip or legacy (from before torch 1.6),
   with an unpickler that only knows the handful of functions PyTorch uses to rebuild
   tensors. Any other global, storage views, bytes after the last storage, or anything
-  but a flat mapping of names to tensors is an error.
+  but a flat mapping of names to tensors is an error. The one exception is training state
+  under a well-known name, such as ``optimizer`` or ``step``: it is left out and reported.
 """
 
 from __future__ import annotations
@@ -65,6 +66,27 @@ ITEM_BYTES = {
     "F8_E5M2": 1,
     "F8_E4M3": 1,
 }
+# What training scripts save next to the weights. Only these names may hold something other
+# than a tensor: any other name could be weights in a layout this reader does not know.
+TRAINING_STATE = frozenset(
+    {
+        "optimizer",
+        "optimizer_state_dict",
+        "optimizer_states",
+        "scheduler",
+        "scheduler_state_dict",
+        "lr_scheduler",
+        "lr_schedulers",
+        "scaler",
+        "grad_scaler",
+        "epoch",
+        "step",
+        "global_step",
+        "iteration",
+        "loss",
+        "best_loss",
+    }
+)
 # numpy types used only to move bytes around: same item size, no arithmetic.
 _MOVER = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}
 
@@ -81,6 +103,15 @@ class TensorHash:
 
     def as_list(self) -> list[Any]:
         return [self.dtype, list(self.shape), self.sha256]
+
+
+@dataclass(frozen=True)
+class Extras:
+    """Training state left out of a checkpoint."""
+
+    names: list[str]
+    tensors: int  # tensors inside it, such as an optimizer's averages
+    text: int  # characters of text inside it
 
 
 def tensor_hash(dtype: str, shape: tuple[int, ...], data: bytes) -> TensorHash:
@@ -306,9 +337,11 @@ def read_torch(
 ) -> tuple[
     list[tuple[str, str, tuple[int, ...], int]],
     Callable[[], Iterator[tuple[str, str, tuple[int, ...], bytes]]],
+    Extras,
 ]:
     """Parse a PyTorch checkpoint, zip or legacy. Returns the layout (name, dtype, shape,
-    byte length) and a function that yields each tensor's contiguous data in name order."""
+    byte length), a function that yields each tensor's contiguous data in name order, and
+    the training state that was left out."""
     with path.open("rb") as handle:  # a missing or unreadable file is an OSError
         start = handle.read(2)
     if zipfile.is_zipfile(path):
@@ -318,23 +351,74 @@ def read_torch(
     raise TensorError("not a PyTorch checkpoint (zip or legacy format)")
 
 
+def _training_state(name: str, value: object) -> tuple[list[_Tensor], int]:
+    """The tensors and the amount of text in training state. Only plain values are allowed."""
+    tensors: list[_Tensor] = []
+    text = 0
+    seen: set[int] = set()
+    todo = [value]
+    while todo:
+        item = todo.pop()
+        if item is None or isinstance(item, bool | int | float):
+            continue
+        if isinstance(item, str):
+            text += len(item)
+            continue
+        if id(item) in seen:  # shared or circular
+            continue
+        seen.add(id(item))
+        if isinstance(item, _Tensor):
+            tensors.append(item)
+        elif isinstance(item, dict):
+            todo.extend(item.keys())
+            todo.extend(item.values())
+        elif isinstance(item, list | tuple):
+            todo.extend(item)
+        else:
+            raise TensorError(f"{name}: training state holds something other than plain values")
+    return tensors, text
+
+
 def _layout(
     state: object,
-) -> tuple[dict[str, _Tensor], dict[str, _Storage], list[tuple[str, str, tuple[int, ...], int]]]:
+) -> tuple[
+    dict[str, _Tensor],
+    dict[str, _Storage],
+    list[tuple[str, str, tuple[int, ...], int]],
+    Extras,
+]:
     if not isinstance(state, dict) or not state:
         raise TensorError("checkpoint is not a mapping of tensor names to tensors")
     storages: dict[str, _Storage] = {}
     layout = []
-    for name, tensor in state.items():
-        if not isinstance(name, str) or not isinstance(tensor, _Tensor):
-            raise TensorError(f"{str(name)[:100]}: is not a tensor")
+
+    def check(name: str, tensor: _Tensor) -> None:
         _check_bounds(name, tensor)
         seen = storages.setdefault(tensor.storage.key, tensor.storage)
         if seen.dtype != tensor.storage.dtype or seen.numel != tensor.storage.numel:
             raise TensorError(f"{name[:100]}: storage {tensor.storage.key} is described two ways")
+
+    kept: dict[str, _Tensor] = {}
+    dropped: list[str] = []
+    dropped_tensors = dropped_text = 0
+    for name, tensor in state.items():
+        if isinstance(name, str) and name in TRAINING_STATE and not isinstance(tensor, _Tensor):
+            inside, text = _training_state(name, tensor)
+            for extra in inside:
+                check(name, extra)
+            dropped.append(name)
+            dropped_tensors += len(inside)
+            dropped_text += text
+            continue
+        if not isinstance(name, str) or not isinstance(tensor, _Tensor):
+            raise TensorError(f"{str(name)[:100]}: is not a tensor")
+        check(name, tensor)
+        kept[name] = tensor
         item = ITEM_BYTES[tensor.storage.dtype]
         layout.append((name, tensor.storage.dtype, tensor.shape, math.prod(tensor.shape) * item))
-    return dict(state), storages, layout
+    if not kept:
+        raise TensorError("checkpoint holds training state but no weights")
+    return kept, storages, layout, Extras(dropped, dropped_tensors, dropped_text)
 
 
 def _read_zip(
@@ -342,6 +426,7 @@ def _read_zip(
 ) -> tuple[
     list[tuple[str, str, tuple[int, ...], int]],
     Callable[[], Iterator[tuple[str, str, tuple[int, ...], bytes]]],
+    Extras,
 ]:
     with zipfile.ZipFile(path) as zf:
         prefix = _archive(zf)
@@ -349,7 +434,7 @@ def _read_zip(
         if info.file_size > MAX_PICKLE_BYTES:
             raise TensorError("data.pkl is too large")
         state = _unpickle(_Unpickler(io.BytesIO(zf.read(info))), "data.pkl")
-        tensors, storages, layout = _layout(state)
+        tensors, storages, layout, extras = _layout(state)
         for key, storage in storages.items():
             member = f"{prefix}/data/{key}"
             try:
@@ -373,7 +458,7 @@ def _read_zip(
                     cache = (key, payload)
                 yield name, tensor.storage.dtype, tensor.shape, _contiguous(tensor, cache[1])
 
-    return layout, data
+    return layout, data, extras
 
 
 # The legacy format (torch.save before 1.6, or with _use_new_zipfile_serialization=False)
@@ -436,6 +521,7 @@ def _read_legacy(
 ) -> tuple[
     list[tuple[str, str, tuple[int, ...], int]],
     Callable[[], Iterator[tuple[str, str, tuple[int, ...], bytes]]],
+    Extras,
 ]:
     offsets: dict[str, int] = {}
     with path.open("rb") as handle:
@@ -453,7 +539,7 @@ def _read_legacy(
             raise TensorError("big-endian checkpoints are not supported")
         stream = _Bounded(handle, MAX_PICKLE_BYTES)
         state = _unpickle(_LegacyUnpickler(stream), "the state dict")
-        tensors, storages, layout = _layout(state)
+        tensors, storages, layout, extras = _layout(state)
         keys = plain("the storage keys")
         if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
             raise TensorError("storage key list is malformed")
@@ -487,7 +573,7 @@ def _read_legacy(
                     )
                 yield name, tensor.storage.dtype, tensor.shape, _contiguous(tensor, cache[1])
 
-    return layout, data
+    return layout, data, extras
 
 
 def _check_bounds(name: str, tensor: _Tensor) -> None:

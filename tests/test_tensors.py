@@ -37,7 +37,7 @@ from weightfiles import (
 
 
 def convert(source: Path, target: Path) -> dict[str, TensorHash]:
-    layout, data = read_torch(source)
+    layout, data, _ = read_torch(source)
     return dict(write_safetensors_from(target, layout, data(), {"format": "pt"}))
 
 
@@ -106,7 +106,7 @@ def test_storage_size_must_match(tmp_path: Path) -> None:
 def test_storage_size_is_checked_again_during_read(tmp_path: Path) -> None:
     pickled = state_dict([("w", tensor(storage("FloatStorage", "0", 2), 0, (2,), (1,)))])
     path = torch_zip(tmp_path / "a.bin", pickled, {"0": f32(1, 2)})
-    _, data = read_torch(path)
+    _, data, _ = read_torch(path)
     torch_zip(path, pickled, {"0": f32(1)})
     with pytest.raises(TensorError, match="changed size"):
         list(data())
@@ -145,6 +145,70 @@ def test_only_a_flat_mapping_of_tensors_is_accepted(tmp_path: Path) -> None:
     a_list = b"\x80\x02" + tup(num(1)) + b"."
     with pytest.raises(TensorError, match="not a mapping"):
         read_torch(torch_zip(tmp_path / "b.bin", a_list, {}))
+
+
+W = ("w", tensor(storage("FloatStorage", "0", 2), 0, (2,), (1,)))
+
+
+def nested(*items: tuple[str, bytes]) -> bytes:
+    """A state dict as a value inside another one."""
+    return state_dict(list(items))[2:-1]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_training_state_is_left_out_and_reported(tmp_path: Path, legacy: bool) -> None:
+    make = legacy_storage if legacy else storage
+    pickled = state_dict(
+        [
+            ("w", tensor(make("FloatStorage", "0", 2), 0, (2,), (1,))),
+            ("optimizer", nested(("m", tensor(make("FloatStorage", "1", 1), 0, (1,), (1,))))),
+            ("step", num(1000)),
+        ]
+    )
+    path = tmp_path / "a.bin"
+    if legacy:
+        legacy_checkpoint(path, pickled, [("0", 2, f32(1, 2)), ("1", 1, f32(9))])
+    else:
+        torch_zip(path, pickled, {"0": f32(1, 2), "1": f32(9)})
+    layout, data, extras = read_torch(path)
+    assert [name for name, *_ in layout] == ["w"]
+    assert list(data()) == [("w", "F32", (2,), f32(1, 2))]
+    assert extras.names == ["optimizer", "step"]
+    assert extras.tensors == 1
+    assert extras.text == len("m")
+
+
+def test_a_tensor_with_a_training_name_is_kept(tmp_path: Path) -> None:
+    pickled = state_dict([("step", W[1])])
+    layout, _, extras = read_torch(torch_zip(tmp_path / "a.bin", pickled, {"0": f32(1, 2)}))
+    assert [name for name, *_ in layout] == ["step"]
+    assert extras.names == []
+
+
+@pytest.mark.parametrize("name", ["model", "state_dict", "step2", "Optimizer"])
+def test_other_names_must_hold_tensors(tmp_path: Path, name: str) -> None:
+    for value in (nested(W), num(1)):
+        pickled = state_dict([W, (name, value)])
+        with pytest.raises(TensorError, match=f"{name}: is not a tensor"):
+            read_torch(torch_zip(tmp_path / "a.bin", pickled, {"0": f32(1, 2)}))
+
+
+def test_training_state_is_still_checked(tmp_path: Path) -> None:
+    outside = tensor(storage("FloatStorage", "0", 2), 5, (2,), (1,))
+    cases = {
+        "os.system, which is not allowed": call(glob("os", "system"), text("true")),
+        "not plain values|other than plain values": nested(("f", glob("torch", "FloatStorage"))),
+        "past the end of its storage": nested(("m", outside)),
+    }
+    for message, value in cases.items():
+        pickled = state_dict([W, ("optimizer", value)])
+        with pytest.raises(TensorError, match=message):
+            read_torch(torch_zip(tmp_path / "a.bin", pickled, {"0": f32(1, 2)}))
+
+
+def test_training_state_alone_is_not_a_model(tmp_path: Path) -> None:
+    with pytest.raises(TensorError, match="no weights"):
+        read_torch(torch_zip(tmp_path / "a.bin", state_dict([("step", num(1))]), {}))
 
 
 def test_missing_file_is_not_called_legacy(tmp_path: Path) -> None:
@@ -202,8 +266,8 @@ def test_writer_refuses_data_that_does_not_match_the_layout(tmp_path: Path) -> N
 
 
 def test_legacy_checkpoint_reads_like_the_zip_one(tmp_path: Path) -> None:
-    zip_layout, zip_data = read_torch(simple_checkpoint(tmp_path / "new.bin"))
-    old_layout, old_data = read_torch(simple_legacy_checkpoint(tmp_path / "old.bin"))
+    zip_layout, zip_data, _ = read_torch(simple_checkpoint(tmp_path / "new.bin"))
+    old_layout, old_data, _ = read_torch(simple_legacy_checkpoint(tmp_path / "old.bin"))
     assert old_layout == zip_layout
     assert list(old_data()) == list(zip_data())
 

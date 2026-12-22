@@ -34,6 +34,8 @@ CONVERTED_METADATA = {"format": "pt"}
 # The only safetensors metadata kept: loaders read it, and nothing else should be there.
 KEPT_METADATA = {"format": frozenset({"pt", "tf", "flax", "np", "mlx"})}
 SHOWN_KEYS = 5
+# Dropped text up to this many characters in a file is a note; more needs sign-off.
+MAX_NOTE = 4096
 
 
 def keep_metadata(metadata: dict[str, str] | None) -> tuple[dict[str, str], list[str]]:
@@ -44,6 +46,18 @@ def keep_metadata(metadata: dict[str, str] | None) -> tuple[dict[str, str], list
         else:
             dropped.append(key)
     return kept, dropped
+
+
+def plain_notes(metadata: dict[str, str], dropped: list[str]) -> bool:
+    """Whether dropped metadata is only short, readable notes, as training tools leave.
+
+    A known key with an odd value is not a note."""
+    texts = [t for key in dropped for t in (key, metadata[key])]
+    return (
+        not KEPT_METADATA.keys() & set(dropped)
+        and sum(map(len, texts)) <= MAX_NOTE
+        and all(t.replace("\n", "").replace("\t", "").isprintable() for t in texts)
+    )
 
 
 Errors = (
@@ -77,8 +91,16 @@ def rebuild_one(files: Path, out: Path, job: dict[str, Any]) -> dict[str, Any]:
         dst = _inside(out, target)
         dst.parent.mkdir(parents=True, exist_ok=True)
         if kind == "pytorch-pickle":
-            layout, data = tensors.read_torch(src)
+            layout, data, extras = tensors.read_torch(src)
             found = tensors.write_safetensors_from(dst, layout, data(), CONVERTED_METADATA)
+            if extras.names:
+                result["cleanup"] = {
+                    "training_state": {
+                        **_shown(extras.names),
+                        "tensors": extras.tensors,
+                        "long_text": extras.text > MAX_NOTE,
+                    }
+                }
         elif kind == "safetensors":
             metadata, items = tensors.read_safetensors(src)
             header, _ = headers.read_header(src)
@@ -95,7 +117,8 @@ def rebuild_one(files: Path, out: Path, job: dict[str, Any]) -> dict[str, Any]:
             kept, dropped = keep_metadata(metadata)
             found = tensors.write_safetensors_from(dst, layout, items, kept)
             if dropped:
-                result["cleanup"] = {"dropped_metadata": _shown(dropped)}
+                field = "dropped_notes" if plain_notes(metadata, dropped) else "dropped_metadata"
+                result["cleanup"] = {field: _shown(dropped)}
         elif kind == "gguf":
             parsed = gguf_file.parse(src)
             report = gguf_file.gaps(parsed, src)
@@ -145,7 +168,7 @@ def hash_one(files: Path, job: dict[str, Any]) -> dict[str, Any]:
     try:
         src = _inside(files, source)
         if kind == "pytorch-pickle":
-            _, data = tensors.read_torch(src)
+            _, data, _ = tensors.read_torch(src)
             found = {
                 name: tensors.tensor_hash(dtype, shape, raw) for name, dtype, shape, raw in data()
             }
