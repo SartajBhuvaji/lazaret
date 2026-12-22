@@ -5,6 +5,15 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Python code stored in a Keras Lambda layer fails the scan. It was a warning when ModelAudit could not tell what the code does.
+
+### Fixed
+
+- A PyTorch checkpoint whose pickle has a wrong zip checksum is reported as a finding. It was only a scanner error.
+- A harmless `.keras` file no longer fails the ModelScan check because TensorFlow is not installed. ModelAudit reads its Lambda layers.
+
 ## [0.105.1] - 2026-12-22
 
 ### Changed

@@ -1,13 +1,22 @@
 """Scanner adapters, on real output from the pinned scanners run on synthetic samples."""
 
 import json
+import sys
+import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from lazaret_ml.sandbox.docker import ProgramOutput
-from lazaret_ml.steps.scanners import GgufRadar, ModelAudit, ModelScan, pinned_versions
+from lazaret_ml.steps.scanners import (
+    Fickling,
+    GgufRadar,
+    ModelAudit,
+    ModelScan,
+    pinned_versions,
+)
 
 DATA = Path(__file__).parent / "data" / "scanners"
 
@@ -311,3 +320,78 @@ def test_modelaudit_exit_2_for_incomplete_coverage_defers_to_the_partial_files()
     assert report.gaps == {"LICENSE": {"text"}}
     errored = ModelAudit().parse(ProgramOutput(2, license_report(has_errors=True), ""), [])
     assert errored.errors == ["scan reported errors (exit code 2)"]
+
+
+def modelscan_error(**changes: str) -> ProgramOutput:
+    error = {
+        "category": "DEPENDENCY",
+        "description": "To use modelscan.scanners.KerasLambdaDetectScan, please install "
+        "modelscan with tensorflow extras.",
+        "source": "model.keras",
+        **changes,
+    }
+    data = {"summary": {"scanned": {"total_scanned": 0}}, "issues": [], "errors": [error]}
+    return ProgramOutput(3, json.dumps(data), "")
+
+
+def test_modelscan_without_tensorflow_leaves_keras_layers_to_modelaudit() -> None:
+    report = ModelScan().parse(modelscan_error(), ["model.keras"])
+    assert report.errors == []
+    assert report.scanned == set()
+    assert [(f.level, f.path) for f in report.findings] == [("info", "model.keras")]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"category": "MODEL_SCAN"},
+        {"description": "To use modelscan.scanners.H5LambdaDetectScan, install h5py."},
+        {"source": "pytorch_model.bin"},
+        {"source": "model.keras:model.weights.h5"},
+    ],
+)
+def test_other_modelscan_errors_still_fail(changes: dict[str, str]) -> None:
+    report = ModelScan().parse(modelscan_error(**changes), ["model.keras"])
+    assert len(report.errors) == 1
+
+
+@pytest.mark.parametrize(
+    ("form", "kind", "level"),
+    [
+        ("dict_bytecode", "keras_zip_check", "fail"),
+        ("list", "keras_h5_check", "fail"),
+        ("nested_named_function", "keras_zip_check", "warn"),
+        (None, "keras_zip_check", "warn"),
+        ("dict", "zip_check", "warn"),
+    ],
+)
+def test_code_in_a_keras_lambda_layer_fails(form: str | None, kind: str, level: str) -> None:
+    issue = {
+        "severity": "warning",
+        "type": kind,
+        "message": "Lambda layer",
+        "location": "/quarantine/files/model.keras (layer: layer_0)",
+        "details": {"layer_class": "Lambda", "function_format": form},
+    }
+    output = ProgramOutput(1, json.dumps({"assets": [], "issues": [issue]}), "")
+    [finding] = ModelAudit().parse(output, ["model.keras"]).findings
+    assert (finding.level, finding.path) == (level, "model.keras")
+
+
+def test_a_pickle_with_a_wrong_zip_checksum_is_a_finding(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lazaret_ml.worker import ficklingscan
+
+    monkeypatch.setitem(sys.modules, "fickling", SimpleNamespace(__version__="0"))
+    path = tmp_path / "pytorch_model.bin"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("archive/data.pkl", b"\x80\x02N.")
+    data = path.read_bytes()
+    path.write_bytes(data.replace(b"\x80\x02N.", b"\x80\x02).", 1))
+    ficklingscan.main([str(tmp_path), "pytorch_model.bin"])
+    report = Fickling().parse(ProgramOutput(0, capsys.readouterr().out, ""), [path.name])
+    assert report.errors == []
+    [finding] = report.findings
+    assert finding.level == "fail"
+    assert "zip checksum does not match" in finding.message
