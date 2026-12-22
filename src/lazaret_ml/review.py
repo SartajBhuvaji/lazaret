@@ -11,8 +11,9 @@ a run where it already was.
 A review that cannot run (no model or key set, the SDK missing, the API failing or
 declining, a reply that does not parse) raises :class:`ReviewError`, and the check fails.
 
-Supported providers: ``anthropic`` (needs the ``review`` extra: ``lazaret-ml[review]``)
-and ``openai`` (plain HTTP, no extra).
+Supported providers: ``anthropic`` (needs the ``review`` extra: ``lazaret-ml[review]``),
+``openai`` and ``digitalocean`` (DigitalOcean serverless inference, which speaks the
+OpenAI Chat Completions API with a model access key; both plain HTTP, no extra).
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ MAX_TOKENS = 16_000
 TIMEOUT_SECONDS = 600.0
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 OPENAI_URL = "https://api.openai.com/v1/chat/completions"
+DIGITALOCEAN_URL = "https://inference.do-ai.run/v1/chat/completions"
 
 
 class ReviewError(Exception):
@@ -171,10 +173,20 @@ class AnthropicReviewer:
 
 
 class OpenAIReviewer:
-    """An OpenAI model through the Chat Completions API, with a strict JSON schema."""
+    """A model through the OpenAI Chat Completions API, with a strict JSON schema: OpenAI
+    itself, or another provider that speaks the same API at ``url``."""
 
-    def __init__(self, model: str, api_key: str, client: httpx.Client | None = None) -> None:
-        self.name = f"openai/{model}"
+    def __init__(
+        self,
+        model: str,
+        api_key: str,
+        client: httpx.Client | None = None,
+        *,
+        url: str = OPENAI_URL,
+        provider: str = "openai",
+    ) -> None:
+        self.name = f"{provider}/{model}"
+        self._url = url
         self._model = model
         self._key = api_key
         self._client = client or httpx.Client(timeout=TIMEOUT_SECONDS)
@@ -194,7 +206,7 @@ class OpenAIReviewer:
         }
         try:
             reply = self._client.post(
-                OPENAI_URL, json=body, headers={"Authorization": f"Bearer {self._key}"}
+                self._url, json=body, headers={"Authorization": f"Bearer {self._key}"}
             )
         except httpx.HTTPError as exc:
             raise ReviewError(f"the review API failed: {type(exc).__name__}") from None
@@ -239,6 +251,9 @@ def make_reviewer(config: Config, secret_values: Secrets) -> Reviewer:
         return AnthropicReviewer(model, key)
     if provider == "openai":
         return OpenAIReviewer(model, key)
+    if provider == "digitalocean":
+        return OpenAIReviewer(model, key, url=DIGITALOCEAN_URL, provider="digitalocean")
     raise ReviewError(
-        f"review provider {provider!r} is not supported (supported: anthropic, openai)"
+        f"review provider {provider!r} is not supported (supported: anthropic, openai, "
+        "digitalocean)"
     )

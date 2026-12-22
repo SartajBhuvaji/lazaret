@@ -303,9 +303,11 @@ more code than the review takes.
 Set `review_model` to `<provider>/<model>`. See the [sample configuration](../lazaret.example.yaml)
 and [provider options](../src/lazaret_ml/review.py). The provider in the example
 uses `pip install "lazaret-ml[review]"` and can retry a declined review on a
-fallback model. The Chat Completions provider uses the base install.
+fallback model. The Chat Completions providers use the base install: `openai`, and
+`digitalocean` for DigitalOcean serverless inference with a model access key (for
+example `digitalocean/openai-gpt-oss-120b`).
 
-Both ask for a JSON verdict that must match a fixed schema. `REVIEW_MODEL_API_KEY` holds
+All ask for a JSON verdict that must match a fixed schema. `REVIEW_MODEL_API_KEY` holds
 the key for whichever provider is set.
 
 The code of a private or gated model is not sent to the review model unless

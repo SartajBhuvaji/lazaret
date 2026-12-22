@@ -164,8 +164,9 @@ download:
   disk_factor: 2.2
 
 # Model for the advisory review of a repo's .py files, as <provider>/<model>. Supported
-# providers: anthropic (install lazaret-ml[review]) and openai, for example
-# openai/gpt-5.5. The key is REVIEW_MODEL_API_KEY.
+# providers: anthropic (install lazaret-ml[review]), openai (for example openai/gpt-5.5)
+# and digitalocean (serverless inference, with a model access key). The key is
+# REVIEW_MODEL_API_KEY.
 # With .py files in the repo and no model or key, the code-review check fails.
 review_model: anthropic/claude-opus-5-5
 

@@ -10,6 +10,7 @@ import pytest
 from fakes import CONFIG
 from lazaret_ml.config import Secrets
 from lazaret_ml.review import (
+    DIGITALOCEAN_URL,
     FALLBACK_BETA,
     KEY_NAME,
     AnthropicReviewer,
@@ -136,7 +137,10 @@ def test_make_reviewer_needs_the_key() -> None:
     [
         (None, "no review_model is set"),
         ("claude-opus-5-5", "is not <provider>/<model>"),
-        ("other/model", "provider 'other' is not supported \\(supported: anthropic, openai\\)"),
+        (
+            "other/model",
+            "provider 'other' is not supported \\(supported: anthropic, openai, digitalocean\\)",
+        ),
     ],
 )
 def test_make_reviewer_setup_errors(model: str | None, message: str) -> None:
@@ -214,3 +218,36 @@ def test_openai_unreachable_is_an_error() -> None:
 def test_make_reviewer_builds_the_openai_reviewer() -> None:
     config = CONFIG.model_copy(update={"review_model": "openai/gpt-5.5"})
     assert make_reviewer(config, Secrets({KEY_NAME: "k"})).name == "openai/gpt-5.5"
+
+
+def test_make_reviewer_builds_the_digitalocean_reviewer() -> None:
+    config = CONFIG.model_copy(update={"review_model": "digitalocean/openai-gpt-oss-120b"})
+    made = make_reviewer(config, Secrets({KEY_NAME: "k"}))
+    assert made.name == "digitalocean/openai-gpt-oss-120b"
+
+
+def test_digitalocean_review_uses_its_endpoint() -> None:
+    seen: list[httpx.Request] = []
+
+    def record(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return completion()
+
+    client = httpx.Client(transport=httpx.MockTransport(record))
+    reviewer = OpenAIReviewer(
+        "some-model", "do-key", client=client, url=DIGITALOCEAN_URL, provider="digitalocean"
+    )
+    assert reviewer.review("org/model", "abc", FILES).verdict == "suspicious"
+    assert str(seen[0].url) == "https://inference.do-ai.run/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer do-key"
+    assert json.loads(seen[0].content)["model"] == "some-model"
+
+
+def test_a_refused_digitalocean_key_fails_without_the_key() -> None:
+    client = httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(401)))
+    reviewer = OpenAIReviewer(
+        "m", "secret-do-key", client=client, url=DIGITALOCEAN_URL, provider="digitalocean"
+    )
+    with pytest.raises(ReviewError, match="HTTP 401") as raised:
+        reviewer.review("org/model", "abc", FILES)
+    assert "secret-do-key" not in str(raised.value)
