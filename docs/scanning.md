@@ -146,10 +146,11 @@ safetensors headers across shards. It runs without network access or a GPU.
 Use a matching worker image when upgrading. A missing worker result blocks
 the scan.
 
-| Dense layout | Checks specific to the layout |
+| Layout | Checks specific to the layout |
 | --- | --- |
 | Llama and Mistral | Grouped-query projection widths, head dimensions and gated feed-forward layers |
 | Qwen2 and Qwen3 | Qwen2 projection biases and Qwen3 query and key normalization |
+| Qwen2-MoE and Qwen3-MoE | Which layers have experts, the router, every expert's projections, and the shared expert and its gate in Qwen2-MoE |
 | Gemma and Gemma2 | Explicit attention head widths and Gemma2 feed-forward normalization |
 | BERT | Word, position and token type embeddings, encoder projections and masked language model heads |
 | GPT-2 | Position embeddings, fused attention and transposed Conv1D projection dimensions |
@@ -166,8 +167,11 @@ The worker limits the config to 2 MiB, the tokenizer to 64 MiB and the
 layer count to 4,096. It reports an inapplicable check for other families,
 missing root config or weights, and explicit ModelOpt profiles. It excludes
 `adapter_model.safetensors`. For a supported model type, a declared
-quantization configuration, expert layers or cross-attention requires
-review. Recognized GLM and Qwen MoE and vision variants also require review.
+quantization configuration, expert layers in a dense family or
+cross-attention requires review. Recognized GLM MoE and GLM and Qwen vision
+variants also require review. For Qwen MoE models, a config that declares
+more expert tensors than the files hold fails before any layout is built,
+and experts stacked into one tensor per projection require review.
 For registered Kimi and MiniMax checkpoints, the report identifies the
 specialized layout, such as mixture of experts, latent or hybrid attention,
 or multimodal input. Missing or malformed markers required by a declared
@@ -177,7 +181,7 @@ can also require review.
 | Family | Shapes checked | Review |
 | --- | --- | --- |
 | GLM | `chatglm`, `glm`, `glm4` | GLM MoE and vision model types such as `glm4_moe` and `glm4v` |
-| Qwen | `qwen2`, `qwen3` | Qwen MoE and vision model types such as `qwen3_moe` and `qwen2_vl` |
+| Qwen | `qwen2`, `qwen3`, `qwen2_moe`, `qwen3_moe` | Qwen vision model types such as `qwen2_vl` and `qwen3_vl_moe` |
 | Kimi | None | Every registered model type, including `kimi_k2`, `kimi_linear` and `kimi_vl` |
 | MiniMax | None | Every registered model type, including `minimax_text_01`, `minimax_m1` and `minimax_m2` |
 

@@ -100,8 +100,8 @@ def test_family_tier_comes_from_the_architecture_check() -> None:
 
 def test_family_matrix_is_the_registry() -> None:
     tiers = {r["model_type"]: r["tier"] for r in coverage.family_tiers()}
-    assert tiers["glm4"] == tiers["chatglm"] == tiers["qwen3"] == "checked"
-    assert tiers["qwen3_moe"] == tiers["kimi_k2"] == tiers["minimax_m1"] == "review"
+    assert tiers["glm4"] == tiers["chatglm"] == tiers["qwen3"] == tiers["qwen3_moe"] == "checked"
+    assert tiers["glm4_moe"] == tiers["kimi_k2"] == tiers["minimax_m1"] == "review"
     assert "not_a_family" not in tiers
 
 
