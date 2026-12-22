@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from lazaret_ml import __version__
-from lazaret_ml.bench.corpus import _gguf
+from lazaret_ml.bench.files import _gguf
 from lazaret_ml.bench.metrics import summarise
 from lazaret_ml.formats import onnx_file
 

@@ -17,7 +17,8 @@ results below.
 | `bench matrix` | Generated structural cases in three splits | Header lengths, layouts, shard indices and packed types |
 | `bench quantization` | 20 generated development fixtures | Safetensors headers and explicit scale contracts |
 | `bench formats` | 68 generated GGUF and ONNX cases | Block and tensor sizes, including separate ONNX data files |
-| `bench corpus` and `bench run` | 20 synthetic defect cases and 3 controls | Whether the expected defence held through resolution, scan, template checks and rebuild |
+| `bench all` | A built corpus folder, and six pinned Hub models | The two rows below in one run and one results file |
+| `bench run` | A built corpus folder | Whether the expected defence held through resolution, scan, template checks and rebuild |
 | `bench clean` | Real Hub repositories | Findings, warnings, time and tensor preservation through rebuild |
 | `bench report` | Existing corpus and clean JSON | Markdown tables derived from the recorded runs |
 | `bench compare` | Schema 3 corpus JSON | Per-family detection, coverage and worst recall |
@@ -126,12 +127,17 @@ base. The changed graph must still trigger a lineage warning.
 
 ### Run the gate
 
-Use a configured sandbox and a new scratch directory. The corpus generator
-replaces its target directory. Keep generated samples outside version control.
+Use a configured sandbox and a new scratch directory. The script that builds the
+corpus is not part of this repository or the package. Keep it and the samples it
+writes outside version control.
 
 ```sh
 work=$(mktemp -d)
-lazaret bench corpus "$work/cases"
+python build_corpus.py "$work/cases"
+lazaret bench all "$work/cases" --out "$work/benchmark.json"   # --attacks-only skips the models
+lazaret bench report --all "$work/benchmark.json"
+
+# Or one part at a time:
 lazaret bench run "$work/cases" --out "$work/corpus.json"
 lazaret bench compare "$work/corpus.json" > "$work/comparison.json"
 lazaret bench clean sentence-transformers/all-MiniLM-L6-v2 --out "$work/clean.json"

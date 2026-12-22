@@ -1609,21 +1609,10 @@ def bench_compare(
     _print_json(result)
 
 
-@bench_app.command("corpus")
-def bench_corpus(
-    target: Annotated[Path, typer.Argument(help="Folder to write the corpus into (replaced).")],
-) -> None:
-    """Write the synthetic evaluation corpus: attack samples and clean controls."""
-    from lazaret_ml.bench import corpus
-
-    written = corpus.write(target)
-    typer.echo(f"Wrote {len(written)} samples to {target}")
-
-
 @bench_app.command("run")
 def bench_run(
     ctx: typer.Context,
-    corpus_dir: Annotated[Path, typer.Argument(help="A corpus from `lazaret bench corpus`.")],
+    corpus_dir: Annotated[Path, typer.Argument(help="A built corpus folder.")],
     out: Annotated[Path, typer.Option(help="Results file to write.")] = Path("corpus.json"),
 ) -> None:
     """Run the corpus through steps 1, 3, 4 and 7 in the sandbox and score it."""
@@ -1756,17 +1745,74 @@ def bench_clean(
     typer.echo(f"Results in {out}")
 
 
+@bench_app.command("all")
+def bench_all(
+    ctx: typer.Context,
+    corpus_dir: Annotated[Path, typer.Argument(help="A built corpus folder.")],
+    out: Annotated[Path, typer.Option(help="Results file to write.")] = Path("benchmark.json"),
+    attacks_only: Annotated[
+        bool, typer.Option("--attacks-only", help="Skip the real models from the Hub.")
+    ] = False,
+) -> None:
+    """Run the whole benchmark: the attack corpus, its clean samples and real models."""
+    from lazaret_ml.bench import harness, suite
+
+    settings = _settings(ctx, False)
+    config, secrets = settings.config, settings.secrets
+    sandbox = _sandbox(settings)
+    hub = None if attacks_only else _hub(settings)
+    details = {"review_model": config.review_model, "sandbox_image": config.sandbox.image}
+
+    def save(attacks: dict[str, Any], clean: dict[str, Any] | None) -> dict[str, Any]:
+        results = suite.combine(attacks, clean, details)
+        out.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+        return results
+
+    def show(result: dict[str, Any]) -> None:
+        typer.echo(f"{result['outcome']:8} {result['id']} ({result['seconds']}s)")
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="lazaret-bench-") as temporary:
+            work = Path(temporary)
+            attacks = harness.run_corpus(corpus_dir, config, secrets, sandbox, work / "runs", show)
+            results = save(attacks, None)
+            if hub is not None:
+                clean: dict[str, Any] = {
+                    "kind": "clean",
+                    "lazaret": __version__,
+                    "date": datetime.now(UTC).date().isoformat(),
+                    "models": [],
+                }
+                for name, ref in suite.model_refs():
+                    row = harness.run_clean(ref, config, secrets, hub, sandbox, work / "model")
+                    clean["models"].append({**row, "model": name})
+                    typer.echo(f"{row['outcome']:8} {name} ({row['total_seconds']}s)")
+                    # After each model, so a stopped run keeps what it has.
+                    results = save(attacks, clean)
+    finally:
+        close = getattr(hub, "close", None)
+        if close is not None:
+            close()
+        _close_sandbox(sandbox)
+    typer.echo(suite.markdown(results).split("\nCorpus v")[0])
+    typer.echo(f"Results in {out}")
+
+
 @bench_app.command("report")
 def bench_report(
     corpus_file: Annotated[Path | None, typer.Option("--corpus", help="From `bench run`.")] = None,
     clean_file: Annotated[Path | None, typer.Option("--clean", help="From `bench clean`.")] = None,
+    all_file: Annotated[Path | None, typer.Option("--all", help="From `bench all`.")] = None,
 ) -> None:
     """Print a Markdown report from results files."""
-    from lazaret_ml.bench import harness
+    from lazaret_ml.bench import harness, suite
 
     def read(path: Path | None) -> dict[str, Any] | None:
         return json.loads(path.read_text(encoding="utf-8")) if path else None
 
+    if all_file is not None:
+        typer.echo(suite.markdown(read(all_file) or {}))
+        return
     typer.echo(harness.markdown(read(corpus_file), read(clean_file)))
 
 

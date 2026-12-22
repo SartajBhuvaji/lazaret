@@ -1,0 +1,88 @@
+"""The combined benchmark: its scores, report and pinned models."""
+
+from typing import Any
+
+import pytest
+
+from lazaret_ml.bench import harness, suite
+from lazaret_ml.hub.source import parse_model_ref
+
+
+def results() -> dict[str, Any]:
+    def row(name: str, defence: str, outcome: str, category: str | None) -> dict[str, Any]:
+        found = outcome in ("blocked", "flagged")
+        return {
+            "id": name,
+            "class": "x",
+            "defence": defence,
+            "outcome": outcome,
+            "caught": category == "held" or outcome == "passed",
+            "category": category,
+            "scanners": {},
+            "outcomes": {
+                "detected": found,
+                "blocked_by_finding": outcome == "blocked",
+                "refused": False,
+                "refused_by": [],
+            },
+        }
+
+    rows = [
+        row("a", "block", "blocked", "held"),
+        row("b", "block", "passed", "missed"),
+        row("c", "pass", "passed", None),
+        row("d", "pass", "blocked", None),
+    ]
+    attacks = {
+        "kind": "corpus",
+        "schema": harness.SCHEMA,
+        "lazaret": "1",
+        "corpus_version": 3,
+        "date": "2026-12-22",
+        "samples": rows,
+        "summary": harness.summarise(rows),
+    }
+    model = {
+        "failed": [],
+        "warned": [],
+        "tensors_unchanged": True,
+        "tensors_detail": "",
+        "downloaded_bytes": 1,
+        "total_seconds": 1.0,
+    }
+    clean = {
+        "lazaret": "1",
+        "date": "2026-12-22",
+        "models": [
+            {**model, "model": "o/good", "outcome": "flagged"},
+            {**model, "model": "o/stopped", "outcome": "refused"},
+        ],
+    }
+    return suite.combine(attacks, clean, {})
+
+
+def test_attacks_and_good_models_are_scored_apart() -> None:
+    combined = results()
+    score = combined["scores"]
+    assert score["attacks"] == {"total": 2, "held": 1, "not_held": ["b"]}
+    assert score["good_samples"]["blocked"] == ["d"]
+    assert score["good_models"]["flagged"] == ["o/good"]
+    report = suite.markdown(combined)
+    assert "| Attacks | 2 | 1 stopped as intended |" in report
+    assert "| Good samples | 2 | 1 passed, 0 need sign-off, 1 wrongly stopped |" in report
+    assert "| Good models | 2 | 0 passed, 1 need sign-off, 1 wrongly stopped |" in report
+    assert "Attacks not stopped as intended: b." in report
+
+
+def test_report_without_models_says_so() -> None:
+    combined = results()
+    assert "| Good models | 0 | not run |" in suite.markdown({**combined, "clean": None})
+    with pytest.raises(ValueError):
+        suite.markdown({"kind": "corpus"})
+
+
+def test_models_are_pinned() -> None:
+    for name, address in suite.model_refs():
+        ref = parse_model_ref(address)
+        assert ref.repo_id == name
+        assert ref.revision is not None and len(ref.revision) == 40
