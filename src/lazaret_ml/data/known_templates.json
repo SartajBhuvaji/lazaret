@@ -278,6 +278,26 @@
   "normalized_sha256": "f7cecbee2ea9e462409165d4fa20b37a7b4f34e4ba42cf0525cc8bc8246f74de"
  },
  {
+  "family": "Nemotron",
+  "repo": "nvidia/Llama-3.1-Nemotron-Nano-4B-v1.1",
+  "commit": "d552708a9d575fa8d4a690b988fd870d65279f98",
+  "path": "tokenizer_config.json",
+  "name": "default",
+  "sha256": "d1a798a49b485a92e331708a227abd8f6037cfa701de0999260727b060b81e7e",
+  "normalized_sha256": "44fbed986e9382495fb0ba682b576c0b40de1103fe7f8da1e3fd85a960d6c7ee",
+  "render_sha256": "f86af82691aa767c453e36fd2deaf6d9ce83a92ffc022f51f1a04c2541492496"
+ },
+ {
+  "family": "Nemotron",
+  "repo": "nvidia/Llama-3.1-Nemotron-Nano-8B-v1",
+  "commit": "54641c1611fcff44fa4865626462445e0a153fc7",
+  "path": "tokenizer_config.json",
+  "name": "default",
+  "sha256": "072b9ab45cddddd1c821b7ccb0d4be2b7a2b2070dd927ab14ce731cf09a34300",
+  "normalized_sha256": "6ec5eb4ca7d4add936a76f0a3d9e22c1258d6e64ee12211c9ec8eede3cbd84c9",
+  "render_sha256": "9c95f02bad7f31fc47ccb6b7ce80ebb6c1c5bb0b04b1e1de7b4b770ca2b638a9"
+ },
+ {
   "family": "OLMo",
   "repo": "allenai/OLMo-2-0425-1B-Instruct",
   "commit": "48d788eca847d4d7548f375ad03d3c9312f6139e",
