@@ -160,6 +160,26 @@ def _bert(c: Config, h: int, vocab: int) -> tuple[dict[str, Shape], dict[str, Sh
     return base, block
 
 
+# Old BERT checkpoints (google-bert/bert-base-uncased among them) keep the TensorFlow
+# names of the LayerNorm weight and bias. transformers renames them as it loads.
+_BERT_LEGACY = {"LayerNorm.weight": "LayerNorm.gamma", "LayerNorm.bias": "LayerNorm.beta"}
+
+
+def _bert_stored_names(expected: dict[str, Shape], names: set[str]) -> dict[str, Shape]:
+    """The expected BERT tensors under the names this checkpoint stores them by."""
+    stored: dict[str, Shape] = {}
+    for name, shape in expected.items():
+        for modern, old in _BERT_LEGACY.items():
+            legacy = name.removesuffix(modern) + old
+            if name.endswith(modern) and legacy in names:
+                if name in names:
+                    raise Invalid(f"bert: both {name} and its legacy name {legacy}")
+                name = legacy
+                break
+        stored[name] = shape
+    return stored
+
+
 def _gpt2(c: Config, h: int, vocab: int) -> tuple[dict[str, Shape], dict[str, Shape]]:
     inner = _dim(c, "n_inner") if c.get("n_inner") is not None else 4 * h
     base = {
@@ -296,6 +316,7 @@ def _expected(c: Config, model: str, names: set[str]) -> tuple[dict[str, Shape],
             ):
                 if "cls.predictions." + key in names:
                     expected["cls.predictions." + key] = dims
+        expected = _bert_stored_names(expected, names)
     elif model == "chatglm":
         head = prefix + "output_layer.weight"
         if head in names or not _flag(c, "tie_word_embeddings"):
