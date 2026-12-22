@@ -39,8 +39,6 @@ WEIGHTS = "tiny-random-LlamaForCausalLM.gguf"
 APPROVER = "tester@example.com"
 WARNINGS = {
     "template/gguf-tokenizer",
-    "weight-diff/base",
-    "weight-diff/gguf",
     "gpu-test/machine",
 }
 
@@ -127,9 +125,9 @@ def test_every_step_runs_and_only_expected_warnings_remain(requested: tuple[Laza
     report = lazaret.json("status", run_id)
     steps = {s["id"]: s for s in report["steps"]}
     assert report["source"]["commit"] == COMMIT
-    for step_id in ("resolve", "download", "scan", "rebuild"):
+    for step_id in ("resolve", "download", "scan", "weight-diff", "rebuild"):
         assert steps[step_id]["status"] == "passed", steps[step_id]
-    for step_id in ("template", "weight-diff", "gpu-test"):
+    for step_id in ("template", "gpu-test"):
         assert steps[step_id]["status"] == "warning", steps[step_id]
     rows = lazaret.json("checks", run_id)["checks"]
     failed = [r for r in rows if r["status"] == "failed"]

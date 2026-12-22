@@ -319,9 +319,7 @@ def test_request_shows_warnings(config: Path, fake_hub: FakeHub) -> None:
     assert_exit_matches(result)
     assert "remote-code  warning" in result.stdout
     assert "modeling_custom.py" in result.stdout
-    assert "2 warning(s) need sign-off: resolve/remote-code (0/1), weight-diff/base (0/1)" in (
-        result.stdout
-    )
+    assert "1 warning(s) need sign-off: resolve/remote-code (0/1)" in (result.stdout)
     assert "not applicable: the model card names no base model" in result.stdout
 
 
@@ -337,7 +335,7 @@ def test_required_approvals_come_from_config(config: Path, fake_hub: FakeHub) ->
     fake_hub.info = replace(INFO, files=(*INFO.files, file("modeling_custom.py")))
     fake_hub.small["modeling_custom.py"] = b"import torch\n"
     data = json.loads(run(config, "request", "org/model", "--json").stdout)
-    assert data["blockers"][-1].startswith("2 warning(s) need sign-off: resolve/remote-code (0/2)")
+    assert data["blockers"][-1].startswith("1 warning(s) need sign-off: resolve/remote-code (0/2)")
 
 
 def test_request_records_hub_failure(config: Path, fake_hub: FakeHub) -> None:

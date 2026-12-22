@@ -119,21 +119,25 @@ base is trusted. It uses the base's commit pinned at step 1, downloads its top-l
 same sandboxed download as step 2, and compares every tensor the two share in a second
 container with quarantine read-only. Then `base/` is deleted.
 
+Fine-tuning changes weights, so by default only the `edits` check can warn. Everything
+else the diff finds is a note: the check passes and its detail starts with `note:`. Set
+`weight_diff.warnings: true` to make all of them warnings that need sign-off again. A
+diff that cannot run (setup, download, a crash) is a failure either way.
+
+- `edits`: signs of a targeted edit rather than tuning. A matrix whose change lies mostly
+  in one direction (30% or more, and over 4 times the median of the same matrix
+  elsewhere) is a warning: ROME-style model edits plant a fact or a trigger as a rank-one
+  change to one layer, while a fine-tune spreads its change over many directions. NaN or
+  infinite values are a warning too.
 - `lineage`: most tensors must match the base by name and shape, and the matrices must
-  stay close to it (median cosine similarity 0.9 or more). A model that names a base it was
-  not trained from is a warning.
+  stay close to it (median cosine similarity 0.9 or more). A model far from the base it
+  names is noted.
 - `changes`: a matrix whose change is more than 5 times the median of the same matrix in
-  the other layers is a warning (norms and biases are left out: fine-tunes move some of
-  them a lot). So is a matrix whose change lies mostly in one direction (30% or more,
-  and over 4 times the median of the same matrix elsewhere): ROME-style model edits plant
-  a fact or a trigger as a rank-one change to one layer, while a fine-tune spreads its
-  change over many directions. Tensors not in the base, shape changes other than a
-  resized vocabulary, and NaN or infinite values are warnings too. A changed
-  matrix also warrants review when one direction accounts for at least 50%
-  of its change energy, even if comparable layers are absent. This threshold
-  is a review heuristic. It can flag legitimate low-rank updates.
-- When the diff cannot apply, the step records "not applicable" and why, as a warning that
-  needs sign-off. That covers: no base model named, several (a merge), a base that is
+  the other layers is noted (norms and biases are left out: fine-tunes move some of
+  them a lot). So are tensors not in the base or missing from the model, shape changes
+  other than a resized vocabulary, and a matrix where one direction holds at least 50% of
+  its change even when no comparable layers exist (merged low-rank adapters do this too).
+- When the diff cannot apply, the step notes "not applicable" and why. That covers: no base model named, several (a merge), a base that is
   missing, unreadable or not trusted by policy, pickle weights, PEFT adapters, pre-quantised
   safetensors weights (GPTQ, AWQ and the like), a base that is itself quantised, and
   bases over `weight_diff.max_base_gb` (80 by default). Leaving `base_model` out of a card

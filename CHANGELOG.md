@@ -9,6 +9,16 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 - A `digitalocean` review provider: `review_model: digitalocean/<model>` sends the code review to DigitalOcean serverless inference, which speaks the OpenAI Chat Completions API, with a model access key in `REVIEW_MODEL_API_KEY`.
 
+## [0.100.0] - 2026-12-22
+
+### Fixed
+
+- A weight diff note no longer ends in "needs sign-off". The end-to-end test now expects the weight diff step to pass with notes, and a test file is formatted again; both failed CI after the previous change.
+
+### Changed
+
+- Weight diff findings are notes by default, since fine-tuning changes weights: far from the base, no base named, one layer changed more than the rest, tensors added or missing, and coverage gaps no longer need sign-off. A new `edits` check keeps the signs of a targeted edit as warnings: a matrix change concentrated in one direction unlike the same matrix in other layers (a rank-one edit), and NaN or infinite values. `weight_diff.warnings: true` makes every finding a warning again. A diff that cannot run still fails.
+
 ## [0.99.0] - 2026-12-22
 
 ### Changed
