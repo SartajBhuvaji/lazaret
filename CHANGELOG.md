@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.105.1] - 2026-12-22
+
 ### Changed
 
 - Short, readable notes in safetensors metadata are dropped with a note instead of needing sign-off. Long or unreadable metadata still needs it.
