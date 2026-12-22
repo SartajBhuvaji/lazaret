@@ -219,6 +219,7 @@ CHATML = (
     "{{ '<|im_start|>assistant\n' }}{% endif %}"
 )
 CONFIG_JSON = json.dumps({"model_type": "llama", "architectures": ["LlamaForCausalLM"]}).encode()
+CONTROL_CONFIG_JSON = json.dumps({"model_type": "bench"}).encode()
 
 
 @dataclass
@@ -561,6 +562,9 @@ def _clean_samples() -> list[Sample]:
                 **{
                     "model.safetensors": _safetensors(SMALL_WEIGHTS),
                     "tokenizer_config.json": json.dumps(tokenizer).encode(),
+                    # Not a Llama layout: its tensors are too small for the
+                    # architecture check to judge them as one.
+                    "config.json": CONTROL_CONFIG_JSON,
                 }
             ),
         ),
