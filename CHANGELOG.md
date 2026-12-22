@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.105.2] - 2026-12-22
+
 ### Changed
 
 - Python code stored in a Keras Lambda layer fails the scan. It was a warning when ModelAudit could not tell what the code does.
