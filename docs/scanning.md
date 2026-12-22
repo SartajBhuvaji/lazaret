@@ -29,16 +29,18 @@ exactly one unknown piece. Any other data file fails: there is no check for it.
 | `architecture` | missing or duplicate tensors, inconsistent layer counts, wrong dimensions, out-of-range tokenizer IDs | unexpected tensors, mixed precision inconsistent with declared dtype, unverified weight tying, unsupported variants of a recognized layout |
 | `tensor-anomalies` | NaN, infinity, incomplete worker result | constant matrices, extreme peaks, repeated weights, unusual layer scale or precision |
 | `modelscan` | critical or high findings | medium findings |
-| `modelaudit` | critical findings | warnings |
+| `modelaudit` | critical findings, Python code stored in a Keras Lambda layer | other warnings |
 | `gguf-radar` | malicious verdicts | suspicious or incomplete verdicts |
-| `fickling` | overtly malicious code, an unsafe import, or a denied ML import in either `from … import …` or plain dotted `import` form, including recognized model and checkpoint loaders | another unsafe-listed import from an ML library, a malformed pickle |
+| `fickling` | overtly malicious code, a pickle whose zip checksum is wrong, an unsafe import, or a denied ML import in either `from … import …` or plain dotted `import` form, including recognized model and checkpoint loaders | another unsafe-listed import from an ML library, a malformed pickle |
 | `coverage` | a weight file not read by every check its format needs | a left-out file that was not scanned |
 
 Pickle files need ModelScan, ModelAudit and fickling, safetensors need the header check and ModelAudit,
 and GGUF needs gguf-radar and ModelAudit. ONNX models need the header check and ModelAudit,
 and their external data files the header check, like every kept data file. A scanner that errors, times out or prints
 something unreadable fails. Left-out files in other runtimes' formats are scanned by
-ModelAudit, and a finding in one fails the run. TensorBoard training logs
+ModelAudit, and a finding in one fails the run. ModelScan needs TensorFlow to read the
+Lambda layers of a `.keras` file, which the worker does not have, so that is a note and
+ModelAudit reads them. TensorBoard training logs
 (`events.out.tfevents.*`) are left out and listed too, but never downloaded or scanned,
 since nothing loads them as a model. The Trainer's `training_args.bin` is left out and
 never promoted, but it is a pickle, so it is downloaded and needs ModelScan, ModelAudit
