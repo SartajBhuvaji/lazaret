@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.105.0] - 2026-12-22
+
 ### Added
 
 - The architecture check covers Qwen2-MoE and Qwen3-MoE text models: the router, every expert, the shared expert, and which layers are sparse or dense. These models no longer need sign-off for this check when every shape matches. Quantized, multimodal and stacked-expert variants still need review.
