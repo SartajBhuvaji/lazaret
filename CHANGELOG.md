@@ -5,6 +5,14 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- A scan finding of a value far above its tensor's RMS becomes a note, not a warning that needs sign-off, when the weight diff shows the named base already has it. That requires all of these: lineage passed, the base has its largest value at the same element, the base's ratio is already at least 90% of the limit, and the fine-tune raised it by no more than 25%. The weight diff lists them in a new `inherited` check, and the signed manifest lists their identities so a rescan does not raise them again.
+
+### Fixed
+
+- The weight diff compared the safetensors weights of a model that also has ONNX exports against the last ONNX model's tensors instead of its own.
+
 ## [0.98.0] - 2026-12-21
 
 ### Added

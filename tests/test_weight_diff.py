@@ -12,8 +12,9 @@ from fakes import COMMIT, CONFIG, INFO, FakeHub, FakeSandbox, git_blob, trust_ba
 from lazaret_ml.config import Secrets
 from lazaret_ml.hub.client import HubError, RepoFile
 from lazaret_ml.hub.source import parse_model_ref
-from lazaret_ml.runs import PinnedFile, RunState, Status, new_run
-from lazaret_ml.steps.weight_diff import changes, lineage, role, run_weight_diff
+from lazaret_ml.runs import Check, PinnedFile, Reason, RunState, Status, new_run
+from lazaret_ml.steps.weight_diff import _inherited, changes, lineage, role, run_weight_diff
+from lazaret_ml.tensor_findings import PEAK_LIMIT, TensorFinding
 from lazaret_ml.worker import weightdiff
 from weightfiles import safetensors
 
@@ -788,3 +789,137 @@ def test_a_chatglm_candidate_against_a_chatglm_base_keeps_its_names(tmp_path: Pa
         tmp_path / "c", ["m.safetensors"], tmp_path / "b", ["m.safetensors"]
     )
     assert list(result["tensors"]) == ["transformer.encoder.layers.0.mlp.dense_4h_to_h.weight"]
+
+
+# -- peaks the base already has ----------------------------------------------------------
+
+
+def peak_ratio(values: np.ndarray[Any, Any]) -> float:
+    as_f32 = values.astype("<f4").astype(np.float64)
+    return float(np.abs(as_f32).max() / np.sqrt(np.mean(as_f32 * as_f32)))
+
+
+def with_outlier(values: np.ndarray[Any, Any], at: tuple[int, int], value: float) -> Any:
+    out = values.copy()
+    out[at] = value
+    return out
+
+
+def flag_peaks(run: RunState, model: dict[str, np.ndarray[Any, Any]], names: list[str]) -> None:
+    """The scan step as it would have finished: a tensor warning per named tensor."""
+    found = [
+        TensorFinding(
+            path="model.safetensors",
+            tensor=name,
+            code="peak_rms",
+            severity="warning",
+            observed=peak_ratio(model[name]),
+            threshold=float(PEAK_LIMIT),
+        )
+        for name in names
+    ]
+    lines = [f.message() for f in found]
+    scan = run.step("scan")
+    scan.checks = [
+        Check(
+            name="tensor-anomalies",
+            status=Status.WARNING,
+            detail="13 tensor(s) checked, 0 skipped, " + "; ".join(lines),
+            items=lines,
+            tensor_findings=found,
+            findings=[f"id-{i}" for i in range(len(found))],
+            reason=Reason.FINDING,
+        )
+    ]
+    scan.finish()
+
+
+def peaked_models(
+    inherited: bool,
+) -> tuple[dict[str, np.ndarray[Any, Any]], dict[str, np.ndarray[Any, Any]]]:
+    rng = np.random.default_rng(11)
+    base = layers()
+    big = rng.normal(size=(80, 80))
+    base["model.layers.2.self_attn.q_proj.weight"] = (
+        with_outlier(big, (17, 5), 114.0) if inherited else big
+    )
+    base["model.layers.3.self_attn.q_proj.weight"] = rng.normal(size=(80, 80))
+    candidate = tuned(base)
+    name = "model.layers.2.self_attn.q_proj.weight"
+    candidate[name] = with_outlier(candidate[name], (17, 5), 116.0)
+    return base, candidate
+
+
+def test_a_peak_the_base_already_has_becomes_a_note(tmp_path: Path) -> None:
+    base, candidate = peaked_models(inherited=True)
+    run, hub, sandbox = setup(tmp_path, candidate, base)
+    name = "model.layers.2.self_attn.q_proj.weight"
+    flag_peaks(run, candidate, [name])
+    assert peak_ratio(base[name]) >= 0.9 * PEAK_LIMIT
+    found = diff(tmp_path, run, hub, sandbox)
+    job = next(j for j in sandbox.jobs if j["task"] == "weight-diff")
+    assert job["peaks"] == [name]
+    check = run.step("scan").checks[0]
+    assert check.status is Status.PASSED, check.detail
+    assert check.inherited == ["id-0"]
+    assert check.findings == [] and check.tensor_findings == []
+    assert (
+        check.detail == f"13 tensor(s) checked, 0 skipped; 1 peak(s) inherited from {BASE} (notes)"
+    )
+    assert run.step("scan").status is Status.PASSED
+    assert found["inherited"][0] is Status.PASSED
+    assert "at the same element" in found["inherited"][1]
+
+
+def test_a_peak_only_the_fine_tune_has_stays_a_warning(tmp_path: Path) -> None:
+    base, candidate = peaked_models(inherited=False)
+    run, hub, sandbox = setup(tmp_path, candidate, base)
+    flag_peaks(run, candidate, ["model.layers.2.self_attn.q_proj.weight"])
+    found = diff(tmp_path, run, hub, sandbox)
+    check = run.step("scan").checks[0]
+    assert check.status is Status.WARNING
+    assert check.inherited == [] and check.findings == ["id-0"]
+    assert "inherited" not in found
+
+
+def test_only_the_inherited_peak_is_taken_out(tmp_path: Path) -> None:
+    base, candidate = peaked_models(inherited=True)
+    planted = "model.layers.3.self_attn.q_proj.weight"
+    candidate[planted] = with_outlier(candidate[planted], (40, 2), 120.0)
+    run, hub, sandbox = setup(tmp_path, candidate, base)
+    flag_peaks(run, candidate, ["model.layers.2.self_attn.q_proj.weight", planted])
+    diff(tmp_path, run, hub, sandbox)
+    check = run.step("scan").checks[0]
+    assert check.status is Status.WARNING
+    assert check.inherited == ["id-0"] and check.findings == ["id-1"]
+    assert [f.tensor for f in check.tensor_findings] == [planted]
+    assert check.detail.endswith(f"; 1 peak(s) inherited from {BASE} (notes)")
+    assert planted in check.detail
+
+
+@pytest.mark.parametrize(
+    ("pair", "observed", "inherited"),
+    [
+        ([65.5, 4613, 63.7, 4613], 65.5, True),  # the Qwen2.5-0.5B-Instruct case
+        ([65.5, 4613, 63.7, 4614], 65.5, False),  # the base peaks elsewhere
+        ([65.5, 4613, 57.0, 4613], 65.5, False),  # the base is well under the limit
+        ([90.0, 4613, 64.0, 4613], 90.0, False),  # the fine-tune grew it too much
+        ([65.5, 4613, 63.7, 4613], 70.0, False),  # not the tensor the scan measured
+        (["65.5", 4613, 63.7, 4613], 65.5, False),
+        ([65.5, 4613, 63.7], 65.5, False),
+    ],
+)
+def test_what_counts_as_inherited(pair: Any, observed: float, inherited: bool) -> None:
+    assert (_inherited(pair, observed) is not None) is inherited
+
+
+def test_a_failed_lineage_inherits_nothing(tmp_path: Path) -> None:
+    base, _ = peaked_models(inherited=True)
+    unrelated = {n: np.random.default_rng(3).normal(size=v.shape) for n, v in base.items()}
+    name = "model.layers.2.self_attn.q_proj.weight"
+    unrelated[name] = with_outlier(unrelated[name], (17, 5), 116.0)
+    run, hub, sandbox = setup(tmp_path, unrelated, base)
+    flag_peaks(run, unrelated, [name])
+    found = diff(tmp_path, run, hub, sandbox)
+    assert found["lineage"][0] is Status.WARNING
+    assert run.step("scan").checks[0].status is Status.WARNING

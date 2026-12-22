@@ -457,3 +457,12 @@ def test_a_revocation_holds_after_later_rescans(
     )
     [found] = [c for c in checked.checks if c.name == "status"]
     assert found.status is Status.FAILED and "leaks data" in found.detail
+
+
+def test_inherited_findings_count_as_covered(tmp_path: Path) -> None:
+    # The weight diff showed the base already had these: notes at promotion. A rescan has
+    # no base, so it raises them again; they must not go back for review.
+    manifest = tmp_path / "lazaret.cdx.json"
+    properties = [{"name": "lazaret:inherited:findings", "value": "dd ee"}]
+    manifest.write_text(json.dumps({"properties": properties}), encoding="utf-8")
+    assert signed_off_findings(manifest) == {"dd", "ee"}

@@ -218,6 +218,13 @@ def build(
                 + f": {approval.reason}",
             )
         )
+    # Findings the weight diff showed the named base already has: notes at the gate, and
+    # covered like a sign-off when a rescan raises them again without the base.
+    inherited = sorted(
+        {finding for step in run.steps for check in step.checks for finding in check.inherited}
+    )
+    if inherited:
+        properties.append(_prop("inherited:findings", " ".join(inherited)))
     for template in run.templates:
         properties.append(
             _prop(

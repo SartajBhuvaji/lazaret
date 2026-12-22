@@ -423,6 +423,7 @@ class FakeSandbox:
                     job.get("onnx"),
                     job.get("external"),
                     job.get("gguf"),
+                    job.get("peaks"),
                 ),
             }
             events = [Event("start", "w" * 64, "python")]
