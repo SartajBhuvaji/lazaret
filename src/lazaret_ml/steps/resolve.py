@@ -62,7 +62,7 @@ import fnmatch
 import json
 import re
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
@@ -246,6 +246,9 @@ def resolve_metadata(
         step.finish()
         return None
 
+    named = config.weight_diff.bases.get(run.source.repo_id)
+    if named:
+        info = replace(info, base_models=(named,))
     commit = _check_commit(run.source.repo_id, run.source.requested_revision, info)
     record("commit", commit)
     if commit.status is not Status.FAILED:

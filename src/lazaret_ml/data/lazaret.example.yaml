@@ -50,8 +50,15 @@ scan:
 
 weight_diff:
   # Step 5 downloads the base model a fine-tune names. Bases larger than this are not
-  # downloaded, and the diff is "not applicable": a warning that needs sign-off.
+  # downloaded, and the diff is "not applicable" (a note).
   max_base_gb: 80
+  # What the diff finds is a note, except signs of a targeted edit. true makes every
+  # finding a warning that needs sign-off.
+  warnings: false
+  # The base of a model whose card does not name it, such as a distilled model that
+  # names it only in its README. It replaces the card's base_model.
+  bases: {}
+  #   deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B: Qwen/Qwen2.5-Math-1.5B
 
 gpu_test:
   # Step 6: none (wait; run `lazaret gpu-test <run-id>` later), local, digitalocean,

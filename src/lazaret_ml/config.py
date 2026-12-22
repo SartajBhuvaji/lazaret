@@ -197,6 +197,10 @@ class WeightDiffConfig(_Strict):
     # to compare with) is a note by default: fine-tuning changes weights. True makes those
     # warnings that need sign-off again. A diff that cannot run is a failure either way.
     warnings: bool = False
+    # The base of a model whose card does not name it in base_model (a distilled model that
+    # names it only in its README, say): model repo -> base repo. It replaces the card,
+    # and the base is pinned and checked against the policy like one the card names.
+    bases: dict[str, str] = Field(default_factory=dict)
 
 
 # Serving images for the GPU test, pinned by digest (checked against the registry).
