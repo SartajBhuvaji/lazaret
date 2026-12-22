@@ -986,3 +986,11 @@ def test_inherited_peaks_still_need_lineage_when_findings_are_notes(tmp_path: Pa
     found = diff(tmp_path, run, hub, sandbox, CONFIG)
     assert found["lineage"][1].startswith("note: not derived")
     assert run.step("scan").checks[0].status is Status.WARNING
+
+
+def test_a_note_does_not_ask_for_sign_off(tmp_path: Path) -> None:
+    run, hub, sandbox = setup(tmp_path, layers(), None, base_models=())
+    found = diff(tmp_path, run, hub, sandbox, CONFIG)
+    assert "sign-off" not in found["base"][1]
+    warned = diff(tmp_path / "w", *setup(tmp_path / "w", layers(), None, base_models=()))
+    assert warned["base"][1].endswith("; needs sign-off")

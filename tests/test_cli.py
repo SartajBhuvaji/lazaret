@@ -319,9 +319,7 @@ def test_request_shows_warnings(config: Path, fake_hub: FakeHub) -> None:
     assert_exit_matches(result)
     assert "remote-code  warning" in result.stdout
     assert "modeling_custom.py" in result.stdout
-    assert "1 warning(s) need sign-off: resolve/remote-code (0/1)" in (
-        result.stdout
-    )
+    assert "1 warning(s) need sign-off: resolve/remote-code (0/1)" in (result.stdout)
     assert "not applicable: the model card names no base model" in result.stdout
 
 
