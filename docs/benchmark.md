@@ -17,7 +17,7 @@ results below.
 | `bench matrix` | Generated structural cases in three splits | Header lengths, layouts, shard indices and packed types |
 | `bench quantization` | 20 generated development fixtures | Safetensors headers and explicit scale contracts |
 | `bench formats` | 68 generated GGUF and ONNX cases | Block and tensor sizes, including separate ONNX data files |
-| `bench all` | A built corpus folder, and six pinned Hub models | The two rows below in one run and one results file |
+| `bench all` | A built corpus folder, and 27 pinned Hub models | The two rows below in one run and one results file |
 | `bench run` | A built corpus folder | Whether the expected defence held through resolution, scan, template checks and rebuild |
 | `bench clean` | Real Hub repositories | Findings, warnings, time and tensor preservation through rebuild |
 | `bench report` | Existing corpus and clean JSON | Markdown tables derived from the recorded runs |
