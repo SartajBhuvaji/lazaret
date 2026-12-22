@@ -69,8 +69,14 @@ def test_attacks_and_good_models_are_scored_apart() -> None:
     assert score["good_models"]["flagged"] == ["o/good"]
     report = suite.markdown(combined)
     assert "| Attacks | 2 | 1 stopped as intended |" in report
-    assert "| Good samples | 2 | 1 passed, 0 need sign-off, 1 wrongly stopped |" in report
-    assert "| Good models | 2 | 0 passed, 1 need sign-off, 1 wrongly stopped |" in report
+    assert (
+        "| Good samples | 2 | 1 passed, 0 need sign-off, 1 wrongly blocked, 0 refused without a finding |"
+        in report
+    )
+    assert (
+        "| Good models | 2 | 0 passed, 1 need sign-off, 0 wrongly blocked, 1 refused without a finding |"
+        in report
+    )
     assert "Attacks not stopped as intended: b." in report
 
 
@@ -79,6 +85,12 @@ def test_report_without_models_says_so() -> None:
     assert "| Good models | 0 | not run |" in suite.markdown({**combined, "clean": None})
     with pytest.raises(ValueError):
         suite.markdown({"kind": "corpus"})
+
+
+def test_each_model_is_there_for_its_own_reason() -> None:
+    for column in (0, 1, 2):
+        values = [row[column] for row in suite.MODELS]
+        assert len(set(values)) == len(values) == 27
 
 
 def test_models_are_pinned() -> None:

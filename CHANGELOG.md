@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `bench all` checks 27 pinned Hub models instead of six. Each is there for a layout, format or packaging the others do not have. The report counts a good model refused without a finding apart from one blocked by a finding.
+
 ### Fixed
 
 - The architecture check accepts BERT checkpoints that store LayerNorm tensors under their old names, `gamma` and `beta`, such as `google-bert/bert-base-uncased`. Shapes are checked as before, and a file with both names for one tensor fails.
