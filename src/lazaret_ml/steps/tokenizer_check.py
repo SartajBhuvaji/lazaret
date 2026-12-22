@@ -18,7 +18,9 @@ the uploader chose it, so it could carry the same changes.
   token; one id given to two different tokens across the files; a special token that is
   in no vocabulary; tokens of the base that are gone; merges or tokenizer settings that
   differ from the base; an opaque tokenizer file that differs from the base's.
-- Notes: tokens added on top of the base, and special tokens that changed.
+  Special tokens that changed, except as below.
+- Notes: tokens added on top of the base, and an end or padding token moved to a token
+  the base already has under the same id (what a chat fine-tune usually does).
 
 A base that cannot be read because of setup (Hub unreachable, no access) fails the check.
 
@@ -320,14 +322,38 @@ def judge(tok: Tokenizer, base: Tokenizer | None, base_name: str = "") -> Findin
     new = [repr(t) for t in tok.ids if t not in base.ids]
     if new:
         out.notes.append(f"{where}{len(new)} token(s) added: {_examples(new)}")
-    specials = [
-        f"{k} {base.specials.get(k)!r}->{tok.specials.get(k)!r}"
-        for k in sorted(base.specials.keys() | tok.specials.keys())
-        if base.specials.get(k) != tok.specials.get(k)
-    ]
+    specials: list[str] = []
+    routine: list[str] = []
+    for k in sorted(base.specials.keys() | tok.specials.keys()):
+        before, after = base.specials.get(k), tok.specials.get(k)
+        if before == after:
+            continue
+        line = f"{k} {before!r}->{after!r}"
+        (routine if _routine_special(k, after, tok, base) else specials).append(line)
     if specials:
         out.warns.append(f"{where}special tokens changed: {_examples(specials)}")
+    if routine:
+        out.notes.append(
+            f"{where}end or padding token changed to one the base already has, at the same "
+            f"id (usual for a chat model): {_examples(routine)}"
+        )
     return out
+
+
+# Special tokens an instruct or chat fine-tune usually repoints: the end of a turn becomes
+# the end of generation, and padding follows.
+ROUTINE_SPECIALS = frozenset({"eos_token", "pad_token"})
+
+
+def _routine_special(key: str, token: str | None, tok: Tokenizer, base: Tokenizer) -> bool:
+    """An end or padding token moved to a token the base vocabulary already has under the
+    same id. A new token, or one under another id, stays a warning."""
+    return (
+        key in ROUTINE_SPECIALS
+        and token is not None
+        and token in base.ids
+        and tok.ids.get(token, base.ids[token]) == base.ids[token]
+    )
 
 
 def _base_candidates(run: RunState) -> list[tuple[str, str]]:
