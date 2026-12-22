@@ -1,8 +1,9 @@
-"""Compare dense Transformer dimensions with safetensors metadata in the worker."""
+"""Compare Transformer dimensions with safetensors metadata in the worker."""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,8 @@ FAMILIES = {
     "mistral": "Mistral",
     "qwen2": "Qwen2",
     "qwen3": "Qwen3",
+    "qwen2_moe": "Qwen2Moe",
+    "qwen3_moe": "Qwen3Moe",
     "gemma": "Gemma",
     "gemma2": "Gemma2",
     "bert": "Bert",
@@ -26,8 +29,6 @@ REVIEW_FAMILIES = {
     "glm4_moe_lite": "Glm4MoeLite",
     "glm4v": "Glm4v",
     "glm4v_moe": "Glm4vMoe",
-    "qwen2_moe": "Qwen2Moe",
-    "qwen3_moe": "Qwen3Moe",
     "qwen2_vl": "Qwen2VL",
     "qwen2_5_vl": "Qwen2_5_VL",
     "qwen3_vl": "Qwen3VL",
@@ -63,6 +64,9 @@ NESTED_LAYOUTS = {
     "minimax_m3_vl": "minimax_m3_vl",
     "minimax_m2_mini_vl": "minimax_m3_vl",
 }
+EXPERT_FAMILIES = {"qwen2_moe", "qwen3_moe"}
+# Layouts where one tensor holds every expert, such as MLX exports.
+STACKED_EXPERTS = re.compile(r"\.mlp\.(?:switch_mlp|experts\.[a-z_]+)(?:\.|$)")
 MAX_LAYERS = 4096
 MAX_CONFIG = 2 * 1024 * 1024
 Shape = tuple[int, ...]
@@ -127,6 +131,56 @@ def _decoder(c: Config, model: str, h: int, heads: int) -> dict[str, Shape]:
         if mlp_bias:
             block[f"mlp.{proj}_proj.bias"] = (out,)
     return block
+
+
+def _sparse_layers(c: Config, layers: int) -> set[int]:
+    """The layers with experts, by the rule in the transformers decoder layer."""
+    step = _dim(c, "decoder_sparse_step", 1)
+    dense = c.get("mlp_only_layers")
+    if dense is None:
+        dense = []
+    if not isinstance(dense, list) or any(type(i) is not int or not 0 <= i < layers for i in dense):
+        raise Invalid("invalid mlp_only_layers")
+    return set(range(step - 1, layers, step)) - set(dense)
+
+
+def _qwen_moe(
+    c: Config, model: str, h: int, heads: int, sparse_layers: int, present: int
+) -> tuple[dict[str, Shape], dict[str, Shape]]:
+    """The tensors of a dense layer and of a layer with experts."""
+    experts = _dim(c, "num_experts")
+    if _dim(c, "num_experts_per_tok") > experts:
+        raise Invalid("num_experts_per_tok exceeds num_experts")
+    # Checked before any name is built, so a config cannot ask for more than the files hold.
+    declared = 3 * experts * sparse_layers
+    if declared > present:
+        raise Invalid(f"config declares {declared} expert tensors, the files hold {present} in all")
+    _dim(c, "num_key_value_heads")
+    # These layouts have no MLP bias. Qwen2-MoE sets its attention bias with qkv_bias only.
+    plain = c | {"mlp_bias": False}
+    if model == "qwen3_moe":
+        dense = _decoder(plain, "qwen3", h, heads)
+    else:
+        if _attention_widths(c, h, heads)[1] * heads != h:
+            raise Invalid("head_dim times num_attention_heads must equal hidden_size")
+        attention = "qwen2" if _flag(c, "qkv_bias", True) else "llama"
+        dense = _decoder(plain | {"attention_bias": False}, attention, h, heads)
+    sparse = {key: shape for key, shape in dense.items() if not key.startswith("mlp.")}
+    sparse["mlp.gate.weight"] = (experts, h)
+
+    def mlp(name: str, inner: int) -> None:
+        for proj in ("gate", "up", "down"):
+            shape = (h, inner) if proj == "down" else (inner, h)
+            sparse[f"mlp.{name}.{proj}_proj.weight"] = shape
+
+    if model == "qwen2_moe":
+        mlp("shared_expert", _dim(c, "shared_expert_intermediate_size"))
+        sparse["mlp.shared_expert_gate.weight"] = (1, h)
+    if sparse_layers:
+        inner = _dim(c, "moe_intermediate_size")
+        for i in range(experts):
+            mlp(f"experts.{i}", inner)
+    return dense, sparse
 
 
 def _biased(shapes: dict[str, Shape], *, transposed: bool = False) -> dict[str, Shape]:
@@ -262,6 +316,8 @@ def _expected(c: Config, model: str, names: set[str]) -> tuple[dict[str, Shape],
     if layers > MAX_LAYERS:
         raise Invalid(f"layer count exceeds {MAX_LAYERS}")
     vocab = _vocab(c, model)
+    experts: dict[str, Shape] = {}
+    sparse: set[int] = set()
     if (gpt or model == "bert") and h % heads:
         raise Invalid("hidden width must be divisible by attention head count")
     if model == "bert":
@@ -276,14 +332,18 @@ def _expected(c: Config, model: str, names: set[str]) -> tuple[dict[str, Shape],
     else:
         prefix, stack = "model.", "layers."
         base = {"embed_tokens.weight": (vocab, h), "norm.weight": (h,)}
-        block = (
-            _glm(c, model, h, heads) if model in {"glm", "glm4"} else _decoder(c, model, h, heads)
-        )
+        if model in EXPERT_FAMILIES:
+            sparse = _sparse_layers(c, layers)
+            block, experts = _qwen_moe(c, model, h, heads, len(sparse), len(names))
+        elif model in {"glm", "glm4"}:
+            block = _glm(c, model, h, heads)
+        else:
+            block = _decoder(c, model, h, heads)
     if not any(n.startswith(prefix) for n in names):
         prefix = ""
     expected = {prefix + name: shape for name, shape in base.items()}
     for i in range(layers):
-        for key, shape in block.items():
+        for key, shape in (experts if i in sparse else block).items():
             expected[f"{prefix}{stack}{i}.{key}"] = shape
     pattern = re.compile(re.escape(prefix + stack) + r"([0-9]+)\.")
     for name in names:
@@ -331,6 +391,14 @@ def _expected(c: Config, model: str, names: set[str]) -> tuple[dict[str, Shape],
         ):
             expected["lm_head.weight"] = (vocab, h)
     return expected, layers
+
+
+def _stacked_experts(names: Iterable[str]) -> bool:
+    """Experts saved as one tensor per projection, with none saved on its own."""
+    names = list(names)
+    return any(STACKED_EXPERTS.search(n) for n in names) and not any(
+        re.search(r"\.mlp\.experts\.[0-9]", n) for n in names
+    )
 
 
 def _causal(c: Config) -> bool:
@@ -530,7 +598,12 @@ def validate(root: Path, files: list[str], *, tokenizer: bool = False) -> dict[s
             raise Invalid("architectures conflicts with model_type")
         if (
             c.get("quantization_config") is not None
-            or any(c.get(key) for key in ("num_local_experts", "num_experts", "n_routed_experts"))
+            or any(c.get(key) for key in ("num_local_experts", "n_routed_experts"))
+            or (model not in EXPERT_FAMILIES and c.get("num_experts"))
+            or (
+                model in EXPERT_FAMILIES
+                and any(c.get(k) is not None for k in ("quantization", "compression_config"))
+            )
             or c.get("add_cross_attention")
             or c.get("vision_config") is not None
             or (
@@ -550,6 +623,11 @@ def validate(root: Path, files: list[str], *, tokenizer: bool = False) -> dict[s
                 "detail": f"{model}: architecture check does not cover this variant",
             }
         weights = _read(root, files)
+        if model in EXPERT_FAMILIES and _stacked_experts(weights):
+            return {
+                "status": "review",
+                "detail": f"{model}: architecture check does not cover stacked expert tensors",
+            }
         expected, layers = _expected(c, model, set(weights))
         dtype = c.get("dtype") or c.get("torch_dtype")
         declared = {"float16": "F16", "float32": "F32", "bfloat16": "BF16", "float64": "F64"}.get(

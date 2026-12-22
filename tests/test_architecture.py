@@ -236,7 +236,7 @@ def test_chatglm_head_and_tokenizer_use_padded_vocab(tmp_path: Path) -> None:
         {"model_type": "chatglm", "ffn_hidden_size": 6, "pre_seq_len": 32},
         {"model_type": "glm4_moe", "n_routed_experts": 160},
         {"model_type": "glm4", "n_routed_experts": 160},
-        {"model_type": "qwen3_moe", "num_experts": 128},
+        {"model_type": "qwen3_vl_moe", "num_experts": 128},
         {"model_type": "qwen3", "num_experts": 128},
         {"model_type": "qwen2_vl", "vision_config": {}},
         {"architectures": ["ChatGLMModel"]},
@@ -335,6 +335,232 @@ def test_invalid_specialized_markers_fail(
     (tmp_path / "config.json").write_text(json.dumps(config))
     result = architecture.validate(tmp_path, [])
     assert result["status"] == "invalid" and field in result["detail"]
+
+
+def moe_example(model: str) -> tuple[dict[str, Any], Layout]:
+    """Three layers of width 4 with three experts. The first layer is dense."""
+    c: dict[str, Any] = dict(
+        model_type=model,
+        architectures=["Qwen2MoeForCausalLM" if model == "qwen2_moe" else "Qwen3MoeForCausalLM"],
+        vocab_size=8,
+        hidden_size=4,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        num_hidden_layers=3,
+        intermediate_size=6,
+        moe_intermediate_size=5,
+        num_experts=3,
+        num_experts_per_tok=2,
+        decoder_sparse_step=1,
+        mlp_only_layers=[0],
+        tie_word_embeddings=False,
+    )
+    w: Layout = {
+        "model.embed_tokens.weight": [8, 4],
+        "model.norm.weight": [4],
+        "lm_head.weight": [8, 4],
+    }
+
+    def mlp(name: str, inner: int) -> None:
+        w[name + ".gate_proj.weight"] = [inner, 4]
+        w[name + ".up_proj.weight"] = [inner, 4]
+        w[name + ".down_proj.weight"] = [4, inner]
+
+    dim = 2
+    if model == "qwen2_moe":
+        c["shared_expert_intermediate_size"] = 7
+    else:
+        dim = c["head_dim"] = 3
+        c["attention_bias"] = False
+    for i in range(3):
+        prefix = f"model.layers.{i}."
+        w[prefix + "input_layernorm.weight"] = [4]
+        w[prefix + "post_attention_layernorm.weight"] = [4]
+        w[prefix + "self_attn.o_proj.weight"] = [4, 2 * dim]
+        for key, width in (("q", 2 * dim), ("k", dim), ("v", dim)):
+            w[prefix + f"self_attn.{key}_proj.weight"] = [width, 4]
+            if model == "qwen2_moe":
+                w[prefix + f"self_attn.{key}_proj.bias"] = [width]
+        if model == "qwen3_moe":
+            w[prefix + "self_attn.q_norm.weight"] = [dim]
+            w[prefix + "self_attn.k_norm.weight"] = [dim]
+        if i == 0:
+            mlp(prefix + "mlp", 6)
+            continue
+        w[prefix + "mlp.gate.weight"] = [3, 4]
+        for expert in range(3):
+            mlp(prefix + f"mlp.experts.{expert}", 5)
+        if model == "qwen2_moe":
+            mlp(prefix + "mlp.shared_expert", 7)
+            w[prefix + "mlp.shared_expert_gate.weight"] = [1, 4]
+    return c, w
+
+
+def outcome(root: Path, c: dict[str, Any], w: Layout) -> tuple[str, str]:
+    result = architecture.validate(root, write(root, c, w))
+    return result["status"], result["detail"]
+
+
+MOE = pytest.mark.parametrize("model", ["qwen2_moe", "qwen3_moe"])
+
+
+@MOE
+def test_moe_layout_passes(tmp_path: Path, model: str) -> None:
+    c, w = moe_example(model)
+    status, detail = outcome(tmp_path, c, w)
+    assert status == "checked", detail
+    assert f"3 layers, {len(w)} tensor shapes" in detail
+    del w["lm_head.weight"]
+    assert outcome(tmp_path, c, w)[0] == "invalid"
+    assert outcome(tmp_path, c | {"tie_word_embeddings": True}, w)[0] == "checked"
+
+
+@MOE
+@pytest.mark.parametrize(
+    ("key", "shape"),
+    [
+        ("model.layers.2.mlp.experts.2.down_proj.weight", None),
+        ("model.layers.1.mlp.experts.0.up_proj.weight", [6, 4]),
+        ("model.layers.1.mlp.gate.weight", None),
+        ("model.layers.1.mlp.gate.weight", [4, 4]),
+        ("model.layers.0.mlp.gate_proj.weight", [5, 4]),
+        ("model.layers.1.self_attn.k_proj.weight", [4, 4]),
+    ],
+)
+def test_moe_missing_or_misshapen_tensor(
+    tmp_path: Path, model: str, key: str, shape: list[int] | None
+) -> None:
+    c, w = moe_example(model)
+    if shape is None:
+        del w[key]
+    else:
+        w[key] = shape
+    status, detail = outcome(tmp_path, c, w)
+    assert status == "invalid" and key in detail
+
+
+@pytest.mark.parametrize(
+    ("key", "shape"),
+    [
+        ("mlp.shared_expert.up_proj.weight", [5, 4]),
+        ("mlp.shared_expert.down_proj.weight", None),
+        ("mlp.shared_expert_gate.weight", [3, 4]),
+        ("mlp.shared_expert_gate.weight", None),
+    ],
+)
+def test_qwen2_moe_shared_expert(tmp_path: Path, key: str, shape: list[int] | None) -> None:
+    c, w = moe_example("qwen2_moe")
+    key = "model.layers.2." + key
+    del w[key]
+    if shape:
+        w[key] = shape
+    status, detail = outcome(tmp_path, c, w)
+    assert status == "invalid" and key in detail
+
+
+@MOE
+def test_moe_sparse_and_dense_layers(tmp_path: Path, model: str) -> None:
+    c, w = moe_example(model)
+    # Every second layer is sparse: layer 1 only. Layer 2 then has to be dense.
+    step = c | {"decoder_sparse_step": 2, "mlp_only_layers": []}
+    status, detail = outcome(tmp_path, step, w)
+    assert status == "invalid" and "model.layers.2.mlp.gate_proj.weight" in detail
+    mixed = {k: v for k, v in w.items() if not k.startswith("model.layers.2.mlp.")}
+    for name in ("gate_proj", "up_proj", "down_proj"):
+        mixed[f"model.layers.2.mlp.{name}.weight"] = w[f"model.layers.0.mlp.{name}.weight"]
+    assert outcome(tmp_path, step, mixed)[0] == "checked"
+    assert outcome(tmp_path, c | {"mlp_only_layers": [0, 2]}, mixed)[0] == "checked"
+    # With no exceptions listed, the dense first layer is missing its experts.
+    assert outcome(tmp_path, c | {"mlp_only_layers": None}, w)[0] == "invalid"
+
+
+@MOE
+def test_moe_extra_tensors_need_review(tmp_path: Path, model: str) -> None:
+    c, w = moe_example(model)
+    for extra in (
+        "model.layers.1.mlp.experts.3.up_proj.weight",
+        "model.layers.1.mlp.experts.0.up_proj.bias",
+        "model.layers.0.mlp.gate.weight",
+        "visual.patch_embed.weight",
+    ):
+        status, detail = outcome(tmp_path, c, w | {extra: [4]})
+        assert status == "review" and extra in detail
+
+
+def test_moe_attention_bias(tmp_path: Path) -> None:
+    c, w = moe_example("qwen3_moe")
+    c["attention_bias"] = True
+    assert outcome(tmp_path, c, w)[0] == "invalid"
+    for i in range(3):
+        for key, width in (("q", 6), ("k", 3), ("v", 3), ("o", 4)):
+            w[f"model.layers.{i}.self_attn.{key}_proj.bias"] = [width]
+    assert outcome(tmp_path, c, w)[0] == "checked"
+    c, w = moe_example("qwen2_moe")
+    assert outcome(tmp_path, c | {"qkv_bias": False}, w)[0] == "review"
+    unbiased = {k: v for k, v in w.items() if not k.endswith(".bias")}
+    assert outcome(tmp_path, c, unbiased)[0] == "invalid"
+    assert outcome(tmp_path, c | {"qkv_bias": False}, unbiased)[0] == "checked"
+    assert outcome(tmp_path, c | {"head_dim": 3}, w)[0] == "invalid"
+
+
+@MOE
+@pytest.mark.parametrize(
+    ("overrides", "reason"),
+    [
+        ({"num_experts": 10**9}, "expert tensors"),
+        ({"num_experts": 2**31, "num_hidden_layers": 4096}, "expert tensors"),
+        ({"num_experts": 2**31 + 1}, "num_experts"),
+        ({"num_experts": 0}, "num_experts"),
+        ({"num_experts": True}, "num_experts"),
+        ({"num_experts": None}, "num_experts"),
+        ({"num_experts_per_tok": 4}, "num_experts_per_tok"),
+        ({"num_hidden_layers": 10**9}, "layer count"),
+        ({"moe_intermediate_size": -1}, "moe_intermediate_size"),
+        ({"num_key_value_heads": None}, "num_key_value_heads"),
+        ({"decoder_sparse_step": 0}, "decoder_sparse_step"),
+        ({"mlp_only_layers": [3]}, "mlp_only_layers"),
+        ({"mlp_only_layers": [False]}, "mlp_only_layers"),
+        ({"mlp_only_layers": "0"}, "mlp_only_layers"),
+    ],
+)
+def test_moe_invalid_config(
+    tmp_path: Path, model: str, overrides: dict[str, Any], reason: str
+) -> None:
+    c, w = moe_example(model)
+    status, detail = outcome(tmp_path, c | overrides, w)
+    assert status == "invalid" and reason in detail
+
+
+@MOE
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"quantization_config": {"quant_method": "gptq", "bits": 4}},
+        {"quantization": {"group_size": 64, "bits": 4}},
+        {"compression_config": {"quant_method": "compressed-tensors"}},
+        {"vision_config": {"depth": 2}},
+        {"n_routed_experts": 3},
+        {"torch_dtype": "bfloat16"},
+    ],
+)
+def test_moe_variants_still_need_review(
+    tmp_path: Path, model: str, overrides: dict[str, Any]
+) -> None:
+    c, w = moe_example(model)
+    assert outcome(tmp_path, c | overrides, w)[0] == "review"
+
+
+@MOE
+@pytest.mark.parametrize("stacked", ["mlp.switch_mlp.up_proj.weight", "mlp.experts.gate_up_proj"])
+def test_moe_stacked_experts_need_review(tmp_path: Path, model: str, stacked: str) -> None:
+    c, w = moe_example(model)
+    separate = {k: v for k, v in w.items() if ".experts." not in k}
+    name = "model.layers.1." + stacked
+    status, detail = outcome(tmp_path, c, separate | {name: [3, 5, 4]})
+    assert status == "review" and "stacked" in detail
+    # A stacked tensor beside separate experts does not hide a missing one.
+    del w["model.layers.1.mlp.experts.1.up_proj.weight"]
+    assert outcome(tmp_path, c, w | {name: [3, 5, 4]})[0] == "invalid"
 
 
 def test_extra_layer_and_optional_tied_head(tmp_path: Path) -> None:
