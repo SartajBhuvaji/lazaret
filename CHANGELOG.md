@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.100.0] - 2026-12-22
+
 ### Fixed
 
 - A weight diff note no longer ends in "needs sign-off". The end-to-end test now expects the weight diff step to pass with notes, and a test file is formatted again; both failed CI after the previous change.
