@@ -5,6 +5,20 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `weight_diff.bases` names the base of a model whose card does not, such as a distilled model that names it only in its README.
+- Nemotron chat templates are known family templates.
+- `request` warns at the start when the review model needs the `review` extra and it is not installed. `plan` says whether the disk also has room for a base of up to `weight_diff.max_base_gb`.
+- The sample config lists other common licenses and base model publishers to add.
+
+### Changed
+
+- An end or padding token moved to a token the base already has, under the same id, is a note instead of a warning. Chat fine-tunes usually do this.
+- A heavily retrained model (far from its base, but derived from it) inherits a tensor peak the base has at the same element, as a note.
+- The weight diff no longer reports computed buffers such as `inv_freq` that only one side saves.
+- The remote code check says which `.py` files `auto_map` does not name, since transformers does not import those on its own.
+
 ## [0.102.0] - 2026-12-22
 
 ### Added

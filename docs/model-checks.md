@@ -18,6 +18,12 @@ never compared with, so it can only leave a check as strict as having no base at
 template is judged on its own, and the weight diff is "not applicable", which needs
 sign-off. The same policy decides whether a PEFT adapter's base is compared with.
 
+Some cards name their base only in the README, as distilled models often do. Name it
+in the config instead, model repo to base repo: `weight_diff.bases:
+{deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B: Qwen/Qwen2.5-Math-1.5B}`. It replaces the
+card's `base_model`, and the base is pinned and checked against the policy the same
+way.
+
 ## Chat templates
 
 Chat templates can insert instructions into model output. A reported
@@ -67,7 +73,7 @@ what the model reads and writes without touching a weight.
 
 | Fails on | Warns on | Notes |
 | --- | --- | --- |
-| a token the base also has, under a different id | a `Replace` rule that does more than swap or collapse whitespace and is not in the base; invisible characters in an added or special token; one id given to two tokens; a special token in no vocabulary; base tokens that are gone; merges or tokenizer settings that differ from the base; a `tokenizer.model` that differs from the base's; unusual special token text or special tokens that differ from the base | ordinary added tokens |
+| a token the base also has, under a different id | a `Replace` rule that does more than swap or collapse whitespace and is not in the base; invisible characters in an added or special token; one id given to two tokens; a special token in no vocabulary; base tokens that are gone; merges or tokenizer settings that differ from the base; a `tokenizer.model` that differs from the base's; unusual special token text or special tokens that differ from the base | ordinary added tokens; an end or padding token moved to a token the base already has under the same id, as chat fine-tunes do |
 
 The template comparison only omits declared special tokens of up to 64
 printable characters without whitespace. Longer strings and phrases stay
@@ -137,6 +143,13 @@ diff that cannot run (setup, download, a crash) is a failure either way.
   them a lot). So are tensors not in the base or missing from the model, shape changes
   other than a resized vocabulary, and a matrix where one direction holds at least 50% of
   its change even when no comparable layers exist (merged low-rank adapters do this too).
+  Buffers computed from the config rather than trained (`inv_freq`, `rotary_emb.*`,
+  `masked_bias`) are left out when only one side saves them.
+- `inherited`: the scan's peak findings (a value 64 or more times its tensor's RMS)
+  that the base already has at the same element, at least 90% of the limit, and the
+  model has not raised by more than a quarter. Those become notes. This applies to a
+  model close to its base or far from it (heavily retrained), never to one that is
+  not derived from it.
 - When the diff cannot apply, the step notes "not applicable" and why. That covers: no base model named, several (a merge), a base that is
   missing, unreadable or not trusted by policy, pickle weights, PEFT adapters, pre-quantised
   safetensors weights (GPTQ, AWQ and the like), a base that is itself quantised, and

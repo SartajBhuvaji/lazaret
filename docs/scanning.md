@@ -280,7 +280,10 @@ Resolve treats `.py` files as remote code, a warning that needs sign-off. So is 
 (`*config.json`, `modules.json`). These are read from the files themselves, because the Hub
 API's summary leaves keys out. A class reference into another repo (`org/repo--module.Class`)
 fails the run: transformers loads that code from the other repo's default branch, so it is
-never pinned or scanned. Resolve
+never pinned or scanned. A `.py` file `auto_map` does not name is said to be one
+transformers does not import on its own: a helper the model code imports, or a plugin
+for a serving engine such as a vLLM tool call parser. It is reviewed all the same.
+Resolve
 also reads the text of each `.py` file (never runs it) and names any code that loads custom
 kernels or native code: Hub kernel repos (`get_kernel`, `kernels-community/...`), compiled
 extensions (`cpp_extension`, `load_inline`, `torch.ops.load_library`), Triton or CuPy
