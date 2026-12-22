@@ -328,7 +328,11 @@ def test_python_file_is_a_remote_code_warning() -> None:
     run = resolve(FakeHub(info=info, small=dict(PLAIN_CODE)), reviewer=FakeReviewer())
     status, detail = check(run, "remote-code")
     assert status is Status.WARNING
-    assert detail == "remote code needs human sign-off: modeling_custom.py"
+    assert detail == (
+        "remote code needs human sign-off: modeling_custom.py; not named in auto_map, so "
+        "transformers does not import it on its own (a helper, or a plugin for a serving "
+        "engine): modeling_custom.py"
+    )
     assert run.stopped is None
     assert run.step("resolve").status is Status.WARNING
 
@@ -1185,3 +1189,14 @@ def test_a_base_named_in_the_config_is_used_when_the_card_names_none() -> None:
     assert run.source.base_models == ["org/base"]
     assert run.source.trusted_bases() == [("org/base", "d" * 40)]
     assert check(run, "base-model")[0] is Status.PASSED
+
+
+def test_a_python_file_auto_map_names_is_not_called_a_helper() -> None:
+    files = (*INFO.files, file("modeling_custom.py"), file("toolcall_parser.py"))
+    config = {**INFO.config, "auto_map": {"AutoModel": "modeling_custom.Model"}}
+    info = replace(INFO, files=files, config=config)
+    small = {**PLAIN_CODE, "toolcall_parser.py": b"x = 1\n"}
+    run = resolve(FakeHub(info=info, small=small), reviewer=FakeReviewer())
+    status, detail = check(run, "remote-code")
+    assert status is Status.WARNING
+    assert detail.endswith("(a helper, or a plugin for a serving engine): toolcall_parser.py")
