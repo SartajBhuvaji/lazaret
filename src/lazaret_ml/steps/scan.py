@@ -8,6 +8,11 @@ no network and quarantine mounted read-only. Checks:
 - ``tensor-anomalies``: check floating-point and quantized GGUF values without a base model
 - ``architecture``: check dense model dimensions against the config and tokenizer
   in the read-only worker. Unsupported model families are inapplicable.
+- ``redundant-pickle``: a PyTorch pickle left out as a copy of the kept safetensors really
+  holds the same tensors. The two shard indexes (``pytorch_model.bin.index.json`` and
+  ``model.safetensors.index.json``, plain JSON) are compared by tensor name; a pickle that
+  lists tensors the safetensors does not hold is not a plain copy and is a warning that needs
+  sign-off. Single-file weights carry no index and cannot be verified this way.
 - ``headers``: Lazaret's own strict format checks: GGUF and safetensors headers (and shard index),
   ONNX models with their external data (see :mod:`lazaret_ml.formats.onnx_file`), and
   the data files promoted as they are: JSON, text and SentencePiece models (see
@@ -41,11 +46,12 @@ Runs only if the download step passed or warned.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from itertools import chain
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from lazaret_ml import findings as identities
@@ -67,12 +73,15 @@ from lazaret_ml.trust import provenance
 
 HEADERS = "headers"
 TENSOR_ANOMALIES = "tensor-anomalies"
+REDUNDANT = "redundant-pickle"
 DATA_KIND = "data"
+MAX_INDEX_BYTES = 50 * 1024 * 1024
 CHECKS = (
     "sandbox",
     HEADERS,
     "architecture",
     TENSOR_ANOMALIES,
+    REDUNDANT,
     *(s.name for s in SCANNERS),
     "coverage",
     "activity",
@@ -156,6 +165,61 @@ def prove_sandbox(
     if outcome.status is Status.PASSED:
         outcome = _monitor_sees(selftest, outcome)
     return outcome
+
+
+def _index_tensor_names(quarantine: Path, index_rel: str) -> set[str] | None:
+    """The tensor names a sharded-model index lists, or None if it is missing, too large or
+    not a readable ``weight_map``. Only the small JSON index is parsed, never any weights."""
+    path = quarantine / "files" / index_rel
+    try:
+        if path.stat().st_size > MAX_INDEX_BYTES:
+            return None
+        data = json.loads(path.read_bytes())
+    except (OSError, ValueError, RecursionError):
+        return None
+    weight_map = data.get("weight_map") if isinstance(data, dict) else None
+    if not isinstance(weight_map, dict):
+        return None
+    return {name for name in weight_map if isinstance(name, str)}
+
+
+def _redundant_pickles(files: list[PinnedFile], quarantine: Path) -> _Outcome:
+    """Check that each left-out PyTorch pickle really duplicates the kept safetensors, by the
+    tensor names the two index files list. A pickle that declares tensors the safetensors does
+    not hold is not a plain copy: a warning that needs sign-off, since those weights would be
+    neither rebuilt nor promoted yet ship alongside the model. Single-file weights carry no
+    index to compare, so they cannot be verified this way and are left as resolved."""
+    pickles = [f for f in files if f.left_out and f.kind == "pytorch-pickle"]
+    if not pickles:
+        return _Outcome(Status.PASSED, "no left-out PyTorch pickle to verify")
+    warns: list[str] = []
+    notes: list[str] = []
+    for folder in sorted({PurePosixPath(f.path).parent.as_posix() for f in pickles}):
+        prefix = "" if folder in {"", "."} else f"{folder}/"
+        where = prefix or "the model"
+        pickle_names = _index_tensor_names(quarantine, f"{prefix}pytorch_model.bin.index.json")
+        safe_names = _index_tensor_names(quarantine, f"{prefix}model.safetensors.index.json")
+        if pickle_names is None or safe_names is None:
+            notes.append(
+                f"{where}: single-file weights, pickle not verified against the safetensors"
+            )
+            continue
+        extra = sorted(pickle_names - safe_names)
+        if extra:
+            more = f", +{len(extra) - SHOWN} more" if len(extra) > SHOWN else ""
+            warns.append(
+                f"{prefix}pytorch_model.bin declares {len(extra)} tensor(s) the safetensors does "
+                f"not hold, so it is not a plain copy: {', '.join(extra[:SHOWN])}{more}"
+            )
+        else:
+            notes.append(
+                f"{where}: pickle duplicates the safetensors ({len(pickle_names)} tensors)"
+            )
+    if warns:
+        return _Outcome(
+            Status.WARNING, "; ".join(warns + notes)[:1500], items=warns, reason=Reason.FINDING
+        )
+    return _Outcome(Status.PASSED, "; ".join(notes)[:1500] or "nothing to verify")
 
 
 def run_scan(
@@ -244,6 +308,7 @@ def run_scan(
                 config.scan.modelopt,
             ),
         )
+        record(REDUNDANT, _redundant_pickles(files, quarantine))
         # 3. The scanners, one container each.
         timeout = max(60, config.sandbox.timeout_minutes * 60 - 60)
         if config.scan.detonate_pickles:

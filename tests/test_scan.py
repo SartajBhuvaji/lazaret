@@ -10,11 +10,12 @@ from fakes import CONFIG, FakeSandbox, program_name
 from lazaret_ml import run_log
 from lazaret_ml.config import Secrets
 from lazaret_ml.hub.source import parse_model_ref
-from lazaret_ml.runs import Mode, PinnedFile, RunState, Status, new_run
+from lazaret_ml.runs import Mode, PinnedFile, Reason, RunState, Status, new_run
 from lazaret_ml.sandbox.docker import ProgramOutput
 from lazaret_ml.sandbox.monitor import Event, MonitorReport
 from lazaret_ml.steps import scan as scan_module
-from lazaret_ml.steps.scan import CHECKS, _coverage, run_scan
+from lazaret_ml.steps.download import _Outcome
+from lazaret_ml.steps.scan import CHECKS, _coverage, _redundant_pickles, run_scan
 from lazaret_ml.steps.scanners import ScanReport
 
 DATA = Path(__file__).parent / "data" / "scanners"
@@ -66,6 +67,84 @@ def scan(
 
 def statuses(run: RunState) -> dict[str, Status]:
     return {c.name: c.status for c in run.step("scan").checks}
+
+
+def redundant(
+    tmp_path: Path,
+    pickle_names: list[str] | None,
+    safe_names: list[str] | None,
+    *,
+    left_out: bool = True,
+    folder: str = "",
+) -> _Outcome:
+    prefix = f"{folder}/" if folder else ""
+    files = [
+        PinnedFile(
+            path=f"{prefix}pytorch_model.bin",
+            size=1,
+            blob_id="0" * 40,
+            kind="pytorch-pickle",
+            left_out=left_out,
+            downloaded=True,
+        ),
+        PinnedFile(
+            path=f"{prefix}model.safetensors",
+            size=1,
+            blob_id="0" * 40,
+            kind="safetensors",
+            downloaded=True,
+        ),
+    ]
+    quarantine = tmp_path / "q"
+
+    def write(rel: str, names: list[str] | None) -> None:
+        if names is None:
+            return
+        path = quarantine / "files" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"weight_map": {n: "shard" for n in names}}))
+
+    write(f"{prefix}pytorch_model.bin.index.json", pickle_names)
+    write(f"{prefix}model.safetensors.index.json", safe_names)
+    return _redundant_pickles(files, quarantine)
+
+
+def test_a_pickle_matching_the_safetensors_index_passes(tmp_path: Path) -> None:
+    out = redundant(tmp_path, ["a", "b"], ["a", "b"])
+    assert out.status is Status.PASSED
+    assert "duplicates the safetensors (2 tensors)" in out.detail
+
+
+def test_a_pickle_with_extra_tensors_warns(tmp_path: Path) -> None:
+    out = redundant(tmp_path, ["a", "b", "planted"], ["a", "b"])
+    assert out.status is Status.WARNING
+    assert out.reason is Reason.FINDING
+    assert "not a plain copy" in out.detail and "planted" in out.detail
+    assert out.items
+
+
+def test_a_subset_pickle_is_still_a_duplicate(tmp_path: Path) -> None:
+    out = redundant(tmp_path, ["a"], ["a", "b"])
+    assert out.status is Status.PASSED
+    assert "duplicates the safetensors (1 tensors)" in out.detail
+
+
+def test_single_file_weights_cannot_be_verified(tmp_path: Path) -> None:
+    out = redundant(tmp_path, None, ["a", "b"])
+    assert out.status is Status.PASSED
+    assert "not verified against the safetensors" in out.detail
+
+
+def test_no_left_out_pickle_is_nothing_to_verify(tmp_path: Path) -> None:
+    out = redundant(tmp_path, ["a"], ["a"], left_out=False)
+    assert out.status is Status.PASSED
+    assert "no left-out PyTorch pickle" in out.detail
+
+
+def test_scan_records_the_redundant_pickle_check(tmp_path: Path) -> None:
+    assert "redundant-pickle" in CHECKS
+    run = scan(tmp_path)
+    assert statuses(run)["redundant-pickle"] is Status.PASSED
 
 
 def details(run: RunState) -> dict[str, str]:
