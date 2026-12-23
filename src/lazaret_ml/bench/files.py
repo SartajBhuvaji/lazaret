@@ -6,14 +6,28 @@ The corpus itself is not part of this package: it is built by a script kept apar
 
 from __future__ import annotations
 
+import hashlib
 import json
 import struct
+from pathlib import Path
 from typing import Any
 
 SAMPLE_FILE = "sample.json"
 FILES_DIR = "files"
 # In the payload of samples that hide bytes, to see whether they survive the rebuild.
 MARKER = b"LAZARET-BENCH-PAYLOAD"
+
+
+def sample_digest(folder: Path) -> str:
+    """A content hash over a whole corpus sample: its ``sample.json`` and every file under the
+    folder. Neither the weights nor the sample's declared defence can change without the digest
+    changing. The per-file hashes are listed in sorted order, so the digest is deterministic."""
+    entries = {
+        path.relative_to(folder).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }
+    return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
 
 
 def _safetensors(
