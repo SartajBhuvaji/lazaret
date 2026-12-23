@@ -7,6 +7,10 @@ tensor the two share (see :mod:`lazaret_ml.worker.weightdiff`); then ``base/`` i
 
 Checks:
 
+By default the diff informs rather than blocks: every check is reported as a note unless
+``weight_diff.warnings`` is set, except ``edits`` and ``lineage``, which stay warnings that
+need sign-off (see :func:`as_note` and :data:`SUSPICIOUS`).
+
 - ``base``: which base model, pinned to which commit. When the diff cannot apply, this
   is the only check, and it says why: a note by default, a warning that needs sign-off
   with ``weight_diff.warnings`` (see :func:`as_note`), so leaving ``base_model`` out of
@@ -22,16 +26,21 @@ Checks:
   compared (only on one side, another shape).
 - ``lineage``: the weights measurably come from the named base: most tensors match by
   name and shape, and the median cosine similarity of the matrices is high. A model that
-  names a base it was not trained from is a warning.
-- ``changes``: where the weights changed. A matrix whose change stands far above the same
-  matrix in other layers, or whose change is concentrated in one direction while the same
-  matrix in other layers is not (a rank-one edit of one layer is how ROME-style model
-  edits plant a fact or a trigger),
-  tensors added beyond the base, shape changes other than a resized vocabulary, NaN or
-  infinite values, and tensors of other dtypes whose bytes changed are warnings. Tensors
-  are called identical only when every tensor of both sides was compared, with the same
-  dtype, and none changed; a dtype change (say F32 to BF16) is reported, never called
-  identical.
+  names a base it was not trained from is kept a warning that needs sign-off, not a note
+  (see :data:`SUSPICIOUS`).
+- ``edits``: what looks like a targeted edit rather than tuning, kept a warning that needs
+  sign-off even when the rest of the diff is notes (see :data:`SUSPICIOUS`): a matrix whose
+  change is concentrated in one direction while the same matrix in other layers is not, a
+  single matrix whose change meets the absolute concentration threshold (a rank-one edit of
+  one layer is how ROME-style model edits plant a fact or a trigger), and NaN or infinite
+  values.
+- ``changes``: where else the weights changed and what looks out of place: a matrix whose
+  change stands far above the same matrix in other layers, tensors added beyond the base,
+  shape changes other than a resized vocabulary, and tensors of other dtypes whose bytes
+  changed. Fine-tuning changes weights, so by default this informs (a note), a warning only
+  with ``weight_diff.warnings``. Tensors are called identical only when every tensor of both
+  sides was compared, with the same dtype, and none changed; a dtype change (say F32 to
+  BF16) is reported, never called identical.
 - ``activity``: what the monitor saw in the diff container.
 - ``onnx``: coverage of floating point initializers in each kept graph.
 - ``gguf``: each GGUF model is mapped to Hugging Face names and dequantised (see
@@ -63,8 +72,10 @@ from lazaret_ml.steps.scan import TENSOR_ANOMALIES, _Activity, prove_sandbox
 from lazaret_ml.tensor_findings import PEAK_LIMIT
 
 CHECKS = ("base", "download", "diff", "lineage", "changes", "edits", "activity")
-# Checks whose warnings stay warnings by default: signs of a targeted edit, not tuning.
-SUSPICIOUS = frozenset({"edits"})
+# Checks whose warnings stay warnings by default, not demoted to notes: a targeted edit
+# (`edits`) and a model that does not come from the base it names (`lineage`). Neither is
+# ordinary fine-tuning, so both need sign-off rather than informing quietly.
+SUSPICIOUS = frozenset({"edits", "lineage"})
 BASE_DIR = "base"
 GB = 1024**3
 SHOWN = 5
