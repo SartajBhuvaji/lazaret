@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.105.4] - 2026-12-23
+
 ### Changed
 
 - A PyTorch pickle (`pytorch_model.bin`, `.pt`, `.pth`) that only duplicates weights already kept as safetensors is left out and never promoted, the way other runtimes’ copies are. It is still scanned when downloaded and a real finding in it still fails the run, but an incomplete scan of its tensor storage no longer blocks an otherwise clean model.
