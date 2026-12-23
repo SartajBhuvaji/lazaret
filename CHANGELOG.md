@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.108.0] - 2026-12-23
+
 ### Added
 
 - Corpus samples are pinned and verified. `lazaret bench pin <corpus>` writes a content digest for each sample (over its `sample.json` and every file) into `corpus.json`, and `bench run` / `bench all` hash every sample and check it against its pin before scoring any. A sample with no pin or a changed digest refuses the whole run, since an unverified sample cannot be trusted to report its own class and defence. Each sample result now records its `sha256`. Re-run `bench pin` after adding or editing test cases.
