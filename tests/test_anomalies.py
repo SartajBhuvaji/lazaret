@@ -38,6 +38,16 @@ def test_nonfinite_in_last_chunk(
     )
 
 
+@pytest.mark.parametrize("name", ["masked_bias", "gpt_neox.layers.0.attention.masked_bias"])
+def test_nonfinite_allowed_in_config_buffer(tmp_path: Path, name: str) -> None:
+    # A -inf attention-mask buffer is normal for GPT-NeoX and must not be a finding.
+    raw = np.array([0.0, -np.inf], dtype="<f4").tobytes()
+    safetensors(tmp_path / FILE, {name: ("F32", [2], raw)})
+    result = anomalies.scan(tmp_path, [FILE])
+    assert not result["problems"]
+    assert not result["tensor_findings"]
+
+
 def test_matrix_checks_and_skips(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(weightdiff, "CHUNK_ITEMS", 257)
     safetensors(

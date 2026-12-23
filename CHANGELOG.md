@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A non-finite value in a config-derived buffer (a rotary table or a `masked_bias` attention mask) no longer fails the tensor-anomaly check. These buffers come from the model config, not training, and GPT-NeoX models store the mask as `-inf`.
+
 ## [0.105.2] - 2026-12-22
 
 ### Changed
