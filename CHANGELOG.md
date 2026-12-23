@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The DigitalOcean GPU node address lookup no longer fails a run when the droplet read briefly returns a body without the `droplet` key. Just after a droplet is created the API can return that shape for a moment; the lookup now treats it as not ready yet and keeps polling, instead of raising and tearing the machine down before the test can start.
+
 ## [0.108.0] - 2026-12-23
 
 ### Added
