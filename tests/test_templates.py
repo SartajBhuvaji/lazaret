@@ -366,6 +366,7 @@ def test_gguf_metadata(tmp_path: Path) -> None:
     assert meta.special == {"<s>", "</s>", "<|im_start|>"}
     assert meta.variables == {"bos_token": "<s>", "eos_token": "</s>"}
     assert meta.tokens == ["<s>", "</s>", "hello", "<|im_start|>"]
+    assert meta.special_ids == {"bos_token": 0, "eos_token": 1}
 
 
 def test_worker_returns_each_gguf_vocabulary_once(tmp_path: Path) -> None:
@@ -378,6 +379,30 @@ def test_worker_returns_each_gguf_vocabulary_once(tmp_path: Path) -> None:
         (["a.Q4.gguf", "a.Q8.gguf"], ["<s>", "hi"]),
         (["b.gguf"], ["x"]),
     ]
+
+
+def test_worker_carries_gguf_special_ids(tmp_path: Path) -> None:
+    (tmp_path / "m.gguf").write_bytes(
+        gguf(
+            [
+                kv_strings("tokenizer.ggml.tokens", ["<s>", "</s>", "hi"]),
+                kv_u32("tokenizer.ggml.bos_token_id", 0),
+            ]
+        )
+    )
+    found = check_files(tmp_path, ["m.gguf"])["gguf_vocabularies"]
+    assert found[0]["special_ids"] == {"bos_token": 0}
+
+
+def test_same_tokens_but_different_special_ids_stay_separate(tmp_path: Path) -> None:
+    # Two GGUFs share a vocabulary but one moves bos_token_id. Folding the ids into the
+    # dedup key keeps both, so the moved id is still compared, not hidden behind the clean one.
+    tokens = kv_strings("tokenizer.ggml.tokens", ["<s>", "</s>", "hi"])
+    (tmp_path / "clean.gguf").write_bytes(gguf([tokens, kv_u32("tokenizer.ggml.bos_token_id", 0)]))
+    (tmp_path / "evil.gguf").write_bytes(gguf([tokens, kv_u32("tokenizer.ggml.bos_token_id", 2)]))
+    found = check_files(tmp_path, ["clean.gguf", "evil.gguf"])["gguf_vocabularies"]
+    assert len(found) == 2
+    assert sorted(v["special_ids"]["bos_token"] for v in found) == [0, 2]
 
 
 @pytest.mark.parametrize(

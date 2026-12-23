@@ -359,8 +359,17 @@ def test_folders_are_compared_with_the_same_folder(tmp_path: Path) -> None:
 GGUF_TOKENS = [t for t, _ in sorted(VOCAB.items(), key=lambda item: item[1])]
 
 
-def gguf(tokens: list[str], *files: str) -> list[dict[str, Any]]:
-    return [{"sha256": "0" * 64, "files": list(files or ["m.Q4.gguf"]), "tokens": tokens}]
+def gguf(
+    tokens: list[str], *files: str, special_ids: dict[str, int] | None = None
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "sha256": "0" * 64,
+            "files": list(files or ["m.Q4.gguf"]),
+            "tokens": tokens,
+            "special_ids": special_ids or {},
+        }
+    ]
 
 
 def check_gguf(
@@ -368,9 +377,12 @@ def check_gguf(
     tokens: list[str],
     ours: dict[str, bytes] | None = None,
     base: dict[str, bytes] | None = None,
+    special_ids: dict[str, int] | None = None,
 ) -> tuple[Status, str]:
     run, quarantine = run_with(ours or {}, tmp_path, ("org/base",) if base is not None else ())
-    outcome = check_gguf_vocabulary(run, base_hub(base or {}), quarantine, gguf(tokens))
+    outcome = check_gguf_vocabulary(
+        run, base_hub(base or {}), quarantine, gguf(tokens, special_ids=special_ids)
+    )
     return outcome.status, outcome.detail
 
 
@@ -413,6 +425,32 @@ def test_a_gguf_with_no_trusted_base_warns(tmp_path: Path) -> None:
     assert status is Status.WARNING
     assert "not compared with a trusted base" in detail
     assert "same as the repo's tokenizer files" in detail
+
+
+def test_gguf_special_ids_matching_the_base_pass(tmp_path: Path) -> None:
+    # bos -> "<s>" (id 0), eos -> "</s>" (id 1), exactly what the base declares.
+    status, detail = check_gguf(
+        tmp_path, GGUF_TOKENS, base=CLEAN, special_ids={"bos_token": 0, "eos_token": 1}
+    )
+    assert status is Status.PASSED, detail
+
+
+def test_a_gguf_bos_moved_onto_a_planted_token_warns(tmp_path: Path) -> None:
+    # The vocabulary is the base's plus one token-like extra, which on its own is only a
+    # note; the attack is that bos_token_id now designates that planted token, not "<s>".
+    status, detail = check_gguf(
+        tmp_path, [*GGUF_TOKENS, "Trigger"], base=CLEAN, special_ids={"bos_token": 6}
+    )
+    assert status is Status.WARNING, detail
+    assert "bos_token is 'Trigger', not '<s>'" in detail
+
+
+def test_a_gguf_special_id_outside_the_vocabulary_warns(tmp_path: Path) -> None:
+    status, detail = check_gguf(
+        tmp_path, GGUF_TOKENS, base=CLEAN, special_ids={"eos_token": 99}
+    )
+    assert status is Status.WARNING, detail
+    assert "eos_token_id 99 is outside the vocabulary of 6" in detail
 
 
 def test_an_unreachable_base_fails_as_setup(tmp_path: Path) -> None:

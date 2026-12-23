@@ -29,6 +29,10 @@ with the chat templates. The ``gguf-tokenizer`` check compares it id by id with 
 base's tokenizer and with the repo's own tokenizer files, if any. A token under a different
 id fails; base tokens missing from the GGUF are a warning, and so is a vocabulary with no
 trusted base to compare with. Extra tokens past the end (llama.cpp pads some) are a note.
+The special-token ids (``bos``/``eos``/``unk``/``pad``) are also resolved against the
+vocabulary and compared: an id that points outside it, or that designates a different token
+than the reference tokenizer gives that special, is a warning, since a template can match
+the base byte for byte while a special id is moved onto a planted token.
 """
 
 from __future__ import annotations
@@ -551,6 +555,31 @@ def _own_tokenizer(run: RunState, quarantine: Path) -> Tokenizer | None:
         return None
 
 
+def _special_id_warnings(
+    label: str,
+    special_ids: dict[str, int],
+    tokens: list[str],
+    reference: Tokenizer | None,
+    where: str,
+) -> list[str]:
+    """Each GGUF special-token id (bos/eos/unk/pad) that points outside the vocabulary, or
+    that designates a different token than the reference tokenizer gives that special. A
+    model card template can be byte-identical to the base while bos_token_id is moved onto a
+    planted token, so the ids are checked, not just the vocabulary strings."""
+    out: list[str] = []
+    for name, token_id in sorted(special_ids.items()):
+        if not 0 <= token_id < len(tokens):
+            out.append(f"{label}: {name}_id {token_id} is outside the vocabulary of {len(tokens)}")
+            continue
+        if reference is None:
+            continue
+        designated = tokens[token_id]
+        expected = reference.specials.get(name)
+        if expected is not None and designated != expected:
+            out.append(f"{label}: {name} is {designated!r}, not {expected!r} in {where}")
+    return out
+
+
 def check_gguf_vocabulary(
     run: RunState, hub: HubClient, quarantine: Path, vocabularies: list[dict[str, Any]]
 ) -> _Outcome:
@@ -590,13 +619,25 @@ def check_gguf_vocabulary(
                 padded = f", plus {diff.extra} extra" if diff.extra else ""
                 notes.append(f"{label}: {len(tokens)} tokens, same as {name}{padded}")
 
+        chosen: tuple[str, Tokenizer] | None = None
         if bases:
-            options = [(name, compare_vocabulary(tokens, tok)) for name, tok in bases]
-            judge_against(*min(options, key=lambda o: (len(o[1].moved), o[1].missing)))
+            scored = [(name, tok, compare_vocabulary(tokens, tok)) for name, tok in bases]
+            name, tok, diff = min(scored, key=lambda s: (len(s[2].moved), s[2].missing))
+            judge_against(name, diff)
+            chosen = (name, tok)
         else:
             warns.append(f"{label}: vocabulary not compared with a trusted base")
         if own is not None and own.ids:
             judge_against("the repo's tokenizer files", compare_vocabulary(tokens, own))
+        special_ids = vocabulary.get("special_ids") or {}
+        if special_ids:
+            if own is not None and own.specials:
+                reference, where = own, "the repo's tokenizer files"
+            elif chosen is not None and chosen[1].specials:
+                reference, where = chosen[1], chosen[0]
+            else:
+                reference, where = None, ""
+            warns.extend(_special_id_warnings(label, special_ids, tokens, reference, where))
     if fails:
         return _Outcome(Status.FAILED, "; ".join(fails + warns)[:1500], reason=Reason.FINDING)
     if warns:
