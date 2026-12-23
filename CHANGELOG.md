@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.107.0] - 2026-12-23
+
 ### Added
 
 - The scan step verifies that a PyTorch pickle left out as a copy of the kept safetensors really holds the same tensors, by comparing the two shard indexes (`pytorch_model.bin.index.json` and `model.safetensors.index.json`, plain JSON) by tensor name. A pickle that lists tensors the safetensors does not hold is not a plain copy: a `redundant-pickle` warning that needs sign-off, since those weights are never rebuilt or promoted yet ship with the model. Single-file weights carry no index and cannot be verified this way, so they are left as resolved.
