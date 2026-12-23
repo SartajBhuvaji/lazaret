@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.105.7] - 2026-12-23
+
 ### Fixed
 
 - The weight diff's `lineage` check (a model whose weights do not measurably come from the base it names) now stays a warning that needs sign-off instead of being demoted to a note, so a model that names a base it was not trained from no longer passes quietly. The `weight_diff` module docstring now states the actual default (every check informs as a note except `edits` and `lineage`, unless `weight_diff.warnings` is set) and describes the `edits` check it had left out.
