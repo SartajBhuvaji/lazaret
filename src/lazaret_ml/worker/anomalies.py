@@ -30,6 +30,11 @@ from lazaret_ml.worker import gguf_values, modelopt_values, weightdiff
 MAX_EXAMPLES = 200
 MAX_MATRICES = 100_000
 LAYER = re.compile(r"\b(layers|layer|blocks|block|blk|h)\.([0-9]+)\.")
+# Config-derived constant buffers (rotary tables, attention masks) can legitimately
+# hold non-finite values: GPT-NeoX stores its attention mask as a -inf `masked_bias`.
+# They are computed from the config, not trained. Kept in step with the same list in
+# steps/weight_diff.py, which ignores these buffers in the weight diff.
+BUFFER = re.compile(r"(^|\.)(inv_freq|rotary_emb\.[^.]+|rotary_pos_emb\.[^.]+|masked_bias)$")
 
 
 @dataclass(frozen=True)
@@ -85,6 +90,8 @@ def _inspect(
     for chunk in chunks:
         finite = np.isfinite(chunk)
         if not finite.all():
+            if location.tensor and BUFFER.search(location.tensor):
+                return None
             bad = float(chunk[int(np.argmin(finite))])
             value = "NaN" if math.isnan(bad) else ("+infinity" if bad > 0 else "-infinity")
             _add(rows, location, "nonfinite", value, "finite")
