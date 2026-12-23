@@ -10,6 +10,12 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - The GPU-chamber egress firewall now accepts the run's own isolated-bridge traffic (`iifname "br-+" oifname "br-+"`, bridge to bridge only; everything bound for a real interface is still dropped), so the canary and GGUF model containers are not cut off. `restrict_egress` also proves the policy filters, rather than only that the table loaded: it connects out to a public address and refuses the run if that still succeeds.
 - A GGUF run is served on the isolated bridge, so its container sees `eth0` even without the canary. The GPU-test `activity` check now expects `eth0` and `lo` for GGUF runs, where before every default GGUF run failed with a setup error. Any interface beyond `eth0` and `lo` still fails.
 
+## [0.108.1] - 2026-12-23
+
+### Fixed
+
+- The DigitalOcean GPU node address lookup no longer fails a run when the droplet read briefly returns a body without the `droplet` key. Just after a droplet is created the API can return that shape for a moment; the lookup now treats it as not ready yet and keeps polling, instead of raising and tearing the machine down before the test can start.
+
 ## [0.108.0] - 2026-12-23
 
 ### Added
