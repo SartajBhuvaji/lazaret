@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.109.1] - 2026-12-23
+
 ### Fixed
 
 - `bench run` checks the sandbox is usable once before it scores the corpus. A setup problem (for example a gVisor runtime registered without `--directfs=false`, or a missing worker image) now stops the run straight away with the fix to apply, instead of every sample failing the same setup check and the summary counting them as attacks that got through.
