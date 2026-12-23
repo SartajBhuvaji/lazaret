@@ -58,7 +58,7 @@ def test_onnx_is_left_out_unless_allowed() -> None:
     kept = resolve(GPT2_FILES, onnx_models("decoder_*.onnx"))
     status, detail = formats(kept)
     assert status is Status.PASSED
-    assert detail.startswith("3 onnx, 1 pytorch-pickle, 1 safetensors;"), detail
+    assert detail.startswith("3 onnx, 1 safetensors;"), detail
     by_path = {f.path: f for f in kept.files}
     assert by_path["onnx/decoder_model.onnx"].kind == "onnx"
     assert not by_path["onnx/decoder_model.onnx"].left_out
