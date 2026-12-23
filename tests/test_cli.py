@@ -441,6 +441,24 @@ def test_sandbox_check_failures(config: Path, fake_sandbox: FakeSandbox) -> None
     assert "runsc" in json.loads(result.stdout)["error"]
 
 
+def test_bench_run_checks_the_sandbox_before_scoring(
+    config: Path, fake_sandbox: FakeSandbox, tmp_path: Path
+) -> None:
+    import benchsamples
+
+    corpus = tmp_path / "corpus"
+    benchsamples.write(corpus)
+    fake_sandbox.setup_error = "gVisor runtime runsc is registered without --directfs=false"
+    out = tmp_path / "results.json"
+    result = run(config, "bench", "run", str(corpus), "--out", str(out))
+    assert result.exit_code == 2, result.output
+    assert "sandbox is not ready" in result.output
+    assert "--directfs=false" in result.output
+    # It stopped before scoring: no per-sample output and no results file.
+    assert "Defence held" not in result.output
+    assert not out.exists()
+
+
 STATE_KEY = "s" * 40
 
 
