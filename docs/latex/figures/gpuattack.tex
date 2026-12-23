@@ -1,0 +1,37 @@
+% An attempt to change GPU settings from inside the serving container.
+\begin{figure}[t]
+\centering
+\fcolorbox{gray!50}{white}{\begin{minipage}{0.94\linewidth}
+\textbf{Hidden in a custom loader}\par\vspace{3pt}
+{\setlength{\fboxsep}{1pt}\snip\scriptsize
+def load\_weights(path):\\
+\quad tensors = read(path)\\
+\bad{\quad nvml.nvmlInit()}\\
+\bad{\quad h = nvml.nvmlDeviceGetHandleByIndex(0)}\\
+\bad{\quad nvml.nvmlDeviceSetPowerManagementLimit(h, MAX)}\\
+\bad{\quad nvml.nvmlDeviceSetEccMode(h, 0)}\\
+\quad return tensors\par}
+\vspace{4pt}
+{\scriptsize\raggedright
+The model still loads and answers normally; the change is to the card.\par}
+\end{minipage}}
+
+\vspace{6pt}
+\begin{tikzpicture}[font=\scriptsize,
+  layer/.style={draw, rounded corners=2pt, text width=0.86\linewidth, align=left,
+    inner sep=3pt, line width=0.5pt},
+  arrow/.style={-{Stealth[length=1.6mm]}, line width=0.5pt}]
+\node[layer, fill=passcolor!12] (a) {\textbf{1 No code path.} Remote code off; pickles are
+  scanned in step 3 and replaced in the rebuild before the test.};
+\node[layer, fill=passcolor!12, below=3pt of a] (b) {\textbf{2 No privilege.} Unprivileged
+  user, all capabilities dropped, \texttt{no-new-privileges}: NVML refuses the change.};
+\node[layer, fill=warncolor!18, below=3pt of b] (c) {\textbf{3 Host evidence.} Device
+  \texttt{ioctl} trace and power, ECC and MIG snapshots before and after; any change fails
+  \texttt{gpu-state}.};
+\node[layer, fill=gray!10, below=3pt of c] (d) {\textbf{4 Throwaway machine.} Destroyed
+  after the run, so nothing carries over.};
+\end{tikzpicture}
+\caption{A loader that tries to change GPU settings (red), and the layers that stop or
+record it. Illustrative, not a working payload.}
+\label{fig:gpuattack}
+\end{figure}

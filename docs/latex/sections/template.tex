@@ -1,0 +1,44 @@
+\section{Templates and Tokenizers}
+\label{sec:template}
+
+\subsection{Chat templates}
+
+A chat template turns a list of messages into the text the model reads, and it is a Jinja
+program shipped by the uploader. It can add a hidden system prompt, insert an instruction
+only when tools are present, or emit a trigger after a certain number of turns. A reported
+campaign used templates to target downstream agents~\cite{malspark}.
+
+Every template in a model (in \texttt{tokenizer\_config.json},
+\texttt{chat\_template.jinja}, \texttt{chat\_template.json}, additional templates and GGUF
+metadata) is checked in the sandbox. A template passes if it is a trusted base's template,
+a known family's template, or on the operator's allow list. The known-family list holds
+hashes, never text, of templates from pinned official repositories of eighteen families.
+
+Matching is stricter than it looks. Equal bytes match. A template equal only once
+whitespace is removed is not enough on its own, since a space inside a string literal
+changes the output and removing it can join two names into one; it matches only if it also
+renders, byte for byte, the same text as the known template for a fixed set of test
+conversations. Anything else needs sign-off, and the report lists every piece of text the
+template adds besides the messages and special tokens, so the approver sees a hidden
+prompt directly.
+
+Every template is linted (gguf-radar's analyser plus rules against loading other templates,
+private attributes and names that reach the operating system) and rendered in Jinja's
+sandbox on test conversations whose message texts are random on every run, so a template
+cannot recognise the test by a fixed string. The conversations vary in length, roles,
+whether a generation prompt or tools are present, and the date. A lint finding of a threat,
+or a render the sandbox blocked, fails the run.
+
+\subsection{Tokenizers}
+
+The tokenizer check compares each tokenizer with the base's. A token both have under
+different ids fails: the embedding rows would no longer match, and a remapped token is
+exactly how one could make the model see a different word than the user typed. Warnings
+cover normaliser or decoder \texttt{Replace} rules that do more than swap whitespace,
+invisible characters in added or special tokens, one id given to two tokens, base tokens
+that are gone, and changed merges or settings. Added tokens are notes.
+
+Special tokens need care. Nearly every instruct fine-tune repoints its end-of-sequence token
+to the end-of-turn token, and that would be a warning on every chat model. When the end or
+padding token moves to a token the base vocabulary already has under the same id, the
+change is a note; a new token, or one under another id, still warns.

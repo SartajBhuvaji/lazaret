@@ -1,0 +1,14 @@
+\begin{abstract}
+Open model weights are shipped as files that a serving stack loads directly, and several of
+the formats in common use can run code or hide tampering when they are loaded. Lazaret is a
+fail-closed gate that stands between a Hugging Face repository and a trusted bucket. It pins
+a model to a commit, downloads it into a sandbox, scans it with several tools, checks its
+chat template, rebuilds the weights into a canonical form, tests the model on a GPU, and
+then signs and promotes only the exact set of files it checked. An unsupported format, a
+scanner that cannot finish, or a missing credential refuses the model rather than letting it
+through. We evaluate the gate on a corpus of 46 inert attack samples across ten classes, 11
+clean controls, and 27 pinned public models. In its current release it holds all 46 attacks
+while promoting none and passes all 11 clean controls; the run on real models exposed two
+false-positive patterns, which we traced to specific model shapes and fixed. Lazaret is open
+source and published on PyPI as \texttt{lazaret-ml}.
+\end{abstract}

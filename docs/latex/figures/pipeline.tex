@@ -1,0 +1,63 @@
+% The gate: eight steps, where each runs, and what can stop a run.
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  stage/.style={draw, rounded corners=2pt, minimum width=1.75cm, minimum height=0.95cm,
+    align=center, fill=white, line width=0.6pt},
+  arrow/.style={-{Stealth[length=2mm]}, line width=0.6pt},
+  zone/.style={rounded corners=4pt, line width=0.5pt, dashed},
+]
+% Hub and bucket
+\node[stage, fill=gray!12] (hub) at (-0.3,0) {Hugging\\Face Hub};
+\node[stage] (s1) at (2.3,0) {1 Resolve\\\scriptsize pin commit};
+\node[stage] (s2) at (4.6,0) {2 Download\\\scriptsize hash check};
+\node[stage] (s3) at (6.9,0) {3 Scan\\\scriptsize 4 scanners};
+\node[stage] (s4) at (9.2,0) {4 Template\\\scriptsize tokenizer};
+\node[stage] (s5) at (11.5,0) {5 Weight\\diff};
+\node[stage] (s7) at (11.5,-2.2) {7 Rebuild\\\scriptsize canonical};
+\node[stage] (s6) at (9.2,-2.2) {6 GPU test\\\scriptsize load + prompts};
+\node[stage, fill=gatecolor!25] (gate) at (6.9,-2.2) {Gate\\\scriptsize sign-off};
+\node[stage] (s8) at (4.6,-2.2) {8 Sign and\\promote};
+\node[stage, fill=passcolor!20] (bucket) at (2.3,-2.2) {Trusted\\bucket};
+\node[stage, fill=gray!12] (serve) at (-0.3,-2.2) {Serving};
+
+\draw[arrow] (hub) -- (s1);
+\draw[arrow] (s1) -- (s2);
+\draw[arrow] (s2) -- (s3);
+\draw[arrow] (s3) -- (s4);
+\draw[arrow] (s4) -- (s5);
+\draw[arrow] (s5) -- (s7);
+\draw[arrow] (s7) -- (s6);
+\draw[arrow] (s6) -- (gate);
+\draw[arrow] (gate) -- (s8);
+\draw[arrow] (s8) -- (bucket);
+\draw[arrow] (bucket) -- node[below=2pt, font=\scriptsize]{verify} (serve);
+
+% Zones
+\begin{scope}[on background layer]
+\draw[zone, draw=sandcolor, fill=sandcolor!8] (3.55,-0.75) rectangle (12.55,0.75);
+\draw[zone, draw=sandcolor, fill=sandcolor!8] (10.45,-2.95) rectangle (12.55,-1.45);
+\draw[zone, draw=gpucolor, fill=gpucolor!8] (8.15,-2.95) rectangle (10.25,-1.45);
+\end{scope}
+\node[font=\scriptsize, text=sandcolor!80!black, anchor=south east] at (12.55,0.75)
+  {gVisor sandbox: no secrets, quarantine only, no network after download};
+\node[font=\scriptsize, text=gpucolor!80!black, anchor=north] at (9.2,-2.95)
+  {throwaway GPU machine};
+\node[font=\scriptsize, text=sandcolor!80!black, anchor=north] at (11.5,-2.95)
+  {sandbox};
+\node[font=\scriptsize, anchor=north, align=center] at (4.6,-2.95)
+  {only step with\\bucket credentials};
+
+% Outcomes legend
+\node[anchor=north, font=\scriptsize, align=center] at (6,-3.7) {
+  \textcolor{passcolor}{\rule{6pt}{6pt}}~passed: no action \qquad
+  \textcolor{warncolor}{\rule{6pt}{6pt}}~warning: run continues, needs sign-off \qquad
+  \textcolor{failcolor}{\rule{6pt}{6pt}}~failed: blocks promotion\\
+  An approval never clears a failure, and a check that cannot run counts as failed.};
+\end{tikzpicture}
+\caption{A run. Each step records checks as passed, warning or failed; the gate promotes
+only a run with no failure, no skipped check, and every warning signed off. The GPU test
+runs after the rebuild because it loads exactly the files promotion will upload.}
+\label{fig:pipeline}
+\end{figure*}

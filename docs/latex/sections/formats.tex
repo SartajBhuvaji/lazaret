@@ -1,0 +1,66 @@
+\section{Format Challenges}
+\label{sec:formats}
+
+Most of Lazaret's code is not about attacks but about formats. A gate that fails closed
+must understand every file it accepts well enough to say why it is safe, and each format
+has its own way of hiding bytes, executing code or meaning different things to different
+readers.
+
+\paragraph{PyTorch pickles.} A \texttt{.bin} checkpoint is a zip of pickles (or, before
+torch 1.6, five pickles in a row followed by raw storage bytes). Unpickling is a small
+virtual machine whose instructions can import and call any function. Scanners read the
+instruction stream for dangerous imports, but they can be bypassed: a pickle that is
+deliberately broken so a scanner stops early, or a second pickle hidden in the zip that a
+loader reads and a scanner does not. Lazaret's answer is to never run a pickle at all
+outside optional detonation: the rebuild reads it with an unpickler that knows only the
+functions PyTorch uses to rebuild tensors, so any other global is an error, and writes
+safetensors. Storage views and bytes after the last storage are refused rather than
+interpreted.
+
+\paragraph{Safetensors.} The format exists to remove code execution, and it does, but its
+JSON header and byte layout still leave room: trailing bytes after the last tensor,
+overlapping offsets that make two tensors share memory, a header length that points past
+the file, and free-form metadata. The rebuild writes files sorted and packed and keeps only
+the \texttt{format} metadata key; dropped metadata is a warning.
+
+\paragraph{GGUF.} GGUF stores metadata, a tensor table and quantised blocks with alignment
+padding. That gives several places to hide data that a loader ignores: after the last
+tensor (where a reported campaign placed malicious content~\cite{malspark}), in padding, and under a zero
+block scale, where any quant values decode to zero and so carry no weight but can carry a
+payload. The tensor table itself can claim counts large enough to overflow a reader. The
+worker validates the table, reads weights at their declared offsets, and decodes the
+legacy, K, IQ and TQ block families. The rebuild writes canonical GGUF: 32-byte alignment,
+zeroed padding, nothing after the last tensor, negative-zero scales set to $+0$, quants
+under a zero scale cleared, and NaN payload bits normalised. Metadata outside the standard
+namespaces is dropped. Leftover quants under a zero sub-scale are only a note, because
+llama.cpp's own quantisers leave them. Types the rebuild cannot write canonically fail.
+
+\paragraph{ONNX.} An ONNX model is a protobuf graph with operators from versioned domains,
+optional external data files, nested subgraphs and tensors in attributes. Lazaret parses it
+with its own reader against a pinned copy of the schema: unknown fields, custom op domains
+(which need a native library), training and sparse features, tensors whose data does not
+match their shape, and external data that leaves the model folder or overlaps other data
+fail. Every standard op must exist at the opset the model imports; onnxruntime's contrib
+ops, which its exporters write, are a warning. Repositories often ship one model in many
+precisions, so only the files the policy names are kept. The rebuild repacks external data
+and then runs both the original and the rebuilt model once on the same synthetic inputs in
+onnxruntime; any difference in outputs fails.
+
+\paragraph{Tokenizers and templates.} These are data, not weights, but they change what the
+model reads and writes. A \texttt{tokenizer.json} can rewrite text with normaliser rules,
+move a token to another id, or hide invisible characters in a special token. A chat
+template is a Jinja program (\cref{sec:template}).
+
+\paragraph{Quantised and packed weights.} Pre-quantised safetensors (GPTQ, AWQ and similar)
+pack integers whose meaning depends on scales stored elsewhere. Without a decoder for the
+layout, value checks would be checking the wrong numbers, so packed tensors are counted as
+skipped with a reason, and the weight diff reports such models as not applicable. For
+NVIDIA ModelOpt FP8 and NVFP4 layouts, an opt-in profile decodes the weights with their
+block and matrix scales so the tensor checks see real values.
+
+\paragraph{Layouts that differ between copies.} The same weights appear under different
+names in different files: a GGUF conversion renames every tensor, and GLM's older
+checkpoints use a fused \texttt{transformer.encoder} layout where newer ones use the
+Llama-style names. Comparisons that match by name need maps between these layouts, and
+buffers computed from the config (rotary frequency tables) appear in some checkpoints and
+not others.

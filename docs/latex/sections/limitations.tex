@@ -1,0 +1,21 @@
+\section{Limitations}
+\label{sec:limits}
+
+The attack corpus is synthetic and small, and we wrote it alongside the gate, so it
+measures whether each defence works as designed rather than how Lazaret fares against an
+adaptive attacker. The clean set and the four-family runs are small models; large mixture
+of experts models were not run end to end. The weight diff needs a trusted base and finds
+edits, not trained backdoors. The GPU test loads a model and asks it a few questions; it is
+evidence that the promoted files serve, not of what the model will do. Warnings rely on
+people to read them, and every warning turned into a note is a judgment that it was not
+worth their time.
+
+\paragraph{Code that stays inside the serving process.} The GPU test sees programs that
+start, connections to the canary and changes to GPU settings. Code that runs inside the
+Python serving process and does none of those, for example by reading files in the container
+and keeping quiet, would not be flagged. Hooks inside Python would not close the gap, since
+code in the same process can turn them off or fake their output. Tracing file access from
+the host could, but the serving engine opens many files itself and its accesses are hard to
+tell apart from the model's, so we left it out. What limits the harm is the isolation: the
+container holds no credentials, has no route out, mounts the model read-only and is destroyed
+with its machine.

@@ -1,0 +1,82 @@
+\section{Static Scanning}
+\label{sec:scan}
+
+\subsection{Scanners and coverage}
+
+Each scanner runs as its own container's program, with no network and quarantine mounted
+read-only, pinned by hash in the worker image. Lazaret maps each scanner's severities to
+its own statuses (\cref{tab:scanners}) and parses its report; output that does not parse
+is a failure.
+
+\begin{table}[t]
+\caption{Scanner results and how Lazaret maps them.}
+\label{tab:scanners}
+\vskip 0.1in
+\begin{center}
+\begin{small}
+\begin{tabular}{@{}lp{2.4cm}p{2.4cm}@{}}
+\toprule
+Scanner & Fails on & Warns on \\
+\midrule
+ModelScan & critical, high & medium \\
+ModelAudit & critical & warnings \\
+Fickling & unsafe or denied import & other ML imports, malformed pickle \\
+gguf-radar & malicious & suspicious, incomplete \\
+\bottomrule
+\end{tabular}
+\end{small}
+\end{center}
+\vskip -0.1in
+\end{table}
+
+A \texttt{coverage} check makes the combination explicit. Every weight file must be read by
+every check its format needs: pickles by ModelScan, ModelAudit and Fickling; safetensors by
+Lazaret's header check and ModelAudit; GGUF by gguf-radar and ModelAudit; ONNX by Lazaret's
+parser and ModelAudit. A file one of them did not finish fails coverage, so a scanner that
+silently skips a file cannot leave it unexamined.
+
+Scanners disagree about what normal PyTorch checkpoints contain. Every PyTorch pickle calls
+\texttt{torch.\_utils.\_rebuild\_tensor\_v2}, which ModelAudit cannot prove safe, and
+Fickling flags any module path on its unsafe list, which catches training libraries such as
+\texttt{accelerate}. Lazaret treats those specific cases as notes or warnings rather than
+failures, since the pickle is never run and is rebuilt into safetensors anyway (\cref{sec:rebuild}).
+
+\subsection{Lazaret's own validators}
+
+Data files are promoted as they are, so Lazaret checks them strictly: every reader must see
+the same thing. JSON must be UTF-8 without a byte order mark, with no key twice in one
+object, no \texttt{NaN} or \texttt{Infinity}, no unpaired surrogates and no more than 128
+levels of nesting, because parsers disagree on each of those and a file that two readers
+read differently can show a reviewer one thing and the model another. A SentencePiece
+model must be well-formed protobuf to the last byte, with only known fields and exactly one
+unknown piece. Any other data file fails, since there is no check for it.
+
+Safetensors headers must be sane: known dtypes, sizes that match shapes, tensors packed end
+to end with nothing after them, and a shard index that matches the shards. Trailing bytes,
+overlapping offsets and a header that claims to run past the file are each failures.
+
+\subsection{Tensor checks}
+
+A read-only worker decodes F16, BF16, F32 and F64 values in kept safetensors, GGUF and ONNX
+weights. NaN or infinity fails, even in a bias. For matrices of at least 1{,}024 values, a
+constant value or a peak at least 64 times the RMS is a warning. Matrices whose names
+differ only by a layer number are compared with each other: identical bytes in two layers
+is a warning, and with five or more comparable layers, an RMS more than 16 times above or
+below the group median or a dtype unlike the majority is a warning. Each finding records
+the exact measurement, so a rescan that sees 64.01 where an approval covered 64.00 asks
+again even though both display as 64.0.
+
+An \texttt{architecture} check compares the root \texttt{config.json} with the safetensors
+headers for the dense layouts it knows (Llama and Mistral, Qwen2 and Qwen3, Gemma, BERT,
+GPT-2, ChatGLM, GLM and GLM4): layer counts, head widths, grouped-query projections,
+vocabulary size against embedding rows, and tokenizer ids that fit. Mixture-of-experts,
+vision and other specialised variants of known families are routed to review rather than
+passed on a check that cannot express them.
+
+\subsection{Pickle detonation}
+
+Optionally, Lazaret loads each pickle stream in its own container with no network and
+read-only files, using an unpickler that resolves standard-library globals and stubs
+third-party ones. An in-process audit hook and the gVisor monitor report what it does.
+A payload can wait or check where it is before acting, so a quiet detonation is evidence,
+not proof; the static scanners and the rebuild, which never runs a pickle, still apply.

@@ -1,0 +1,46 @@
+\section{Introduction}
+\label{sec:intro}
+
+Teams that run open-weight language models usually fetch them from the Hugging Face Hub by
+name and load them with the same libraries that will serve them. Each step of that path
+trusts the repository. A PyTorch checkpoint is a pickle, and unpickling runs whatever the
+file says. A repository may ship Python that \texttt{trust\_remote\_code} imports. A chat
+template is a Jinja program that rewrites every conversation before the model sees it. And
+the weights themselves can carry a planted behaviour that no file scanner looks for,
+from a backdoor trained in~\cite{gu2017badnets,hubinger2024sleeper} to a rank-one edit
+written into a single layer~\cite{meng2022rome}.
+
+Scanners exist for parts of this. ModelScan~\cite{modelscan}, ModelAudit~\cite{modelaudit}
+and Fickling~\cite{fickling} read pickles for dangerous imports; gguf-radar~\cite{ggufradar}
+checks GGUF files; Sigstore's model signing~\cite{modelsigning} attests to what was
+published. Each answers one question about one format, and each can fail quietly: a scanner
+that crashes, times out or does not understand a file often reports nothing, which reads as
+clean.
+
+Lazaret is a gate around those tools. It pulls a model at a pinned commit, checks it in
+sandboxes, rebuilds the weights into a canonical form, signs the result and promotes it to
+a trusted bucket that serving systems read instead of the Hub. Its design rests on a few
+rules applied at every step:
+
+\begin{itemize}
+\item \textbf{Fail closed.} A check that errors, times out, cannot parse its input, or
+cannot run for lack of setup is a failure, never a pass or a skip. Formats Lazaret cannot
+check are refused.
+\item \textbf{Warnings need people.} Findings that are suspicious but often legitimate are
+warnings: the run continues so every result is visible, but promotion needs sign-off from a
+configured number of approvers. An approval never clears a failure.
+\item \textbf{The scanned commit is the promoted commit.} Everything is pinned to a commit
+hash and to file hashes, and the GPU test loads exactly the file set that will be promoted.
+\item \textbf{Untrusted bytes stay in a sandbox.} The host process never deserialises a
+model file. Sandboxes have no secrets and no network beyond what a step needs, and only the
+promote step holds credentials for the trusted bucket.
+\end{itemize}
+
+This report describes the threat model (\cref{sec:threat}), how a run is structured
+(\cref{sec:overview}), each step in detail (\cref{sec:resolve,sec:scan,sec:template,sec:weightdiff,sec:gputest,sec:rebuild}),
+and the format-specific problems behind most of the code (\cref{sec:formats}). \Cref{sec:eval} reports a
+synthetic attack corpus, a set of clean models, and end-to-end runs of one chat model from
+each of four families (Qwen, DeepSeek, GLM and Nemotron) through every step, including a
+GPU load test. Those runs changed the gate: \cref{sec:lessons} lists what they exposed and
+how each point was handled, and \cref{sec:related} compares Lazaret with the tools
+teams use today.

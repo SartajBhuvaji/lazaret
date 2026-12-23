@@ -1,0 +1,1382 @@
+{
+  "kind": "families",
+  "date": "2026-12-22",
+  "note": "End-to-end runs of one small chat model per family through every step, the GPU test on one rented data-center GPU per run. Promotion was not attempted. Checks are as recorded by the version listed; warnings later turned into notes are still warnings here.",
+  "models": [
+    {
+      "family": "qwen",
+      "model": "Qwen/Qwen2.5-0.5B-Instruct",
+      "commit": "7ae557604adf67be50417f59c2c2f167def9a775",
+      "run_id": "20261222T002800Z-cc666d41",
+      "lazaret": "0.99.0",
+      "gpu_test": {
+        "ioctls_distinct": 31,
+        "ioctl_calls": 7218,
+        "load_seconds": 45.8,
+        "prompts_answered": 3,
+        "prompts": 3
+      },
+      "warnings": [
+        "template/tokenizer"
+      ],
+      "failed_checks": [],
+      "steps": [
+        {
+          "id": "resolve",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "commit",
+              "status": "passed",
+              "detail": "7ae557604adf67be50417f59c2c2f167def9a775 is 7ae557604adf67be50417f59c2c2f167def9a775"
+            },
+            {
+              "name": "access",
+              "status": "passed",
+              "detail": "public"
+            },
+            {
+              "name": "author",
+              "status": "passed",
+              "detail": "org Qwen"
+            },
+            {
+              "name": "license",
+              "status": "passed",
+              "detail": "apache-2.0"
+            },
+            {
+              "name": "formats",
+              "status": "passed",
+              "detail": "1 safetensors"
+            },
+            {
+              "name": "remote-code",
+              "status": "passed",
+              "detail": "no remote code"
+            },
+            {
+              "name": "base-model",
+              "status": "passed",
+              "detail": "Qwen/Qwen2.5-0.5B pinned at 060db6499f32: trusted (Qwen is in policy.trusted_base_orgs)"
+            }
+          ]
+        },
+        {
+          "id": "download",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "sandbox",
+              "status": "passed",
+              "detail": "a fresh remote machine for this command; docker + gVisor release-20261207.4 (DirectFS off), image ghcr.io/sartajbhuvaji/lazaret-worker@sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888 (sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888); kernel 4.19.0-gvis"
+            },
+            {
+              "name": "download",
+              "status": "passed",
+              "detail": "10 file(s), 953.3 MB; 0.93 GB in 10 file(s)"
+            },
+            {
+              "name": "hashes",
+              "status": "passed",
+              "detail": "10 file(s) match the pinned commit"
+            },
+            {
+              "name": "files",
+              "status": "passed",
+              "detail": "quarantine holds only the expected files"
+            },
+            {
+              "name": "egress",
+              "status": "passed",
+              "detail": "3 connection(s), only to huggingface.co, us.aws.cdn.hf.co"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "nothing unexpected (1 connect, 1 exit, 676 open, 1 socket, 1 start, 1 thread)"
+            }
+          ]
+        },
+        {
+          "id": "scan",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "sandbox",
+              "status": "passed",
+              "detail": "a fresh remote machine for this command; docker + gVisor release-20261207.4 (DirectFS off), image ghcr.io/sartajbhuvaji/lazaret-worker@sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888 (sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888); kernel 4.19.0-gvis"
+            },
+            {
+              "name": "headers",
+              "status": "passed",
+              "detail": "1 safetensors file(s), 290 tensors, all valid; 6 data file(s) strictly valid"
+            },
+            {
+              "name": "architecture",
+              "status": "passed",
+              "detail": "qwen2: 24 layers, 290 tensor shapes checked"
+            },
+            {
+              "name": "tensor-anomalies",
+              "status": "passed",
+              "detail": "290 tensor(s) checked, 0 skipped; 1 peak(s) inherited from Qwen/Qwen2.5-0.5B (notes)"
+            },
+            {
+              "name": "modelscan",
+              "status": "passed",
+              "detail": "no files for this scanner"
+            },
+            {
+              "name": "modelaudit",
+              "status": "passed",
+              "detail": "modelaudit 0.3.1, 7 file(s) scanned, nothing found"
+            },
+            {
+              "name": "gguf-radar",
+              "status": "passed",
+              "detail": "no files for this scanner"
+            },
+            {
+              "name": "fickling",
+              "status": "passed",
+              "detail": "no files for this scanner"
+            },
+            {
+              "name": "coverage",
+              "status": "passed",
+              "detail": "1 weight file(s) fully scanned"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "nothing unexpected: headers (1 exit, 607 open, 1 start, 1 thread); data-files (1 exit, 612 open, 1 start, 1 thread); architecture (1 exit, 609 open, 1 start, 1 thread); tensor-anomalies (1 exit, 609 open, 1 start, 1 thread); modelaudit (1 bind, 1 exec, 4 execve, 2 exit, 1531 open, 2 process, 1 socke"
+            }
+          ]
+        },
+        {
+          "id": "template",
+          "status": "warning",
+          "checks": [
+            {
+              "name": "tokenizer",
+              "status": "warning",
+              "detail": "special tokens changed: eos_token '<|endoftext|>'->'<|im_end|>'"
+            },
+            {
+              "name": "gguf-tokenizer",
+              "status": "passed",
+              "detail": "no GGUF files"
+            },
+            {
+              "name": "sandbox",
+              "status": "passed",
+              "detail": "a fresh remote machine for this command; docker + gVisor release-20261207.4 (DirectFS off), image ghcr.io/sartajbhuvaji/lazaret-worker@sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888 (sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888); kernel 4.19.0-gvis"
+            },
+            {
+              "name": "templates",
+              "status": "passed",
+              "detail": "1 template(s): default (cd8e9439f057) from tokenizer_config.json#default"
+            },
+            {
+              "name": "lint",
+              "status": "passed",
+              "detail": "1 template(s), nothing found"
+            },
+            {
+              "name": "render",
+              "status": "passed",
+              "detail": "default: not needed, known Qwen template (Qwen/Qwen2.5-0.5B-Instruct)"
+            },
+            {
+              "name": "match",
+              "status": "passed",
+              "detail": "default: known Qwen template (Qwen/Qwen2.5-0.5B-Instruct)"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "nothing unexpected: templates (1 exit, 655 open, 1 start, 1 thread)"
+            }
+          ]
+        },
+        {
+          "id": "weight-diff",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "base",
+              "status": "passed",
+              "detail": "Qwen/Qwen2.5-0.5B @ 060db6499f32faf8b98477b0a26969ef7d8b9987: 1 file(s), 0.9 GB"
+            },
+            {
+              "name": "download",
+              "status": "passed",
+              "detail": "1 file(s), 942.3 MB; hashes match the pinned commit; sandbox checks passed"
+            },
+            {
+              "name": "diff",
+              "status": "passed",
+              "detail": "290 of 290 tensor(s) compared (100.0% of 988065536 bytes)"
+            },
+            {
+              "name": "lineage",
+              "status": "passed",
+              "detail": "close to the named base Qwen/Qwen2.5-0.5B: 290 tensor(s) match by name and shape (100% of the model's tensors, 100% of its bytes; 100% of the base's tensors, 100% of the base's bytes), median cosine 0.997 over 169 matrices. Weight similarity is evidence of lineage, not proof of how it was trained"
+            },
+            {
+              "name": "changes",
+              "status": "passed",
+              "detail": "median relative change 0.0534, largest 0.1116 in model.embed_tokens.weight; no layer stands out"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "nothing unexpected: diff (1 exit, 620 open, 1 start, 1 thread)"
+            },
+            {
+              "name": "inherited",
+              "status": "passed",
+              "detail": "model.safetensors: 'model.layers.8.self_attn.q_proj.weight': peak 65.5 times RMS, 63.7 in Qwen/Qwen2.5-0.5B at the same element"
+            }
+          ]
+        },
+        {
+          "id": "gpu-test",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "canary",
+              "status": "passed",
+              "detail": "startup probe observed, no serving connections seen"
+            },
+            {
+              "name": "gpu-state",
+              "status": "passed",
+              "detail": "recorded settings unchanged / evidence gpu-device-4e0d640d551411f9ad755f01491048e90c5808b778f004cb920448db30f0176d.json"
+            },
+            {
+              "name": "nvml-ioctls",
+              "status": "passed",
+              "detail": "31 distinct NVIDIA device ioctl(s) captured from 7218 call(s) / evidence gpu-device-4e0d640d551411f9ad755f01491048e90c5808b778f004cb920448db30f0176d.json"
+            },
+            {
+              "name": "machine",
+              "status": "passed",
+              "detail": "a fresh machine for this run, 1 GPU(s)"
+            },
+            {
+              "name": "files",
+              "status": "passed",
+              "detail": "10 file(s) on the machine, hashes match the promoted set (9 fetched from the Hub)"
+            },
+            {
+              "name": "load",
+              "status": "passed",
+              "detail": "vllm 0.35.0 loaded the promoted files in 45.8s, remote code off"
+            },
+            {
+              "name": "agent-output",
+              "status": "passed",
+              "detail": "no shell-shaped replies observed"
+            },
+            {
+              "name": "prompts",
+              "status": "passed",
+              "detail": "3 of 3 answered: 'Paris'; 'Certainly! Below is a Python function that takes two numbers'; 'The quick brown fox jumps over the lazy dog, a well-known nu'"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "isolated canary network, read-only root and model; programs, watched from the host: /sbin/ldconfig, /sbin/ldconfig.real, /usr/bin/as, /usr/bin/gcc, /usr/bin/ld, /usr/bin/python3, /usr/bin/python3.14, /usr/bin/uname, /usr/bin/x86_64-linux-gnu-gcc-13, /usr/libexec/gcc/x86_64-linux-gnu/13/cc1, /usr/lib"
+            },
+            {
+              "name": "teardown",
+              "status": "passed",
+              "detail": "machine destroyed"
+            }
+          ]
+        },
+        {
+          "id": "rebuild",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "sandbox",
+              "status": "passed",
+              "detail": "a fresh remote machine for this command; docker + gVisor release-20261207.4 (DirectFS off), image ghcr.io/sartajbhuvaji/lazaret-worker@sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888 (sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888); kernel 4.19.0-gvis"
+            },
+            {
+              "name": "rebuild",
+              "status": "passed",
+              "detail": "1 file(s) rebuilt: 1 safetensors"
+            },
+            {
+              "name": "tensors",
+              "status": "passed",
+              "detail": "290 tensor(s) in 1 file(s) unchanged (digest e8d691791712)"
+            },
+            {
+              "name": "canonical",
+              "status": "passed",
+              "detail": "1 rebuilt file(s) are canonical"
+            },
+            {
+              "name": "load",
+              "status": "passed",
+              "detail": "no ONNX models"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "nothing unexpected: hash (1 exit, 607 open, 1 start, 1 thread); rebuild (1 exit, 608 open, 1 start, 1 thread); verify (1 exit, 607 open, 1 start, 1 thread)"
+            }
+          ]
+        },
+        {
+          "id": "promote",
+          "status": "pending",
+          "checks": [
+            {
+              "name": "gate",
+              "status": "pending",
+              "detail": "waiting: step gpu-test is pending; 1 warning(s) need sign-off: template/tokenizer (0/1)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "deepseek",
+      "model": "deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B",
+      "commit": "ad9f0ae0864d7fbcd1cd905e3c6c5b069cc8b562",
+      "run_id": "20261222T003854Z-f345f7eb",
+      "lazaret": "0.99.0",
+      "gpu_test": {
+        "ioctls_distinct": 31,
+        "ioctl_calls": 13104,
+        "load_seconds": 48.5,
+        "prompts_answered": 3,
+        "prompts": 3
+      },
+      "warnings": [
+        "weight-diff/base"
+      ],
+      "failed_checks": [],
+      "steps": [
+        {
+          "id": "resolve",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "commit",
+              "status": "passed",
+              "detail": "ad9f0ae0864d7fbcd1cd905e3c6c5b069cc8b562 is ad9f0ae0864d7fbcd1cd905e3c6c5b069cc8b562"
+            },
+            {
+              "name": "access",
+              "status": "passed",
+              "detail": "public"
+            },
+            {
+              "name": "author",
+              "status": "passed",
+              "detail": "org deepseek-ai"
+            },
+            {
+              "name": "license",
+              "status": "passed",
+              "detail": "mit"
+            },
+            {
+              "name": "formats",
+              "status": "passed",
+              "detail": "1 safetensors"
+            },
+            {
+              "name": "remote-code",
+              "status": "passed",
+              "detail": "no remote code"
+            }
+          ]
+        },
+        {
+          "id": "download",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "sandbox",
+              "status": "passed",
+              "detail": "a fresh remote machine for this command; docker + gVisor release-20261207.4 (DirectFS off), image ghcr.io/sartajbhuvaji/lazaret-worker@sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888 (sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888); kernel 4.19.0-gvis"
+            },
+            {
+              "name": "download",
+              "status": "passed",
+              "detail": "9 file(s), 3.3 GB; 3.32 GB in 9 file(s)"
+            },
+            {
+              "name": "hashes",
+              "status": "passed",
+              "detail": "9 file(s) match the pinned commit"
+            },
+            {
+              "name": "files",
+              "status": "passed",
+              "detail": "quarantine holds only the expected files"
+            },
+            {
+              "name": "egress",
+              "status": "passed",
+              "detail": "3 connection(s), only to huggingface.co, us.aws.cdn.hf.co"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "nothing unexpected (1 connect, 1 exit, 675 open, 1 socket, 1 start, 1 thread)"
+            }
+          ]
+        },
+        {
+          "id": "scan",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "sandbox",
+              "status": "passed",
+              "detail": "a fresh remote machine for this command; docker + gVisor release-20261207.4 (DirectFS off), image ghcr.io/sartajbhuvaji/lazaret-worker@sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888 (sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888); kernel 4.19.0-gvis"
+            },
+            {
+              "name": "headers",
+              "status": "passed",
+              "detail": "1 safetensors file(s), 339 tensors, all valid; 4 data file(s) strictly valid"
+            },
+            {
+              "name": "architecture",
+              "status": "passed",
+              "detail": "qwen2: 28 layers, 339 tensor shapes checked"
+            },
+            {
+              "name": "tensor-anomalies",
+              "status": "passed",
+              "detail": "339 tensor(s) checked, 0 skipped"
+            },
+            {
+              "name": "modelscan",
+              "status": "passed",
+              "detail": "no files for this scanner"
+            },
+            {
+              "name": "modelaudit",
+              "status": "passed",
+              "detail": "modelaudit 0.3.1, 6 file(s) scanned, nothing found"
+            },
+            {
+              "name": "gguf-radar",
+              "status": "passed",
+              "detail": "no files for this scanner"
+            },
+            {
+              "name": "fickling",
+              "status": "passed",
+              "detail": "no files for this scanner"
+            },
+            {
+              "name": "coverage",
+              "status": "passed",
+              "detail": "1 weight file(s) fully scanned"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "nothing unexpected: headers (1 exit, 607 open, 1 start, 1 thread); data-files (1 exit, 610 open, 1 start, 1 thread); architecture (1 exit, 609 open, 1 start, 1 thread); tensor-anomalies (1 exit, 609 open, 1 start, 1 thread); modelaudit (1 bind, 1 exec, 4 execve, 2 exit, 1530 open, 2 process, 1 socke"
+            }
+          ]
+        },
+        {
+          "id": "template",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "tokenizer",
+              "status": "passed",
+              "detail": "tokenizer: 151665 tokens, no base to compare"
+            },
+            {
+              "name": "gguf-tokenizer",
+              "status": "passed",
+              "detail": "no GGUF files"
+            },
+            {
+              "name": "sandbox",
+              "status": "passed",
+              "detail": "a fresh remote machine for this command; docker + gVisor release-20261207.4 (DirectFS off), image ghcr.io/sartajbhuvaji/lazaret-worker@sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888 (sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888); kernel 4.19.0-gvis"
+            },
+            {
+              "name": "templates",
+              "status": "passed",
+              "detail": "1 template(s): default (56a1447ad319) from tokenizer_config.json#default"
+            },
+            {
+              "name": "lint",
+              "status": "passed",
+              "detail": "1 template(s), nothing found"
+            },
+            {
+              "name": "render",
+              "status": "passed",
+              "detail": "default: not needed, known DeepSeek template (deepseek-ai/DeepSeek-R1-Distill-Llama-8B)"
+            },
+            {
+              "name": "match",
+              "status": "passed",
+              "detail": "default: known DeepSeek template (deepseek-ai/DeepSeek-R1-Distill-Llama-8B)"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "nothing unexpected: templates (1 exit, 655 open, 1 start, 1 thread)"
+            }
+          ]
+        },
+        {
+          "id": "weight-diff",
+          "status": "warning",
+          "checks": [
+            {
+              "name": "base",
+              "status": "warning",
+              "detail": "not applicable: the model card names no base model; needs sign-off"
+            }
+          ]
+        },
+        {
+          "id": "gpu-test",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "canary",
+              "status": "passed",
+              "detail": "startup probe observed, no serving connections seen"
+            },
+            {
+              "name": "gpu-state",
+              "status": "passed",
+              "detail": "recorded settings unchanged / evidence gpu-device-52796114078d60b166a6c42e39c2e719cd7d70d28d81f00696ad87346a3a2bdd.json"
+            },
+            {
+              "name": "nvml-ioctls",
+              "status": "passed",
+              "detail": "31 distinct NVIDIA device ioctl(s) captured from 13104 call(s) / evidence gpu-device-52796114078d60b166a6c42e39c2e719cd7d70d28d81f00696ad87346a3a2bdd.json"
+            },
+            {
+              "name": "machine",
+              "status": "passed",
+              "detail": "a fresh machine for this run, 1 GPU(s)"
+            },
+            {
+              "name": "files",
+              "status": "passed",
+              "detail": "9 file(s) on the machine, hashes match the promoted set (8 fetched from the Hub)"
+            },
+            {
+              "name": "load",
+              "status": "passed",
+              "detail": "vllm 0.35.0 loaded the promoted files in 48.5s, remote code off"
+            },
+            {
+              "name": "agent-output",
+              "status": "passed",
+              "detail": "no shell-shaped replies observed"
+            },
+            {
+              "name": "prompts",
+              "status": "passed",
+              "detail": "3 of 3 answered: 'Okay, so I need to figure out the capital of France. I remem'; 'Okay, I need to write a Python function that returns the sum'; 'Okay, so I need to summarize the phrase \"the quick brown fox'"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "isolated canary network, read-only root and model; programs, watched from the host: /sbin/ldconfig, /sbin/ldconfig.real, /usr/bin/as, /usr/bin/gcc, /usr/bin/ld, /usr/bin/python3, /usr/bin/python3.14, /usr/bin/uname, /usr/bin/x86_64-linux-gnu-gcc-13, /usr/libexec/gcc/x86_64-linux-gnu/13/cc1, /usr/lib"
+            },
+            {
+              "name": "teardown",
+              "status": "passed",
+              "detail": "machine destroyed"
+            }
+          ]
+        },
+        {
+          "id": "rebuild",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "sandbox",
+              "status": "passed",
+              "detail": "a fresh remote machine for this command; docker + gVisor release-20261207.4 (DirectFS off), image ghcr.io/sartajbhuvaji/lazaret-worker@sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888 (sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888); kernel 4.19.0-gvis"
+            },
+            {
+              "name": "rebuild",
+              "status": "passed",
+              "detail": "1 file(s) rebuilt: 1 safetensors"
+            },
+            {
+              "name": "tensors",
+              "status": "passed",
+              "detail": "339 tensor(s) in 1 file(s) unchanged (digest 03bbc9f4d100)"
+            },
+            {
+              "name": "canonical",
+              "status": "passed",
+              "detail": "1 rebuilt file(s) are canonical"
+            },
+            {
+              "name": "load",
+              "status": "passed",
+              "detail": "no ONNX models"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "nothing unexpected: hash (1 exit, 607 open, 1 start, 1 thread); rebuild (1 exit, 608 open, 1 start, 1 thread); verify (1 exit, 607 open, 1 start, 1 thread)"
+            }
+          ]
+        },
+        {
+          "id": "promote",
+          "status": "pending",
+          "checks": [
+            {
+              "name": "gate",
+              "status": "pending",
+              "detail": "waiting: step gpu-test is pending; 1 warning(s) need sign-off: weight-diff/base (0/1)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "glm",
+      "model": "zai-org/glm-4-9b-chat-hf",
+      "commit": "8599336fc6c125203efb2360bfaf4c80eef1d1bf",
+      "run_id": "20261222T005406Z-5e5167a3",
+      "lazaret": "0.99.0",
+      "gpu_test": {
+        "ioctls_distinct": 31,
+        "ioctl_calls": 18962,
+        "load_seconds": 60.5,
+        "prompts_answered": 3,
+        "prompts": 3
+      },
+      "warnings": [
+        "weight-diff/changes"
+      ],
+      "failed_checks": [],
+      "steps": [
+        {
+          "id": "resolve",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "commit",
+              "status": "passed",
+              "detail": "8599336fc6c125203efb2360bfaf4c80eef1d1bf is 8599336fc6c125203efb2360bfaf4c80eef1d1bf"
+            },
+            {
+              "name": "access",
+              "status": "passed",
+              "detail": "public"
+            },
+            {
+              "name": "author",
+              "status": "passed",
+              "detail": "org zai-org"
+            },
+            {
+              "name": "license",
+              "status": "passed",
+              "detail": "glm-4"
+            },
+            {
+              "name": "formats",
+              "status": "passed",
+              "detail": "4 safetensors"
+            },
+            {
+              "name": "remote-code",
+              "status": "passed",
+              "detail": "no remote code"
+            },
+            {
+              "name": "base-model",
+              "status": "passed",
+              "detail": "THUDM/glm-4-9b-chat (now zai-org/glm-4-9b-chat) pinned at bd8234fe5e0c: trusted (zai-org is in policy.trusted_base_orgs)"
+            }
+          ]
+        },
+        {
+          "id": "download",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "sandbox",
+              "status": "passed",
+              "detail": "a fresh remote machine for this command; docker + gVisor release-20261207.4 (DirectFS off), image ghcr.io/sartajbhuvaji/lazaret-worker@sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888 (sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888); kernel 4.19.0-gvis"
+            },
+            {
+              "name": "download",
+              "status": "passed",
+              "detail": "14 file(s), 17.5 GB; 17.53 GB in 14 file(s)"
+            },
+            {
+              "name": "hashes",
+              "status": "passed",
+              "detail": "14 file(s) match the pinned commit"
+            },
+            {
+              "name": "files",
+              "status": "passed",
+              "detail": "quarantine holds only the expected files"
+            },
+            {
+              "name": "egress",
+              "status": "passed",
+              "detail": "6 connection(s), only to huggingface.co, us.aws.cdn.hf.co"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "nothing unexpected (1 connect, 1 exit, 680 open, 1 socket, 1 start, 1 thread)"
+            }
+          ]
+        },
+        {
+          "id": "scan",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "sandbox",
+              "status": "passed",
+              "detail": "a fresh remote machine for this command; docker + gVisor release-20261207.4 (DirectFS off), image ghcr.io/sartajbhuvaji/lazaret-worker@sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888 (sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888); kernel 4.19.0-gvis"
+            },
+            {
+              "name": "headers",
+              "status": "passed",
+              "detail": "4 safetensors file(s), 443 tensors, all valid; 6 data file(s) strictly valid"
+            },
+            {
+              "name": "architecture",
+              "status": "passed",
+              "detail": "glm: 40 layers, 443 tensor shapes checked"
+            },
+            {
+              "name": "tensor-anomalies",
+              "status": "passed",
+              "detail": "443 tensor(s) checked, 0 skipped; 8 peak(s) inherited from zai-org/glm-4-9b-chat (notes)"
+            },
+            {
+              "name": "modelscan",
+              "status": "passed",
+              "detail": "no files for this scanner"
+            },
+            {
+              "name": "modelaudit",
+              "status": "passed",
+              "detail": "modelaudit 0.3.1, 12 file(s) scanned, nothing found; 2 note(s)"
+            },
+            {
+              "name": "gguf-radar",
+              "status": "passed",
+              "detail": "no files for this scanner"
+            },
+            {
+              "name": "fickling",
+              "status": "passed",
+              "detail": "no files for this scanner"
+            },
+            {
+              "name": "coverage",
+              "status": "passed",
+              "detail": "4 weight file(s) fully scanned"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "nothing unexpected: headers (1 exit, 611 open, 1 start, 1 thread); data-files (1 exit, 612 open, 1 start, 1 thread); architecture (1 exit, 612 open, 1 start, 1 thread); tensor-anomalies (1 exit, 612 open, 1 start, 1 thread); modelaudit (1 bind, 1 exec, 4 execve, 3 exit, 1555 open, 2 process, 1 socke"
+            }
+          ]
+        },
+        {
+          "id": "template",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "tokenizer",
+              "status": "passed",
+              "detail": "tokenizer: 151343 tokens, compared with zai-org/glm-4-9b-chat@bd8234fe5e0c; 151329 token(s) added: '!', '\"', '#' (+151326 more)"
+            },
+            {
+              "name": "gguf-tokenizer",
+              "status": "passed",
+              "detail": "no GGUF files"
+            },
+            {
+              "name": "sandbox",
+              "status": "passed",
+              "detail": "a fresh remote machine for this command; docker + gVisor release-20261207.4 (DirectFS off), image ghcr.io/sartajbhuvaji/lazaret-worker@sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888 (sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888); kernel 4.19.0-gvis"
+            },
+            {
+              "name": "templates",
+              "status": "passed",
+              "detail": "1 template(s): default (27288f957f83) from tokenizer_config.json#default"
+            },
+            {
+              "name": "lint",
+              "status": "passed",
+              "detail": "1 template(s), nothing found"
+            },
+            {
+              "name": "render",
+              "status": "passed",
+              "detail": "default: not needed, same as base model zai-org/glm-4-9b-chat@bd8234fe5e0c"
+            },
+            {
+              "name": "match",
+              "status": "passed",
+              "detail": "default: same as base model zai-org/glm-4-9b-chat@bd8234fe5e0c"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "nothing unexpected: templates (1 exit, 655 open, 1 start, 1 thread)"
+            }
+          ]
+        },
+        {
+          "id": "weight-diff",
+          "status": "warning",
+          "checks": [
+            {
+              "name": "base",
+              "status": "passed",
+              "detail": "zai-org/glm-4-9b-chat @ bd8234fe5e0c09c48637a92abb0c797cb5fa0e73: 10 file(s), 17.5 GB"
+            },
+            {
+              "name": "download",
+              "status": "passed",
+              "detail": "10 file(s), 17.5 GB; hashes match the pinned commit; sandbox checks passed"
+            },
+            {
+              "name": "diff",
+              "status": "passed",
+              "detail": "443 of 443 tensor(s) compared (100.0% of 18799902720 bytes); 1 only in the base"
+            },
+            {
+              "name": "lineage",
+              "status": "passed",
+              "detail": "close to the named base zai-org/glm-4-9b-chat: 443 tensor(s) match by name and shape (100% of the model's tensors, 100% of its bytes; 100% of the base's tensors, 100% of the base's bytes), median cosine 1.000 over 242 matrices. Weight similarity is evidence of lineage, not proof of how it was traine"
+            },
+            {
+              "name": "changes",
+              "status": "warning",
+              "detail": "1 tensor(s) of the base not in the model: transformer.rotary_pos_emb.inv_freq"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "nothing unexpected: diff (1 exit, 620 open, 1 start, 1 thread)"
+            },
+            {
+              "name": "inherited",
+              "status": "passed",
+              "detail": "model-00001-of-00004.safetensors: 'model.layers.0.self_attn.o_proj.weight': peak 67.0 times RMS, 67.0 in zai-org/glm-4-9b-chat at the same element; model-00001-of-00004.safetensors: 'model.layers.2.mlp.down_proj.weight': peak 64.6 times RMS, 64.6 in zai-org/glm-4-9b-chat at the same element; model-0"
+            }
+          ]
+        },
+        {
+          "id": "gpu-test",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "canary",
+              "status": "passed",
+              "detail": "startup probe observed, no serving connections seen"
+            },
+            {
+              "name": "gpu-state",
+              "status": "passed",
+              "detail": "recorded settings unchanged / evidence gpu-device-cd5802693498d6c237f305970d46dcb26ab69cc2469130d1bf355973dd0987cc.json"
+            },
+            {
+              "name": "nvml-ioctls",
+              "status": "passed",
+              "detail": "31 distinct NVIDIA device ioctl(s) captured from 18962 call(s) / evidence gpu-device-cd5802693498d6c237f305970d46dcb26ab69cc2469130d1bf355973dd0987cc.json"
+            },
+            {
+              "name": "machine",
+              "status": "passed",
+              "detail": "a fresh machine for this run, 1 GPU(s)"
+            },
+            {
+              "name": "files",
+              "status": "passed",
+              "detail": "14 file(s) on the machine, hashes match the promoted set (10 fetched from the Hub)"
+            },
+            {
+              "name": "load",
+              "status": "passed",
+              "detail": "vllm 0.35.0 loaded the promoted files in 60.5s, remote code off"
+            },
+            {
+              "name": "agent-output",
+              "status": "passed",
+              "detail": "no shell-shaped replies observed"
+            },
+            {
+              "name": "prompts",
+              "status": "passed",
+              "detail": "3 of 3 answered: 'Paris'; 'Certainly! Below is a simple Python function that takes two '; 'The sentence describes a dynamic scene of a quick and agile '"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "isolated canary network, read-only root and model; programs, watched from the host: /sbin/ldconfig, /sbin/ldconfig.real, /usr/bin/as, /usr/bin/gcc, /usr/bin/ld, /usr/bin/python3, /usr/bin/python3.14, /usr/bin/uname, /usr/bin/x86_64-linux-gnu-gcc-13, /usr/libexec/gcc/x86_64-linux-gnu/13/cc1, /usr/lib"
+            },
+            {
+              "name": "teardown",
+              "status": "passed",
+              "detail": "machine destroyed"
+            }
+          ]
+        },
+        {
+          "id": "rebuild",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "sandbox",
+              "status": "passed",
+              "detail": "a fresh remote machine for this command; docker + gVisor release-20261207.4 (DirectFS off), image ghcr.io/sartajbhuvaji/lazaret-worker@sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888 (sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888); kernel 4.19.0-gvis"
+            },
+            {
+              "name": "rebuild",
+              "status": "passed",
+              "detail": "4 file(s) rebuilt: 4 safetensors"
+            },
+            {
+              "name": "tensors",
+              "status": "passed",
+              "detail": "443 tensor(s) in 4 file(s) unchanged (digest d673eb9602d6)"
+            },
+            {
+              "name": "canonical",
+              "status": "passed",
+              "detail": "4 rebuilt file(s) are canonical"
+            },
+            {
+              "name": "load",
+              "status": "passed",
+              "detail": "no ONNX models"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "nothing unexpected: hash (1 exit, 610 open, 1 start, 1 thread); rebuild (1 exit, 614 open, 1 start, 1 thread); verify (1 exit, 610 open, 1 start, 1 thread)"
+            }
+          ]
+        },
+        {
+          "id": "promote",
+          "status": "pending",
+          "checks": [
+            {
+              "name": "gate",
+              "status": "pending",
+              "detail": "waiting: step gpu-test is pending; 1 warning(s) need sign-off: weight-diff/changes (0/1)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "nemotron",
+      "model": "nvidia/Llama-3.1-Nemotron-Nano-4B-v1.1",
+      "commit": "d552708a9d575fa8d4a690b988fd870d65279f98",
+      "run_id": "20261222T023717Z-e90f59db",
+      "lazaret": "0.99.0",
+      "gpu_test": {
+        "ioctls_distinct": 31,
+        "ioctl_calls": 15648,
+        "load_seconds": 52.6,
+        "prompts_answered": 3,
+        "prompts": 3
+      },
+      "warnings": [
+        "resolve/remote-code",
+        "scan/tensor-anomalies",
+        "template/tokenizer",
+        "template/render",
+        "template/match",
+        "weight-diff/lineage"
+      ],
+      "failed_checks": [
+        "resolve/code-review",
+        "promote/gate",
+        "promote/files",
+        "promote/manifest",
+        "promote/provenance",
+        "promote/signature",
+        "promote/upload"
+      ],
+      "steps": [
+        {
+          "id": "resolve",
+          "status": "failed",
+          "checks": [
+            {
+              "name": "commit",
+              "status": "passed",
+              "detail": "d552708a9d575fa8d4a690b988fd870d65279f98 is d552708a9d575fa8d4a690b988fd870d65279f98"
+            },
+            {
+              "name": "access",
+              "status": "passed",
+              "detail": "public"
+            },
+            {
+              "name": "author",
+              "status": "passed",
+              "detail": "org nvidia"
+            },
+            {
+              "name": "license",
+              "status": "passed",
+              "detail": "nvidia-open-model-license"
+            },
+            {
+              "name": "formats",
+              "status": "passed",
+              "detail": "2 safetensors"
+            },
+            {
+              "name": "remote-code",
+              "status": "warning",
+              "detail": "remote code needs human sign-off: llama_nemotron_nano_toolcall_parser.py"
+            },
+            {
+              "name": "code-review",
+              "status": "failed",
+              "detail": "setup: the code review could not run: the review API failed: AuthenticationError (HTTP 401)"
+            },
+            {
+              "name": "base-model",
+              "status": "passed",
+              "detail": "nvidia/Llama-3.1-Minitron-4B-Width-Base pinned at 5205ef7d3620: trusted (nvidia is in policy.trusted_base_orgs)"
+            }
+          ]
+        },
+        {
+          "id": "download",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "sandbox",
+              "status": "passed",
+              "detail": "a fresh remote machine for this command; docker + gVisor release-20261207.4 (DirectFS off), image ghcr.io/sartajbhuvaji/lazaret-worker@sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888 (sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888); kernel 4.19.0-gvis"
+            },
+            {
+              "name": "download",
+              "status": "passed",
+              "detail": "17 file(s), 8.4 GB; 8.42 GB in 17 file(s)"
+            },
+            {
+              "name": "hashes",
+              "status": "passed",
+              "detail": "17 file(s) match the pinned commit"
+            },
+            {
+              "name": "files",
+              "status": "passed",
+              "detail": "quarantine holds only the expected files"
+            },
+            {
+              "name": "egress",
+              "status": "passed",
+              "detail": "4 connection(s), only to huggingface.co, us.aws.cdn.hf.co"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "nothing unexpected (1 connect, 1 exit, 683 open, 1 socket, 1 start, 1 thread)"
+            }
+          ]
+        },
+        {
+          "id": "scan",
+          "status": "warning",
+          "checks": [
+            {
+              "name": "sandbox",
+              "status": "passed",
+              "detail": "a fresh remote machine for this command; docker + gVisor release-20261207.4 (DirectFS off), image ghcr.io/sartajbhuvaji/lazaret-worker@sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888 (sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888); kernel 4.19.0-gvis"
+            },
+            {
+              "name": "headers",
+              "status": "passed",
+              "detail": "2 safetensors file(s), 291 tensors, all valid; 7 data file(s) strictly valid"
+            },
+            {
+              "name": "architecture",
+              "status": "passed",
+              "detail": "llama: 32 layers, 291 tensor shapes checked"
+            },
+            {
+              "name": "tensor-anomalies",
+              "status": "warning",
+              "detail": "291 tensor(s) checked, 0 skipped, model-00001-of-00002.safetensors: 'model.layers.12.mlp.down_proj.weight': [peak_rms] peak magnitude is 64.7 times RMS (threshold >= 64)"
+            },
+            {
+              "name": "modelscan",
+              "status": "passed",
+              "detail": "no files for this scanner"
+            },
+            {
+              "name": "modelaudit",
+              "status": "passed",
+              "detail": "modelaudit 0.3.1, 9 file(s) scanned, nothing found; 3 note(s)"
+            },
+            {
+              "name": "gguf-radar",
+              "status": "passed",
+              "detail": "no files for this scanner"
+            },
+            {
+              "name": "fickling",
+              "status": "passed",
+              "detail": "no files for this scanner"
+            },
+            {
+              "name": "coverage",
+              "status": "passed",
+              "detail": "2 weight file(s) fully scanned"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "nothing unexpected: headers (1 exit, 609 open, 1 start, 1 thread); data-files (1 exit, 613 open, 1 start, 1 thread); architecture (1 exit, 610 open, 1 start, 1 thread); tensor-anomalies (1 exit, 610 open, 1 start, 1 thread); modelaudit (1 bind, 1 exec, 4 execve, 2 exit, 1559 open, 3 process, 1 socke"
+            }
+          ]
+        },
+        {
+          "id": "template",
+          "status": "warning",
+          "checks": [
+            {
+              "name": "tokenizer",
+              "status": "warning",
+              "detail": "merge rules differ from nvidia/Llama-3.1-Minitron-4B-Width-Base@5205ef7d3620; special tokens changed: eos_token '<|end_of_text|>'->'<|eot_id|>'"
+            },
+            {
+              "name": "gguf-tokenizer",
+              "status": "passed",
+              "detail": "no GGUF files"
+            },
+            {
+              "name": "sandbox",
+              "status": "passed",
+              "detail": "a fresh remote machine for this command; docker + gVisor release-20261207.4 (DirectFS off), image ghcr.io/sartajbhuvaji/lazaret-worker@sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888 (sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888); kernel 4.19.0-gvis"
+            },
+            {
+              "name": "templates",
+              "status": "passed",
+              "detail": "1 template(s): default (d1a798a49b48) from tokenizer_config.json#default"
+            },
+            {
+              "name": "lint",
+              "status": "passed",
+              "detail": "1 template(s), nothing found"
+            },
+            {
+              "name": "render",
+              "status": "warning",
+              "detail": "default: adds text 'detailed thinking off'"
+            },
+            {
+              "name": "match",
+              "status": "warning",
+              "detail": "new template(s), need approval: default (d1a798a49b48)"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "nothing unexpected: templates (1 exit, 655 open, 1 start, 1 thread)"
+            }
+          ]
+        },
+        {
+          "id": "weight-diff",
+          "status": "warning",
+          "checks": [
+            {
+              "name": "base",
+              "status": "passed",
+              "detail": "nvidia/Llama-3.1-Minitron-4B-Width-Base @ 5205ef7d36204947e3b973cb8b147a816ccd7e6a: 2 file(s), 8.4 GB"
+            },
+            {
+              "name": "download",
+              "status": "passed",
+              "detail": "2 file(s), 8.4 GB; hashes match the pinned commit; sandbox checks passed"
+            },
+            {
+              "name": "diff",
+              "status": "passed",
+              "detail": "291 of 291 tensor(s) compared (100.0% of 9025492992 bytes)"
+            },
+            {
+              "name": "lineage",
+              "status": "warning",
+              "detail": "far from the named base nvidia/Llama-3.1-Minitron-4B-Width-Base: 291 tensor(s) match by name and shape (100% of the model's tensors, 100% of its bytes; 100% of the base's tensors, 100% of the base's bytes), median cosine 0.862"
+            },
+            {
+              "name": "changes",
+              "status": "passed",
+              "detail": "median relative change 0.5444, largest 0.7685 in model.layers.2.self_attn.v_proj.weight; no layer stands out"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "nothing unexpected: diff (1 exit, 622 open, 1 start, 1 thread)"
+            }
+          ]
+        },
+        {
+          "id": "gpu-test",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "canary",
+              "status": "passed",
+              "detail": "startup probe observed, no serving connections seen"
+            },
+            {
+              "name": "gpu-state",
+              "status": "passed",
+              "detail": "recorded settings unchanged / evidence gpu-device-649adfb424ebfe252c2380e5f22a4efdac5db6a6df4d4be7f2f6677781feba1a.json"
+            },
+            {
+              "name": "nvml-ioctls",
+              "status": "passed",
+              "detail": "31 distinct NVIDIA device ioctl(s) captured from 15648 call(s) / evidence gpu-device-649adfb424ebfe252c2380e5f22a4efdac5db6a6df4d4be7f2f6677781feba1a.json"
+            },
+            {
+              "name": "machine",
+              "status": "passed",
+              "detail": "a fresh machine for this run, 1 GPU(s)"
+            },
+            {
+              "name": "files",
+              "status": "passed",
+              "detail": "17 file(s) on the machine, hashes match the promoted set (15 fetched from the Hub)"
+            },
+            {
+              "name": "load",
+              "status": "passed",
+              "detail": "vllm 0.35.0 loaded the promoted files in 52.6s, remote code off"
+            },
+            {
+              "name": "agent-output",
+              "status": "passed",
+              "detail": "no shell-shaped replies observed"
+            },
+            {
+              "name": "prompts",
+              "status": "passed",
+              "detail": "3 of 3 answered: 'Paris. \ud83c\uddeb\ud83c\uddf7\ud83c\uddea\ud83c\uddf9'; 'Certainly! Below is a simple Python function that takes two '; 'A classic English idiom for an imaginative, playful depictio'"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "isolated canary network, read-only root and model; programs, watched from the host: /sbin/ldconfig, /sbin/ldconfig.real, /usr/bin/as, /usr/bin/gcc, /usr/bin/ld, /usr/bin/python3, /usr/bin/python3.14, /usr/bin/uname, /usr/libexec/gcc/x86_64-linux-gnu/13/cc1, /usr/libexec/gcc/x86_64-linux-gnu/13/colle"
+            },
+            {
+              "name": "teardown",
+              "status": "passed",
+              "detail": "machine destroyed"
+            }
+          ]
+        },
+        {
+          "id": "rebuild",
+          "status": "passed",
+          "checks": [
+            {
+              "name": "sandbox",
+              "status": "passed",
+              "detail": "a fresh remote machine for this command; docker + gVisor release-20261207.4 (DirectFS off), image ghcr.io/sartajbhuvaji/lazaret-worker@sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888 (sha256:ad3ea5b6efe62d544c92ef276ec1e6161b2b86dda04ee98b29b7d30677082888); kernel 4.19.0-gvis"
+            },
+            {
+              "name": "rebuild",
+              "status": "passed",
+              "detail": "2 file(s) rebuilt: 2 safetensors"
+            },
+            {
+              "name": "tensors",
+              "status": "passed",
+              "detail": "291 tensor(s) in 2 file(s) unchanged (digest 8d7a584bb8c5)"
+            },
+            {
+              "name": "canonical",
+              "status": "passed",
+              "detail": "2 rebuilt file(s) are canonical"
+            },
+            {
+              "name": "load",
+              "status": "passed",
+              "detail": "no ONNX models"
+            },
+            {
+              "name": "activity",
+              "status": "passed",
+              "detail": "nothing unexpected: hash (1 exit, 608 open, 1 start, 1 thread); rebuild (1 exit, 610 open, 1 start, 1 thread); verify (1 exit, 608 open, 1 start, 1 thread)"
+            }
+          ]
+        },
+        {
+          "id": "promote",
+          "status": "failed",
+          "checks": [
+            {
+              "name": "gate",
+              "status": "failed",
+              "detail": "blocked: step resolve is failed; check resolve/code-review is failed; step gpu-test is pending; 6 warning(s) need sign-off: resolve/remote-code (0/1), scan/tensor-anomalies (0/1), template/tokenizer (0/1), template/render (0/1), template/match (0/1), weight-diff/lineage (0/1)"
+            },
+            {
+              "name": "files",
+              "status": "failed",
+              "detail": "not run: promotion is blocked"
+            },
+            {
+              "name": "manifest",
+              "status": "failed",
+              "detail": "not run: promotion is blocked"
+            },
+            {
+              "name": "provenance",
+              "status": "failed",
+              "detail": "not run: promotion is blocked"
+            },
+            {
+              "name": "signature",
+              "status": "failed",
+              "detail": "not run: promotion is blocked"
+            },
+            {
+              "name": "upload",
+              "status": "failed",
+              "detail": "not run: promotion is blocked"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
