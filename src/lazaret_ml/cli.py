@@ -1620,6 +1620,11 @@ def bench_run(
 
     settings = _settings(ctx, False)
     sandbox = _sandbox(settings)
+    try:
+        sandbox.describe()
+    except SandboxSetupError as exc:
+        _close_sandbox(sandbox)
+        _fail(f"sandbox is not ready: {exc}", False)
 
     def show(result: dict[str, Any]) -> None:
         if result["defence"] == "pass":
