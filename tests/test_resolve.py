@@ -278,10 +278,36 @@ def test_format_not_allowed_by_policy() -> None:
     strict = CONFIG.model_copy(
         update={"policy": CONFIG.policy.model_copy(update={"allowed_formats": ["safetensors"]})}
     )
-    info = replace(INFO, files=(*INFO.files, file("pytorch_model.bin")))
+    info = replace(INFO, files=(file("config.json"), file("pytorch_model.bin")))
     status, detail = check(resolve(FakeHub(info=info), config=strict), "formats")
     assert status is Status.FAILED
     assert "pytorch_model.bin (pytorch-pickle)" in detail
+
+
+def test_redundant_pytorch_pickle_left_out_with_safetensors() -> None:
+    info = replace(
+        INFO,
+        files=(file("config.json"), file("model.safetensors"), file("pytorch_model.bin")),
+    )
+    run = resolve(FakeHub(info=info))
+    status, detail = check(run, "formats")
+    assert status is Status.PASSED
+    assert "pytorch_model.bin" in run.excluded_files
+    assert "redundant PyTorch pickle" in detail
+    by_path = {f.path: f for f in run.files}
+    assert by_path["pytorch_model.bin"].left_out is True
+    assert by_path["model.safetensors"].left_out is False
+
+
+def test_lone_pytorch_pickle_is_kept() -> None:
+    info = replace(INFO, files=(file("config.json"), file("pytorch_model.bin")))
+    run = resolve(FakeHub(info=info))
+    status, detail = check(run, "formats")
+    assert status is Status.PASSED
+    assert "pytorch_model.bin" not in run.excluded_files
+    assert "1 pytorch-pickle" in detail
+    by_path = {f.path: f for f in run.files}
+    assert by_path["pytorch_model.bin"].left_out is False
 
 
 def test_no_weights_fails() -> None:
@@ -499,10 +525,12 @@ def test_gpt2_file_list_passes_with_other_formats_left_out() -> None:
     status, detail = check(run, "formats")
     assert status is Status.PASSED
     assert detail == (
-        "1 pytorch-pickle, 1 safetensors; "
-        "left out 16 file(s) in other formats (flax, keras, onnx, rust, tflite)"
+        "1 safetensors; "
+        "left out 16 file(s) in other formats (flax, keras, onnx, rust, tflite); "
+        "left out 1 redundant PyTorch pickle copy(ies) of the safetensors weights"
     )
     assert "model.safetensors" not in run.excluded_files
+    assert "pytorch_model.bin" in run.excluded_files
     assert "onnx/decoder_model.onnx" in run.excluded_files
     assert "onnx/tokenizer.json" in run.excluded_files
     assert "tokenizer.json" not in run.excluded_files
@@ -513,7 +541,8 @@ def test_coreml_weight_bin_is_not_treated_as_pytorch() -> None:
     run = resolve(FakeHub(info=replace(INFO, files=tuple(file(p) for p in BERT_FILES))))
     status, detail = check(run, "formats")
     assert status is Status.PASSED
-    assert detail.startswith("1 pytorch-pickle, 1 safetensors;")
+    assert detail.startswith("1 safetensors;")
+    assert "pytorch_model.bin" in run.excluded_files
     weight_bin = "coreml/fill-mask/float32_model.mlpackage/Data/com.apple.CoreML/weights/weight.bin"
     assert weight_bin in run.excluded_files
 

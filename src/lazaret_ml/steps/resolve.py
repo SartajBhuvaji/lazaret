@@ -532,6 +532,7 @@ def _check_formats(
     excluded: dict[str, str] = {}
     logs: list[str] = []
     args: list[str] = []
+    pickles: list[str] = []
     weights: dict[str, int] = {}
 
     for file in files:
@@ -558,10 +559,27 @@ def _check_formats(
         kind = classify(path)
         if kind is None:
             unsupported.append(path)
+        elif kind == "pytorch-pickle":
+            pickles.append(path)
         elif kind in WEIGHT_FORMATS.values():
             if kind not in allowed_set:
                 not_allowed.append(f"{path} ({kind})")
             weights[kind] = weights.get(kind, 0) + 1
+
+    # A PyTorch pickle is kept only when it is the model. When safetensors already
+    # carries the weights, the pickle is a redundant copy: leave it out (never promoted)
+    # so an incomplete scan of its tensor storage does not fail an otherwise clean model.
+    # A real finding in it still fails the run, as for any left-out pickle. Kept in step
+    # with the same rule in _pin_files.
+    redundant: list[str] = []
+    if pickles:
+        if weights.get("safetensors"):
+            redundant = pickles
+        else:
+            for path in pickles:
+                if "pytorch-pickle" not in allowed_set:
+                    not_allowed.append(f"{path} (pytorch-pickle)")
+                weights["pytorch-pickle"] = weights.get("pytorch-pickle", 0) + 1
 
     notes = []
     if excluded:
@@ -571,8 +589,13 @@ def _check_formats(
         notes.append(f"left out {len(logs)} training log(s)")
     if args:
         notes.append(f"left out {len(args)} training arguments file(s)")
+    if redundant:
+        notes.append(
+            f"left out {len(redundant)} redundant PyTorch pickle copy(ies) "
+            "of the safetensors weights"
+        )
     left_out = "; ".join(notes)
-    left_out_files = sorted([*excluded, *logs, *args])
+    left_out_files = sorted([*excluded, *logs, *args, *redundant])
 
     problems = []
     if unsafe:
@@ -908,10 +931,17 @@ def _pin_files(
     pinned = []
     keep_onnx = ONNX_KIND in set(allowed)
     onnx_patterns = tuple(onnx_models)
-    for file in files:
-        if not _safe_path(file.path):
-            continue
-        kind, left_out = file_role(file.path, keep_onnx, onnx_patterns)
+    roles = [
+        (file, *file_role(file.path, keep_onnx, onnx_patterns))
+        for file in files
+        if _safe_path(file.path)
+    ]
+    # Leave out a PyTorch pickle that only duplicates kept safetensors weights; see the
+    # matching rule and reasoning in _check_formats.
+    has_safetensors = any(kind == "safetensors" and not left_out for _, kind, left_out in roles)
+    for file, kind, left_out in roles:
+        if has_safetensors and kind == "pytorch-pickle" and not left_out:
+            left_out = True
         pinned.append(
             PinnedFile(
                 path=file.path,
