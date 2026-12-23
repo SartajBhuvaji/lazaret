@@ -138,8 +138,9 @@ A repository with both safetensors and GGUF serves the safetensors variant and r
 the GGUF files as not served, which needs sign-off. A GGUF the server cannot load (an
 architecture or quantisation llama.cpp does not support) fails `load` with the server's
 last log lines. With `gpu_test.serve_gguf: false`, a GGUF-only model is "not
-applicable" instead, a routine warning that needs sign-off. Serving GGUF on a rental has
-not yet been exercised.
+applicable" instead, a routine warning that needs sign-off. The egress-restricted canary
+and GGUF serving routes have both been exercised on a single-GPU run; see
+`docs/results/gpu-test.json`.
 
 ### Dedicated GPU allocation
 

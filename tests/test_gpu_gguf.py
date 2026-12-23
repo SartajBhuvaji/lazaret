@@ -23,7 +23,13 @@ from test_gpu_shard import JobHost
 from test_gpu_test import CGROUP, GOOD, gpu, gpu_config, ready_run
 
 GGUF = "model.Q4_K_M.gguf"
-SERVED = {**GOOD, "engine": "llama.cpp", "programs": ["/usr/local/bin/python3.12"]}
+# A GGUF run serves the model container on the isolated bridge, so it sees eth0 and lo.
+SERVED = {
+    **GOOD,
+    "engine": "llama.cpp",
+    "programs": ["/usr/local/bin/python3.12"],
+    "interfaces": ["eth0", "lo"],
+}
 
 
 class GgufHost(JobHost):
@@ -70,6 +76,25 @@ def test_a_gguf_model_is_served_by_llama_cpp(tmp_path: Path) -> None:
     record = run.executions["gpu-test"]
     assert set(record.inputs) >= {GGUF}
     assert record.not_covered == {}
+
+
+class ExtraInterfaceGgufHost(GgufHost):
+    """A model container that, besides the bridge's eth0 and lo, can see a third interface."""
+
+    def run(self, command: str, timeout: float) -> Any:
+        if "/net/dev" in command:
+            head = "Inter-|   Receive\n face |bytes\n"
+            return Completed(0, head + "    lo: 0\n  eth0: 0\n  tun0: 0\n", "")
+        return super().run(command, timeout)
+
+
+def test_a_gguf_run_with_an_extra_interface_fails_activity(tmp_path: Path) -> None:
+    run = gguf_run(tmp_path)
+    host = ExtraInterfaceGgufHost(SERVED)
+    host.watched = [LLAMA_SERVER]
+    found = gpu(tmp_path, run, host)
+    assert found["activity"][0] is Status.FAILED
+    assert "tun0" in found["activity"][1]
 
 
 def test_remote_code_never_applies_to_gguf(tmp_path: Path) -> None:

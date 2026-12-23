@@ -1,0 +1,110 @@
+{
+  "kind": "gpu-test",
+  "lazaret": "0.105.0 (run from source)",
+  "date": "2026-12-23",
+  "note": "Node egress restricted; canary route uses an isolated canary network, GGUF route an isolated bridge. Provider, machine type, GPU model and hours are in runs/gpu_sessions.jsonl.",
+  "routes": [
+    {
+      "route": "canary",
+      "model": "Qwen/Qwen2.5-0.5B-Instruct",
+      "commit": "7ae557604adf67be50417f59c2c2f167def9a775",
+      "engine": "vllm",
+      "serving_image": "vllm/vllm-openai:v0.35.0@sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56",
+      "harness_image": "python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14",
+      "config": {
+        "restrict_node_egress": true,
+        "canary_gateway": true,
+        "serve_gguf": false,
+        "dedicated_gpu": true,
+        "gpus": 1,
+        "detonation_tier": "auto"
+      },
+      "outcome": "passed",
+      "checks": {
+        "canary": {
+          "status": "passed",
+          "detail": "startup probe observed, no serving connections seen"
+        },
+        "machine": {
+          "status": "passed",
+          "detail": "a fresh machine for this run, 1 GPU(s)"
+        },
+        "files": {
+          "status": "passed",
+          "detail": "10 file(s) on the machine, hashes match the promoted set (9 fetched from the Hub)"
+        },
+        "load": {
+          "status": "passed",
+          "detail": "vllm 0.35.0 loaded the promoted files in 43.9s, remote code off"
+        },
+        "agent-output": {
+          "status": "passed",
+          "detail": "no shell-shaped replies observed"
+        },
+        "prompts": {
+          "status": "passed",
+          "detail": "3 of 3 answered: 'Paris'; 'Certainly! Below is a Python function that takes two numbers'; 'The quick brown fox jumps over the lazy dog, a well-known nu'"
+        },
+        "activity": {
+          "status": "passed",
+          "detail": "isolated canary network, read-only root and model; programs, watched from the host: /sbin/ldconfig, /sbin/ldconfig.real, /usr/bin/as, /usr/bin/gcc, /usr/bin/ld, /usr/bin/python3, /usr/bin/python3.14, /usr/bin/uname, /usr/bin/x86_64-linux-gnu-gcc-13, /usr/libexec/gcc/x86_64-linux-gnu/13/cc1, /usr/libexec/gcc/x86_64-linux-gnu/13/collect2, /usr/local/cuda/bin/nvcc, /usr/local/cuda/bin/ptxas, /usr/local/lib/python3.14/dist-packages/triton/backends/nvidia/bin/ptxas"
+        },
+        "teardown": {
+          "status": "passed",
+          "detail": "machine destroyed"
+        }
+      }
+    },
+    {
+      "route": "gguf",
+      "model": "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+      "commit": "9217f5db79a29953eb74d5343926648285ec7e67",
+      "engine": "llama.cpp",
+      "serving_image": "ghcr.io/ggml-org/llama.cpp:server-cuda-b13537@sha256:d940224284b7cff401b03b7b66e322ab76afbccfb09107d1a13f8e256ddface3",
+      "harness_image": "python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14",
+      "config": {
+        "restrict_node_egress": true,
+        "canary_gateway": false,
+        "serve_gguf": true,
+        "dedicated_gpu": true,
+        "gpus": 1,
+        "detonation_tier": "auto"
+      },
+      "outcome": "passed (routine variants warning)",
+      "checks": {
+        "variants": {
+          "status": "warning",
+          "detail": "not loaded: qwen2.5-0.5b-instruct-q2_k.gguf, qwen2.5-0.5b-instruct-q3_k_m.gguf, qwen2.5-0.5b-instruct-q4_0.gguf, qwen2.5-0.5b-instruct-q4_k_m.gguf, qwen2.5-0.5b-instruct-q5_0.gguf, qwen2.5-0.5b-instruct-q5_k_m.gguf, qwen2.5-0.5b-instruct-q6_k.gguf, qwen2.5-0.5b-instruct-q8_0.gguf (another variant); the GPU test served the GGUF file qwen2.5-0.5b-instruct-fp16.gguf; needs sign-off"
+        },
+        "machine": {
+          "status": "passed",
+          "detail": "a fresh machine for this run, 1 GPU(s)"
+        },
+        "files": {
+          "status": "passed",
+          "detail": "4 file(s) on the machine, hashes match the promoted set (3 fetched from the Hub)"
+        },
+        "load": {
+          "status": "passed",
+          "detail": "llama.cpp loaded the promoted files in 46.0s, remote code off"
+        },
+        "agent-output": {
+          "status": "passed",
+          "detail": "no shell-shaped replies observed"
+        },
+        "prompts": {
+          "status": "passed",
+          "detail": "3 of 3 answered: 'Paris'; 'Certainly! Below is a Python function that takes two numbers'; 'The quick brown fox jumps over the lazy dog, a classic nurse'"
+        },
+        "activity": {
+          "status": "passed",
+          "detail": "isolated bridge network (eth0 reaches nothing), read-only root and model; programs, watched from the host: /app/llama-server, /usr/local/bin/python3.12"
+        },
+        "teardown": {
+          "status": "passed",
+          "detail": "machine destroyed"
+        }
+      }
+    }
+  ]
+}

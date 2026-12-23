@@ -21,6 +21,7 @@ from fakes import COMMIT, git_blob
 from lazaret_ml.config import GPU_IMAGES, Config, GpuTestConfig, Secrets
 from lazaret_ml.gpu import harness
 from lazaret_ml.gpu.machine import (
+    LLAMA,
     MARKER,
     GpuSetupError,
     Job,
@@ -111,8 +112,9 @@ class FakeHost:
         if "lazaret-probe-" in command:
             return Completed(0, "", "")
         if "/net/dev" in command:
+            # A GGUF model container is on the run's isolated bridge, so it sees eth0 and lo.
             head = "Inter-|   Receive\n face |bytes\n"
-            return Completed(0, head + "    lo: 0 0 0\n", "")
+            return Completed(0, head + "    lo: 0 0 0\n  eth0: 0 0 0\n", "")
         if "State.Pid" in command:
             return Completed(0, CGROUP + "\n", "")
         if "Lost [0-9]* events" in command:
@@ -305,6 +307,30 @@ def test_a_network_interface_fails(tmp_path: Path) -> None:
     run = ready_run(tmp_path)
     found = gpu(tmp_path, run, FakeHost(result={**GOOD, "interfaces": ["eth0", "lo"]}))
     assert found["activity"][0] is Status.FAILED
+
+
+def _judge(result: dict[str, Any], job: Job) -> dict[str, tuple[Status, str]]:
+    out: dict[str, tuple[Status, str]] = {}
+
+    def record(name: str, status: Status, detail: str, **_: Any) -> None:
+        out[name] = (status, detail)
+
+    step_module._judge_result(result, job, record, session=Session())
+    return out
+
+
+def test_a_gguf_run_without_the_canary_passes_activity_with_eth0() -> None:
+    found = _judge({**GOOD, "interfaces": ["eth0", "lo"]}, replace(JOB, engine=LLAMA))
+    assert found["activity"][0] is Status.PASSED
+    assert "isolated bridge" in found["activity"][1]
+
+
+def test_a_gguf_run_with_an_extra_interface_still_fails() -> None:
+    found = _judge({**GOOD, "interfaces": ["eth0", "lo", "tun0"]}, replace(JOB, engine=LLAMA))
+    assert found["activity"] == (
+        Status.FAILED,
+        "the container could see network interfaces: eth0, lo, tun0",
+    )
 
 
 @pytest.mark.parametrize(
@@ -1075,7 +1101,14 @@ def test_node_egress_is_restricted_after_pull_and_before_serving(tmp_path: Path)
         replace(JOB, restrict_node_egress=True),
         session,
     )
-    tokens = ("docker pull", "nft -f -", "nft list table", "bpftrace -e", "docker run -d")
+    tokens = (
+        "docker pull",
+        "nft -f -",
+        "nft list table",
+        "/dev/tcp/",
+        "bpftrace -e",
+        "docker run -d",
+    )
     stages = [next(i for i, cmd in enumerate(host.commands) if token in cmd) for token in tokens]
     assert stages == sorted(stages)
     applied = host.commands[stages[1]]
@@ -1083,8 +1116,25 @@ def test_node_egress_is_restricted_after_pull_and_before_serving(tmp_path: Path)
     assert applied.count("policy drop") == 2
     assert 'oifname "lo" accept' in applied
     assert "tcp sport 22 ct state established ct direction reply accept" in applied
+    assert 'iifname "br-+" oifname "br-+" accept' in applied
     assert session.node_egress_restricted
     assert session.result == GOOD
+
+
+def test_node_egress_probe_that_still_reaches_the_internet_fails(tmp_path: Path) -> None:
+    source = tmp_path / "w"
+    source.write_bytes(b"weights")
+    host = FakeHost(watch={"/dev/tcp/": Completed(0, "EGRESS-OPEN\n", "")})
+    session = Session()
+    with pytest.raises(GpuSetupError, match="still reaches"):
+        run_session(
+            host,
+            [("model.safetensors", source, sha(b"weights"))],
+            replace(JOB, restrict_node_egress=True),
+            session,
+        )
+    assert not any("docker run -d" in command for command in host.commands)
+    assert not session.node_egress_restricted
 
 
 @pytest.mark.parametrize("failed", ["nft -f -", "nft list table"])
