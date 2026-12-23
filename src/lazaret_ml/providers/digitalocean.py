@@ -264,7 +264,12 @@ class Droplets:
         return str(done["droplet"]["id"])
 
     def address(self, machine_id: str) -> str | None:
-        droplet = self.client.droplets.get(droplet_id=int(machine_id))["droplet"]
+        response = self.client.droplets.get(droplet_id=int(machine_id))
+        droplet = response.get("droplet") if isinstance(response, dict) else None
+        if not isinstance(droplet, dict):
+            # Just after create the GET can briefly return a body without the
+            # droplet (registration lag or a transient error). Keep polling.
+            return None
         if droplet.get("status") != "active":
             return None
         for network in droplet.get("networks", {}).get("v4", []):
