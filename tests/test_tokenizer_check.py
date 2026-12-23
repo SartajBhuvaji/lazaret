@@ -446,9 +446,7 @@ def test_a_gguf_bos_moved_onto_a_planted_token_warns(tmp_path: Path) -> None:
 
 
 def test_a_gguf_special_id_outside_the_vocabulary_warns(tmp_path: Path) -> None:
-    status, detail = check_gguf(
-        tmp_path, GGUF_TOKENS, base=CLEAN, special_ids={"eos_token": 99}
-    )
+    status, detail = check_gguf(tmp_path, GGUF_TOKENS, base=CLEAN, special_ids={"eos_token": 99})
     assert status is Status.WARNING, detail
     assert "eos_token_id 99 is outside the vocabulary of 6" in detail
 
