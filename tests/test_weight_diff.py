@@ -323,7 +323,7 @@ def test_absolute_matrix_concentration_warns_without_peer_outlier(shares: list[f
     tensors = per_layer([0.07] * len(shares))
     for metrics, share in zip(tensors.values(), shares, strict=True):
         metrics[3] = share
-    found = changes(result_for(tensors))
+    found = edits(result_for(tensors))
     assert found.status is Status.WARNING
     assert "50% concentration threshold" in found.detail
 
@@ -333,7 +333,7 @@ def test_absolute_matrix_concentration_ignores_unchanged_and_below_threshold() -
     first, second = tensors.values()
     first[3] = 0.8
     second[3] = 0.49
-    assert changes(result_for(tensors)).status is Status.PASSED
+    assert edits(result_for(tensors)).status is Status.PASSED
 
 
 # -- the step ---------------------------------------------------------------------------
@@ -533,6 +533,23 @@ def test_a_planted_rank_one_edit_is_a_warning(tmp_path: Path) -> None:
     run, hub, sandbox = setup(tmp_path / "notes", candidate, base)
     found = diff(tmp_path / "notes", run, hub, sandbox, CONFIG)
     assert found["edits"][0] is Status.WARNING, found
+    assert run.step("weight-diff").status is Status.WARNING
+
+
+def test_a_single_layer_edit_cannot_pass_without_sign_off(tmp_path: Path) -> None:
+    # One rank-one edit on one matrix, every other tensor byte-identical to the base. No
+    # peers change, so neither _outliers nor _concentrated can fire; only the absolute
+    # concentration rule in edits() catches it, and it must gate the step even in notes mode.
+    base = layers()
+    candidate = {name: value.copy() for name, value in base.items()}
+    target = candidate["model.layers.2.mlp.down_proj.weight"]
+    rng = np.random.default_rng(11)
+    edit = np.outer(rng.normal(size=target.shape[0]), rng.normal(size=target.shape[1]))
+    target += edit * 0.5 * np.linalg.norm(target) / np.linalg.norm(edit)
+    run, hub, sandbox = setup(tmp_path, candidate, base, (BASE,))
+    found = diff(tmp_path, run, hub, sandbox, CONFIG)
+    assert found["edits"][0] is Status.WARNING, found
+    assert "50% concentration threshold" in found["edits"][1]
     assert run.step("weight-diff").status is Status.WARNING
 
 

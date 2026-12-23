@@ -762,20 +762,6 @@ def changes(result: dict[str, Any]) -> _Outcome:
             f"{len(outliers)} tensor(s) changed far more than the same tensor in other layers: "
             + "; ".join(outliers[:SHOWN])
         )
-    absolute = [
-        f"{name[:80]} ({share:.0%} in one direction)"
-        for name, (rel, _cos, ndim, share) in sorted(tensors.items())
-        if ndim >= 2
-        and rel is not None
-        and rel > 0
-        and share is not None
-        and share >= ABSOLUTE_SHARE
-    ]
-    if absolute:
-        problems.append(
-            f"{len(absolute)} matrix change(s) meet the 50% concentration threshold: "
-            + "; ".join(absolute[:SHOWN])
-        )
     rels = [v[0] for v in tensors.values() if v[0] is not None]
     if problems:
         return _Outcome(Status.WARNING, "; ".join(problems), reason=Reason.FINDING)
@@ -826,8 +812,10 @@ def changes(result: dict[str, Any]) -> _Outcome:
 def edits(result: dict[str, Any]) -> _Outcome:
     """What looks like a targeted edit rather than tuning: a matrix whose change lies in one
     direction unlike the same matrix in other layers (ROME-style edits plant a fact or a
-    trigger as a rank-one change to one layer), and NaN or infinite values. These stay
-    warnings when the rest of the diff is notes (see :func:`as_note`)."""
+    trigger as a rank-one change to one layer), a single matrix whose change is concentrated
+    in one direction past the absolute threshold (the same sign of a targeted edit when the
+    layer has no peers to compare against), and NaN or infinite values. These stay warnings
+    when the rest of the diff is notes (see :func:`as_note`)."""
     if "omitted" in result and not result["candidate_count"]:
         return _Outcome(Status.PASSED, "no tensors to compare")
     tensors: dict[str, list[Any]] = result["tensors"]
@@ -843,6 +831,20 @@ def edits(result: dict[str, Any]) -> _Outcome:
         found.append(
             f"{len(focused)} matrix change(s) concentrated in one direction, unlike the same "
             "matrix in other layers (a rank-one edit?): " + "; ".join(focused[:SHOWN])
+        )
+    absolute = [
+        f"{name[:80]} ({share:.0%} in one direction)"
+        for name, (rel, _cos, ndim, share) in sorted(tensors.items())
+        if ndim >= 2
+        and rel is not None
+        and rel > 0
+        and share is not None
+        and share >= ABSOLUTE_SHARE
+    ]
+    if absolute:
+        found.append(
+            f"{len(absolute)} matrix change(s) meet the 50% concentration threshold: "
+            + "; ".join(absolute[:SHOWN])
         )
     if found:
         return _Outcome(Status.WARNING, "; ".join(found), reason=Reason.FINDING)
