@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `lazaret sandbox build` no longer tells you to set `sandbox.image` to the build's bare tag, which the config validator rejects (it requires a digest). On a release, where a published image is pinned, the hint now points to that image and `lazaret sandbox pull`; a local build is used only from a source checkout, where there is no published image.
+
 ## [0.109.1] - 2026-12-23
 
 ### Fixed

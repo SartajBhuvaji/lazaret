@@ -541,7 +541,11 @@ def sandbox_build(ctx: typer.Context, json_out: JsonOption = False) -> None:
     else:
         typer.echo(f"Built {image}")
         if sandbox.image != image:
-            typer.echo(f"Runs use {sandbox.image}; set sandbox.image: {image} to use this build.")
+            typer.echo(
+                f"This release runs the published image {sandbox.image}; "
+                "run `lazaret sandbox pull` to fetch it. A local build is used only from a "
+                "source checkout, where there is no published image."
+            )
 
 
 @sandbox_app.command("pull")
