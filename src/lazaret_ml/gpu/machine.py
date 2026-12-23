@@ -104,6 +104,13 @@ else:
     raise SystemExit("cannot reach canary")
 """
 EGRESS_TABLE = "lazaret_gpu_egress"
+# Routable public address the node must NOT be able to reach once the policy is on; the
+# negative probe below connects here and the run is refused if it succeeds.
+EGRESS_PROBE_TARGET = "1.1.1.1/443"
+# The forward chain accepts only bridge-to-bridge traffic (the run's isolated Docker network,
+# where the canary and the GGUF model container talk to the harness), by the "br-" interface
+# prefix Docker gives every bridge. It is not accept-all: anything bound for a real interface
+# such as eth0 still hits the drop policy, so no container can reach off the node.
 EGRESS_RULES = f"""table inet {EGRESS_TABLE} {{
     chain output {{
         type filter hook output priority filter; policy drop;
@@ -112,6 +119,7 @@ EGRESS_RULES = f"""table inet {EGRESS_TABLE} {{
     }}
     chain forward {{
         type filter hook forward priority filter; policy drop;
+        iifname "br-+" oifname "br-+" accept
     }}
 }}
 """
@@ -615,13 +623,25 @@ def harness_run(host: Host, job: Job, name: str, network: str) -> str:
 
 
 def restrict_egress(host: Host) -> None:
-    """Install a post-staging firewall and check that a fresh SSH session still works."""
+    """Install a post-staging firewall and prove it filters: load the drop policy, confirm the
+    table is present, then connect out to a routable public address and refuse the run unless
+    that connection is dropped. The existing SSH session keeps working (established replies on
+    port 22 are allowed), so a probe that still reaches the internet means the policy did not
+    take, not that the node is offline."""
     apply = host.run(f"printf %s {shlex.quote(EGRESS_RULES)} | {host.sudo}nft -f -", 60)
     if apply.returncode:
         raise GpuSetupError(f"cannot restrict GPU node egress: {apply.stderr.strip()[-300:]}")
     check = host.run(f"{host.sudo}nft list table inet {EGRESS_TABLE}", 60)
     if check.returncode:
         raise GpuSetupError(f"cannot confirm GPU node egress policy: {check.stderr.strip()[-300:]}")
+    probe = host.run(
+        f"timeout 5 bash -c 'exec 3<>/dev/tcp/{EGRESS_PROBE_TARGET} && echo EGRESS-OPEN'",
+        15,
+    )
+    if "EGRESS-OPEN" in probe.stdout:
+        raise GpuSetupError(
+            f"GPU node egress still reaches {EGRESS_PROBE_TARGET} after the drop policy"
+        )
 
 
 def _canary_network_args(network: str) -> str:
