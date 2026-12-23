@@ -220,11 +220,15 @@ def test_an_edit_planted_in_the_quantised_weights_is_a_warning(tmp_path: Path) -
     name = "model.layers.3.mlp.down_proj.weight"
     edited[name] = rank_one(base[name], 0.8)
     run, hub, sandbox = gguf_run(tmp_path, edited, base, qtype=GGMLQuantizationType.Q4_0)
-    status, detail = diff(tmp_path, run, hub, sandbox)["changes"]
+    found = diff(tmp_path, run, hub, sandbox)
+    status, detail = found["changes"]
     assert status is Status.WARNING
     assert f"{name} (" in detail
     assert "changed far more than the same tensor" in detail
-    assert "concentrated in one direction" in detail or "50% concentration" in detail
+    # The targeted-edit signal is a warning that gates the step, so it lives in `edits`.
+    edit_status, edit_detail = found["edits"]
+    assert edit_status is Status.WARNING
+    assert "concentrated in one direction" in edit_detail or "50% concentration" in edit_detail
 
 
 def test_unmapped_architecture_is_a_coverage_gap(tmp_path: Path) -> None:
