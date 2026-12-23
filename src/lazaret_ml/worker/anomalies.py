@@ -68,6 +68,12 @@ def _add(
     )
 
 
+def _is_mask(chunk: np.ndarray[Any, Any]) -> bool:
+    """Whether every value is 0 or -inf, the shape of a config-derived attention mask. A
+    non-zero finite value, a NaN, or a +inf all make it not mask-like."""
+    return bool(np.all((chunk == 0) | np.isneginf(chunk)))
+
+
 def _inspect(
     entry: weightdiff.Entry,
     location: Location,
@@ -87,15 +93,28 @@ def _inspect(
         chunks = gguf_values.chunks(entry, update)
     else:
         chunks = weightdiff.float_chunks(entry, update=update)
+    buffer = bool(location.tensor and BUFFER.search(location.tensor))
+    mask_so_far = True  # every value of this buffer seen so far is 0 or -inf
     for chunk in chunks:
         finite = np.isfinite(chunk)
         if not finite.all():
-            if location.tensor and BUFFER.search(location.tensor):
+            # A config-derived mask buffer (GPT-NeoX stores its attention mask as 0 and
+            # -inf under a `masked_bias` name) is exempt only when every value really is 0
+            # or -inf. Reading the rest means a payload cannot hide behind a leading -inf:
+            # any other value leaves it a non-finite tensor that fails, not a silent skip.
+            if (
+                buffer
+                and mask_so_far
+                and _is_mask(chunk)
+                and all(_is_mask(rest) for rest in chunks)
+            ):
                 return None
             bad = float(chunk[int(np.argmin(finite))])
             value = "NaN" if math.isnan(bad) else ("+infinity" if bad > 0 else "-infinity")
             _add(rows, location, "nonfinite", value, "finite")
             return None
+        if buffer and mask_so_far:
+            mask_so_far = bool(np.all(chunk == 0))
         if not matrix:
             continue
         lo, hi = float(np.min(chunk)), float(np.max(chunk))

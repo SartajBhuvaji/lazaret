@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The non-finite exemption for config-derived buffers (rotary tables, `masked_bias` attention masks) no longer skips the rest of the tensor on the first non-finite value. A buffer is exempt only when every value is 0 or -inf, the shape of a real attention mask; the whole tensor is read, so a payload cannot hide behind a leading -inf, and any other value (a NaN, a +inf, or a non-zero finite byte) is a finding.
+
 ## [0.105.5] - 2026-12-23
 
 ### Fixed
