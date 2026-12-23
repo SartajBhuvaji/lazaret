@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.105.5] - 2026-12-23
+
 ### Fixed
 
 - The weight diff's absolute concentration rule (a single matrix change of at least 50% in one direction, the sign of a targeted edit) is now part of the `edits` check, so it stays a warning that needs sign-off instead of being demoted to a note. A surgical single-layer rank-one edit, with no peer layers for the relative rule to compare against, is no longer promoted without review.
