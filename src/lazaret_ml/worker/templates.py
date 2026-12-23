@@ -648,9 +648,17 @@ def check_files(root: Path, files: list[str]) -> dict[str, Any]:
                 continue
             for name, text in meta.templates.items():
                 add(name, text, f"{rel}#{name}", meta.special, meta.variables)
-            digest = sha256_text(json.dumps(meta.tokens))
+            digest = sha256_text(
+                json.dumps({"tokens": meta.tokens, "special_ids": meta.special_ids}, sort_keys=True)
+            )
             vocabulary = vocabularies.setdefault(
-                digest, {"sha256": digest, "files": [], "tokens": meta.tokens}
+                digest,
+                {
+                    "sha256": digest,
+                    "files": [],
+                    "tokens": meta.tokens,
+                    "special_ids": meta.special_ids,
+                },
             )
             vocabulary["files"].append(rel)
         elif is_template_file(rel):

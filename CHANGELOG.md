@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The GGUF tokenizer check now resolves the special-token ids (bos/eos/unk/pad) against the vocabulary and compares them with the base and the repo's own tokenizer. An id that points outside the vocabulary, or that designates a different token than the reference gives that special, is a warning. A chat template can match the base byte for byte while `bos_token_id` is moved onto a planted token; that case now needs sign-off instead of passing. GGUF files that share a vocabulary but differ in their special-token ids are no longer collapsed into one, so a moved id is not hidden behind a clean copy.
+
 ## [0.105.7] - 2026-12-23
 
 ### Fixed
