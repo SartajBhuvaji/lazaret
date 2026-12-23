@@ -99,3 +99,17 @@ def test_calibration_and_manifest_cli(tmp_path: Path) -> None:
     assert invoke("calibrate", str(path), "--target-fpr", "0.05")["threshold"] == 0.97
     assert len(invoke("matrix", "--split", "test", "--manifest-only")["rows"]) == 500
     assert "error" in invoke("matrix", "--split", "bad", code=2)
+
+
+def test_bench_pin_command(tmp_path: Path) -> None:
+    import benchsamples
+
+    benchsamples.write(tmp_path)
+    corpus = tmp_path / "corpus.json"
+    ids = [s["id"] for s in json.loads(corpus.read_text(encoding="utf-8"))["samples"]]
+    corpus.write_text(json.dumps({"version": 1, "samples": ids}), encoding="utf-8")
+    result = CliRunner().invoke(app, ["bench", "pin", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert f"Pinned {len(ids)} sample(s)" in result.output
+    pinned = json.loads(corpus.read_text(encoding="utf-8"))["samples"]
+    assert [s["id"] for s in pinned] == ids and all("sha256" in s for s in pinned)

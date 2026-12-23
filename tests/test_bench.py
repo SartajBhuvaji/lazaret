@@ -10,6 +10,7 @@ import pytest
 import benchsamples
 from fakes import CONFIG, NOW
 from lazaret_ml.bench import harness
+from lazaret_ml.bench.files import FILES_DIR, SAMPLE_FILE, sample_digest
 from lazaret_ml.config import Secrets
 from lazaret_ml.hub.client import HubError
 from lazaret_ml.hub.source import parse_model_ref
@@ -266,6 +267,59 @@ def test_committed_results_use_the_current_schema() -> None:
     root = Path(__file__).resolve().parents[1] / "docs" / "results"
     for path in root.rglob("corpus.json"):
         assert json.loads(path.read_text(encoding="utf-8"))["schema"] == harness.SCHEMA, path
+
+
+def _listing(corpus: Path) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads((corpus / "corpus.json").read_text(encoding="utf-8"))
+    return data
+
+
+def _set_samples(corpus: Path, samples: list[Any]) -> None:
+    data = _listing(corpus)
+    data["samples"] = samples
+    (corpus / "corpus.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_sample_digest_covers_the_declared_defence(tmp_path: Path) -> None:
+    benchsamples.write(tmp_path)
+    sample = tmp_path / "clean-safetensors"
+    before = sample_digest(sample)
+    meta = json.loads((sample / SAMPLE_FILE).read_text(encoding="utf-8"))
+    meta["defence"] = "block"
+    (sample / SAMPLE_FILE).write_text(json.dumps(meta), encoding="utf-8")
+    assert sample_digest(sample) != before
+
+
+def test_a_written_corpus_verifies_against_its_pins(tmp_path: Path) -> None:
+    benchsamples.write(tmp_path)
+    pins = harness.corpus_pins(_listing(tmp_path))
+    assert all(sha is not None for sha in pins.values())
+    digests = harness.verify_corpus(tmp_path, pins)
+    assert digests == {sid: sha for sid, sha in pins.items()}
+
+
+def test_an_edited_sample_fails_verification(tmp_path: Path) -> None:
+    benchsamples.write(tmp_path)
+    (tmp_path / "clean-safetensors" / FILES_DIR / "README.md").write_bytes(b"# tampered\n")
+    with pytest.raises(ValueError, match="clean-safetensors: content does not match"):
+        harness.verify_corpus(tmp_path, harness.corpus_pins(_listing(tmp_path)))
+
+
+def test_an_unpinned_sample_is_refused(tmp_path: Path) -> None:
+    benchsamples.write(tmp_path)
+    _set_samples(tmp_path, ["clean-safetensors"])
+    with pytest.raises(ValueError, match="clean-safetensors: no pinned sha256"):
+        harness.verify_corpus(tmp_path, harness.corpus_pins(_listing(tmp_path)))
+
+
+def test_pin_corpus_writes_verifiable_digests(tmp_path: Path) -> None:
+    benchsamples.write(tmp_path)
+    ids = [s["id"] for s in _listing(tmp_path)["samples"]]
+    _set_samples(tmp_path, ids)  # strip the pins
+    assert harness.pin_corpus(tmp_path) == ids
+    pins = harness.corpus_pins(_listing(tmp_path))
+    assert pins == {sid: sample_digest(tmp_path / sid) for sid in ids}
+    harness.verify_corpus(tmp_path, pins)  # no longer raises
 
 
 def result(sample_id: str, cls: str, defence: str, ok: bool, **scanners: str) -> dict[str, Any]:

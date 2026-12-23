@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from lazaret_ml.bench.files import FILES_DIR, SAMPLE_FILE, _gguf, _safetensors
+from lazaret_ml.bench.files import FILES_DIR, SAMPLE_FILE, _gguf, _safetensors, sample_digest
 from weightfiles import ONE, q8_block, simple_checkpoint
 
 CONFIG = {"model_type": "bench"}
@@ -84,5 +84,6 @@ def write(target: Path) -> None:
             **extra,
         }
         (folder / SAMPLE_FILE).write_text(json.dumps(meta), encoding="utf-8")
-    listing = {"version": 1, "samples": [row[0] for row in listed]}
+    samples = [{"id": row[0], "sha256": sample_digest(target / row[0])} for row in listed]
+    listing = {"version": 1, "samples": samples}
     (target / "corpus.json").write_text(json.dumps(listing), encoding="utf-8")

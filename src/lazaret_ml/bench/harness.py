@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from lazaret_ml import __version__
-from lazaret_ml.bench.files import FILES_DIR, MARKER, SAMPLE_FILE
+from lazaret_ml.bench.files import FILES_DIR, MARKER, SAMPLE_FILE, sample_digest
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import Account, HubClient, HubError, ModelInfo, RepoFile
 from lazaret_ml.hub.source import parse_model_ref
@@ -477,9 +477,12 @@ def run_corpus(
     progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     listing = json.loads((corpus / "corpus.json").read_text(encoding="utf-8"))
+    pins = corpus_pins(listing)
+    digests = verify_corpus(corpus, pins)
     results = []
-    for sample_id in listing["samples"]:
+    for sample_id in pins:
         result = run_sample(corpus / sample_id, config, secrets, sandbox, work / sample_id)
+        result["sha256"] = digests[sample_id]
         results.append(result)
         if progress is not None:
             progress(result)
@@ -492,6 +495,51 @@ def run_corpus(
         "samples": results,
         "summary": summarise(results),
     }
+
+
+def corpus_pins(listing: dict[str, Any]) -> dict[str, str | None]:
+    """The sample ids of a corpus listing, each mapped to its pinned digest. ``samples`` may be
+    a list of ids (none pinned) or a list of ``{"id", "sha256"}`` objects."""
+    pins: dict[str, str | None] = {}
+    for sample in listing["samples"]:
+        if isinstance(sample, str):
+            pins[sample] = None
+        else:
+            pins[sample["id"]] = sample.get("sha256")
+    return pins
+
+
+def verify_corpus(corpus: Path, pins: dict[str, str | None]) -> dict[str, str]:
+    """Hash every sample and check it against its pin before any is scored. A sample with no pin
+    or a changed digest means the corpus is not the one it claims to be, so the whole run is
+    refused rather than scoring the rest: an unverified sample cannot be trusted to report its
+    own class and defence. Returns the verified digests on success."""
+    digests, bad = {}, []
+    for sample_id, pinned in pins.items():
+        digest = sample_digest(corpus / sample_id)
+        digests[sample_id] = digest
+        if pinned is None:
+            bad.append(f"{sample_id}: no pinned sha256 in corpus.json")
+        elif digest != pinned:
+            bad.append(f"{sample_id}: content does not match its pinned sha256")
+    if bad:
+        raise ValueError(
+            "corpus failed verification; run `lazaret bench pin` after editing samples: "
+            + "; ".join(bad)
+        )
+    return digests
+
+
+def pin_corpus(corpus: Path) -> list[str]:
+    """Write each sample's current digest into the corpus listing, so a later run verifies the
+    samples against these pins. Run this in the corpus after adding or editing test cases.
+    Returns the sample ids pinned, in listing order."""
+    path = corpus / "corpus.json"
+    listing = json.loads(path.read_text(encoding="utf-8"))
+    ids = list(corpus_pins(listing))
+    listing["samples"] = [{"id": sid, "sha256": sample_digest(corpus / sid)} for sid in ids]
+    path.write_text(json.dumps(listing, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return ids
 
 
 def summarise(results: list[dict[str, Any]]) -> dict[str, Any]:

@@ -1644,6 +1644,21 @@ def bench_run(
     )
 
 
+@bench_app.command("pin")
+def bench_pin(
+    corpus_dir: Annotated[Path, typer.Argument(help="A built corpus folder.")],
+) -> None:
+    """Write each sample's content digest into the corpus listing, so later runs verify the
+    samples against it. Run this after adding or editing test cases."""
+    from lazaret_ml.bench import harness
+
+    try:
+        ids = harness.pin_corpus(corpus_dir)
+    except (OSError, ValueError, KeyError) as exc:
+        _fail(f"Cannot pin corpus: {exc}", True)
+    typer.echo(f"Pinned {len(ids)} sample(s) in {corpus_dir / 'corpus.json'}.")
+
+
 @bench_app.command("calibrate")
 def bench_calibrate(
     observations: Path,
