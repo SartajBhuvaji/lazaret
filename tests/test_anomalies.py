@@ -48,6 +48,33 @@ def test_nonfinite_allowed_in_config_buffer(tmp_path: Path, name: str) -> None:
     assert not result["tensor_findings"]
 
 
+def test_config_buffer_is_read_not_skipped(tmp_path: Path) -> None:
+    # An all -inf mask buffer is exempt from the non-finite finding, but is still read and
+    # counted as checked (coverage [checked, skipped]) rather than silently skipped.
+    raw = np.array([-np.inf, -np.inf, -np.inf, -np.inf], dtype="<f4").tobytes()
+    safetensors(tmp_path / FILE, {"gpt_neox.layers.0.attention.masked_bias": ("F32", [4], raw)})
+    result = anomalies.scan(tmp_path, [FILE])
+    assert not result["problems"] and not result["tensor_findings"]
+    assert result["coverage"][FILE] == [1, 0]
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        [np.nan, 0.0, 0.0],  # a NaN hidden after a leading -inf
+        [np.inf, 0.0, 0.0],  # a +inf
+        [3.14159, 2.71828, 1.41421],  # arbitrary finite payload bytes
+    ],
+)
+def test_payload_behind_a_mask_buffer_is_a_finding(tmp_path: Path, tail: list[float]) -> None:
+    # The buffer exemption must not let anything but 0 and -inf ride through on the name.
+    raw = np.array([-np.inf, *tail], dtype="<f4").tobytes()
+    safetensors(tmp_path / FILE, {"model.masked_bias": ("F32", [4], raw)})
+    result = anomalies.scan(tmp_path, [FILE])
+    assert len(result["problems"]) == 1
+    assert "'model.masked_bias': [nonfinite]" in result["problems"][0]
+
+
 def test_matrix_checks_and_skips(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(weightdiff, "CHUNK_ITEMS", 257)
     safetensors(
