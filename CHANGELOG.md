@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.109.0] - 2026-12-23
+
 ### Fixed
 
 - The GPU-chamber egress firewall now accepts the run's own isolated-bridge traffic (`iifname "br-+" oifname "br-+"`, bridge to bridge only; everything bound for a real interface is still dropped), so the canary and GGUF model containers are not cut off. `restrict_egress` also proves the policy filters, rather than only that the table loaded: it connects out to a public address and refuses the run if that still succeeds.
