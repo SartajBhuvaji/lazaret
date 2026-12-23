@@ -560,6 +560,17 @@ def test_a_model_that_names_the_wrong_base_is_a_warning(tmp_path: Path) -> None:
     assert found["lineage"][1].startswith(f"not derived from the named base {BASE}")
 
 
+def test_wrong_base_stays_a_warning_in_notes_mode(tmp_path: Path) -> None:
+    # lineage is not ordinary tuning, so it stays a warning that needs sign-off even when
+    # the rest of the diff only informs (notes mode, weight_diff.warnings off). Without
+    # lineage in SUSPICIOUS it would be demoted to a note and the model would pass quietly.
+    run, hub, sandbox = setup(tmp_path, layers(seed=2), layers(seed=1))
+    found = diff(tmp_path, run, hub, sandbox, CONFIG)
+    assert found["lineage"][0] is Status.WARNING, found
+    assert found["lineage"][1].startswith(f"not derived from the named base {BASE}")
+    assert run.step("weight-diff").status is Status.WARNING
+
+
 def test_an_edited_layer_is_a_warning(tmp_path: Path) -> None:
     base = layers()
     run, hub, sandbox = setup(
@@ -1028,7 +1039,10 @@ def test_inherited_peaks_still_need_lineage_when_findings_are_notes(tmp_path: Pa
     run, hub, sandbox = setup(tmp_path, unrelated, base)
     flag_peaks(run, unrelated, [name])
     found = diff(tmp_path, run, hub, sandbox, CONFIG)
-    assert found["lineage"][1].startswith("note: not derived")
+    # A model that does not come from its named base stays a warning, not a note, even when
+    # the rest of the diff only informs: lineage is in SUSPICIOUS.
+    assert found["lineage"][0] is Status.WARNING
+    assert found["lineage"][1].startswith("not derived")
     assert run.step("scan").checks[0].status is Status.WARNING
 
 
@@ -1050,7 +1064,10 @@ def test_a_heavily_retrained_model_still_inherits_a_peak_at_the_same_element(
     run, hub, sandbox = setup(tmp_path, retrained, base)
     flag_peaks(run, retrained, [name])
     found = diff(tmp_path, run, hub, sandbox, CONFIG)
-    assert found["lineage"][1].startswith("note: far from"), found["lineage"][1]
+    # A borderline lineage (a heavy retrain, median cosine ~0.73) also needs sign-off now,
+    # rather than being demoted to a note; the inherited-peak scan still passes.
+    assert found["lineage"][0] is Status.WARNING
+    assert found["lineage"][1].startswith("far from"), found["lineage"][1]
     assert run.step("scan").checks[0].status is Status.PASSED
     assert "at the same element" in found["inherited"][1]
 
