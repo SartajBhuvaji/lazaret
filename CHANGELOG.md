@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The worker image has the `tflite` package, which ModelAudit needs to read TF Lite files. Without it ModelAudit reported an error, so a repo with a `.tflite` file always failed the scan. Run `lazaret sandbox build` after upgrading.
+
 ## [0.114.6] - 2026-12-24
 
 ### Fixed
