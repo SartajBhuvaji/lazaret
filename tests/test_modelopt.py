@@ -221,20 +221,25 @@ def test_nonfinite_tail(
     assert "NaN or infinity" in result["problems"][0]
 
 
-@pytest.mark.parametrize(("last", "message"), [(0, "all zero"), (56, "peak magnitude")])
+# Zero scales are refused since the corpus sample nvfp4-zero-scale-smuggling.
+@pytest.mark.parametrize(("last", "message"), [(0, "zero scale"), (56, "peak magnitude")])
 def test_nvfp4_scale_changes_finding(tmp_path: Path, last: int, message: str) -> None:
     name = "a.safetensors"
     safetensors(
         tmp_path / name,
         {
-            W: ("U8", [1, 2048], bytes([17]) * 2040 + bytes(7) + bytes([7])),
-            W + "_scale": ("F8_E4M3", [1, 256], bytes(255) + bytes([last])),
+            W: ("U8", [1, 2048], bytes(2047) + bytes([7])),
+            W + "_scale": ("F8_E4M3", [1, 256], bytes([56]) * 255 + bytes([last])),
             W + "_scale_2": ("F32", [], ONE),
         },
     )
     plain = anomalies.scan(tmp_path, [name])
-    assert not plain["warnings"] and plain["coverage"][name] == [1, 2]
-    assert message in anomalies.scan(tmp_path, [name], profile="nvfp4")["warnings"][0]
+    assert plain["coverage"][name] == [2, 1]
+    assert any(message in line for line in plain["problems"] + plain["warnings"])
+    selected = anomalies.scan(tmp_path, [name], profile="nvfp4")
+    assert selected["ok"] is (last != 0)
+    if last:
+        assert selected == plain
 
 
 def test_layer_comparison_includes_scale(tmp_path: Path) -> None:

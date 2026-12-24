@@ -17,10 +17,15 @@ import numpy as np
 from lazaret_ml.formats import gguf_file, headers, modelopt, onnx_file
 from lazaret_ml.formats.tensors import TensorError
 from lazaret_ml.tensor_findings import (
+    FAILS,
     MIN_ELEMENTS,
     MIN_LAYERS,
+    MIN_SCALES,
     PEAK_LIMIT,
     RMS_LIMIT,
+    SCALE_ALPHABET,
+    SCALE_PRODUCT_LIMIT,
+    WHOLE_BLOCKS,
     Code,
     Location,
     TensorFinding,
@@ -60,7 +65,7 @@ def _add(
             path=location.path,
             tensor=location.tensor,
             code=code,
-            severity="failed" if code == "nonfinite" else "warning",
+            severity="failed" if code in FAILS else "warning",
             observed=observed,
             threshold=threshold,
             peer=peer,
@@ -88,7 +93,10 @@ def _inspect(
     peak = squares = 0.0
     update = digest.update if compare and matrix else None
     if layer is not None:
+        _scales(layer, location, rows)
         chunks = modelopt_values.chunks(layer, update)
+    elif entry.dtype in modelopt_values.F8:
+        chunks = modelopt_values.raw_chunks(entry, update)
     elif entry.dtype in gguf_values.QUANTS:
         chunks = gguf_values.chunks(entry, update)
     else:
@@ -138,6 +146,34 @@ def _inspect(
     if not compare:
         return None
     return Matrix(location, entry.dtype, digest.digest(), math.log(peak) - math.log(ratio))
+
+
+def _scales(layer: modelopt.Linear, location: Location, rows: list[TensorFinding]) -> None:
+    """What a quantized weight's scales hide or do, whatever its values look like."""
+    facts = modelopt_values.scale_facts(layer)
+    if facts.hidden:
+        _add(rows, location, "zero_scale", float(facts.hidden), 0.0)
+    if facts.count >= MIN_SCALES and facts.distinct <= SCALE_ALPHABET:
+        _add(rows, location, "scale_alphabet", float(facts.distinct), float(SCALE_ALPHABET))
+    # A product that is not finite shows up in the decoded values, as a failure.
+    if math.isfinite(facts.top) and facts.top > SCALE_PRODUCT_LIMIT:
+        _add(rows, location, "scale_product", facts.top, SCALE_PRODUCT_LIMIT)
+
+
+def _twins(
+    floats: list[tuple[Path, str, Location, tuple[int, ...]]],
+    quantized: list[tuple[Path, str, Location, tuple[int, ...]]],
+    rows: list[TensorFinding],
+) -> None:
+    """Full precision copies left beside a quantized weight. A loader reads one of the two,
+    so nothing else would notice what the other holds."""
+    by_shape: dict[tuple[Path, tuple[int, ...]], list[tuple[str, Location]]] = defaultdict(list)
+    for scope, name, location, shape in floats:
+        by_shape[scope, shape].append((name, location))
+    for scope, name, location, shape in quantized:
+        for other, where in by_shape.get((scope, shape), []):
+            if modelopt.is_twin(other, name):
+                _add(rows, where, "quant_twin", "full precision", "one copy", location)
 
 
 def _compare(group: list[Matrix], rows: list[TensorFinding]) -> None:
@@ -196,15 +232,27 @@ def scan(
     matrices = 0
     try:
         shards = [p for p in files if p.endswith(".safetensors")]
-        weights = modelopt.layers(root, shards, profile) if profile else {}
+        if profile:
+            modelopt.layers(root, shards, profile)  # raises unless the layout is as selected
+        bound = modelopt.bind(root, shards)
+        block_scales = bound.block_scales()
+        floats: list[tuple[Path, str, Location, tuple[int, ...]]] = []
+        quantized: list[tuple[Path, str, Location, tuple[int, ...]]] = []
         for path in sorted(files):
-            source = (root / path).resolve() if weights and path.endswith(".safetensors") else None
+            source = (root / path).resolve() if path.endswith(".safetensors") else None
             checked = 0
             reasons: Counter[str] = Counter()
             # Shards share a namespace. Independent ONNX and GGUF exports never do.
             scope = Path(path) if path.endswith((".onnx", ".gguf")) else Path(path).parent
             for label_name, name, entry, empty in _entries(root, path, external or []):
-                layer = weights.get((source, name)) if source else None
+                location = Location(path=path, tensor=label_name)
+                seam = bound.seams.get((source, name)) if source else None
+                if seam:
+                    checked += 1
+                    _add(rows, location, "block_seam", seam, WHOLE_BLOCKS)
+                    continue
+                layer = bound.layers.get((source, name)) if source else None
+                used = bool(source and entry and (source, entry.offset) in block_scales)
                 if layer and entry is not None:
                     height, width = entry.shape
                     if layer.global_scale is not None:
@@ -213,8 +261,10 @@ def scan(
                         entry = replace(entry, dtype="FP8")
                 if (
                     entry is None
+                    or used
                     or (
                         layer is None
+                        and entry.dtype not in modelopt_values.F8
                         and entry.dtype not in weightdiff.FLOATS
                         and entry.dtype not in gguf_values.QUANTS
                     )
@@ -222,16 +272,16 @@ def scan(
                 ):
                     if empty:
                         reasons["empty"] += 1
-                    elif (
-                        source and profile == "nvfp4" and name.rsplit(".", 1)[-1] == "weight_scale"
-                    ):
-                        # Every weight_scale in a validated NVFP4 selection belongs to a matrix.
+                    elif used:  # read along with the weight it scales
                         reasons["block_scale"] += 1
                     else:
                         reasons["unsupported_dtype"] += 1
                     continue
                 checked += 1
-                location = Location(path=path, tensor=label_name)
+                if source and layer is not None:
+                    quantized.append((scope, name, location, entry.shape))
+                elif source and len(entry.shape) >= 2 and entry.dtype in weightdiff.FLOATS:
+                    floats.append((scope, name, location, entry.shape))
                 role, matched = LAYER.subn(r"\1.#.", name, count=1)
                 result = _inspect(entry, location, bool(matched), rows, layer)
                 if result:
@@ -247,6 +297,7 @@ def scan(
             coverage[path] = [checked, reasons.total()]
             if reasons:
                 skips[path] = reasons
+        _twins(floats, quantized, rows)
         for group in groups.values():
             _compare(group, rows)
         rows.sort(key=lambda r: (r.severity, r.path, r.tensor, r.code))

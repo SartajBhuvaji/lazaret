@@ -282,8 +282,9 @@ def run_scan(
     runtime_ops: set[str] = set()  # ONNX models using ops only onnxruntime defines
     quiet = {f.path for f in files if f.kind == TRAINING_ARGS_KIND}
     try:
-        # 2. Derive expected value coverage independently in the header worker.
-        expected: dict[str, tuple[int, int]] = {}
+        # 2. Derive expected value coverage independently in the header worker: tensors to
+        # check, tensors to skip, and how many of the skipped are block scales.
+        expected: dict[str, tuple[int, int, int]] = {}
         metadata: dict[str, object] = {}
         record(
             HEADERS,
@@ -376,7 +377,7 @@ def _headers(
     covered: dict[str, set[str]],
     runtime_ops: set[str],
     modelopt: str | None = None,
-    expected: dict[str, tuple[int, int]] | None = None,
+    expected: dict[str, tuple[int, int, int]] | None = None,
     metadata: dict[str, object] | None = None,
 ) -> _Outcome:
     """Lazaret's own format checks: safetensors, GGUF, ONNX models and data files."""
@@ -410,7 +411,7 @@ def _gguf_headers(
     quarantine: Path,
     activity: _Activity,
     covered: dict[str, set[str]],
-    expected: dict[str, tuple[int, int]] | None,
+    expected: dict[str, tuple[int, int, int]] | None,
 ) -> _Outcome | None:
     paths = sorted(f.path for f in files if not f.left_out and f.kind == "gguf")
     if not paths:
@@ -435,7 +436,7 @@ def _gguf_headers(
         if not _valid_counts(pair):
             return _Outcome(Status.FAILED, "invalid GGUF tensor counts", reason=Reason.ERROR)
         if expected is not None:
-            expected[path] = (pair[0], pair[1])
+            expected[path] = (pair[0], pair[1], 0)
         covered[path].add(HEADERS)
         total += sum(pair)
     return _Outcome(Status.PASSED, f"{len(paths)} GGUF file(s), {total} tensors, all valid")
@@ -455,7 +456,7 @@ def _anomalies(
     quarantine: Path,
     activity: _Activity,
     headers: _Outcome,
-    expected: dict[str, tuple[int, int]],
+    expected: dict[str, tuple[int, int, int]],
     modelopt: str | None = None,
 ) -> _Outcome:
     paths = sorted(
@@ -498,15 +499,14 @@ def _anomalies(
     for path, pair in coverage.items():
         if not _valid_counts(pair):
             return _Outcome(Status.FAILED, "invalid tensor counts", reason=Reason.ERROR)
-        if expected.get(path) != (pair[0], pair[1]):
+        reasons = skips.get(path, {})
+        scales = reasons.get("block_scale", 0) if isinstance(reasons, dict) else 0
+        if expected.get(path) != (pair[0], pair[1], scales):
             return _Outcome(
                 Status.FAILED, f"{path}: tensor counts disagree with header", reason=Reason.COVERAGE
             )
         kind = formats[path]
-        allowed = {"empty", "unsupported_dtype"}
-        if kind == "safetensors" and modelopt == "nvfp4":
-            allowed.add("block_scale")
-        reasons = skips.get(path, {})
+        allowed = {"empty", "unsupported_dtype", "block_scale"}
         if (
             not isinstance(reasons, dict)
             or not reasons.keys() <= allowed
@@ -627,18 +627,18 @@ def _safetensors(
     activity: _Activity,
     covered: dict[str, set[str]],
     modelopt: str | None = None,
-    expected: dict[str, tuple[int, int]] | None = None,
+    expected: dict[str, tuple[int, int, int]] | None = None,
     metadata: dict[str, object] | None = None,
 ) -> _Outcome | None:
     paths = [f.path for f in files if f.path.endswith((".safetensors", ".safetensors.index.json"))]
-    job: dict[str, Any] = {"task": HEADERS, "files": paths}
+    kept = [f.path for f in files if not f.left_out and f.kind == "safetensors"]
+    job: dict[str, Any] = {"task": HEADERS, "files": paths, "weights": kept}
     if modelopt:
-        kept = [f.path for f in files if not f.left_out and f.kind == "safetensors"]
         if not kept:
             return _Outcome(
                 Status.FAILED, "modelopt requires kept safetensors", reason=Reason.COVERAGE
             )
-        job.update(modelopt=modelopt, weights=kept)
+        job.update(modelopt=modelopt)
     if not any(p.endswith(".safetensors") for p in paths):
         return None
     output = sandbox.run_task(job, quarantine, egress=False, read_only=True)
@@ -651,7 +651,7 @@ def _safetensors(
     problems: list[str] = []
     tensors = 0
     quantized = 0
-    kept_paths = set(job.get("weights", []))
+    kept_paths = set(kept)
     remaining = {p for p in paths if p.endswith(".safetensors")}
     for item in result["files"]:
         if (
@@ -685,9 +685,16 @@ def _safetensors(
             ):
                 return _Outcome(Status.FAILED, "invalid ModelOpt counts", reason=Reason.COVERAGE)
             quantized += extra
-            floats += extra
-        if expected is not None and type(floats) is int and 0 <= floats <= count:
-            expected[path] = (floats, count - floats)
+        packed, scales = item.get("quantized_values"), item.get("block_scales")
+        if (
+            expected is not None
+            and type(floats) is int
+            and type(packed) is int
+            and type(scales) is int
+            and min(floats, packed, scales) >= 0
+            and floats + packed + scales <= count
+        ):
+            expected[path] = (floats + packed, count - floats - packed, scales)
     if remaining:
         return _Outcome(Status.FAILED, "missing safetensors header results", reason=Reason.COVERAGE)
     problems.extend(str(e) for e in result.get("index_errors", []))
@@ -721,7 +728,7 @@ def _onnx(
     activity: _Activity,
     covered: dict[str, set[str]],
     runtime_ops: set[str],
-    expected: dict[str, tuple[int, int]] | None = None,
+    expected: dict[str, tuple[int, int, int]] | None = None,
 ) -> _Outcome | None:
     """Strict ONNX checks of kept models and their external data. Only kept files are
     sent, so external data can only point at a kept data file. Valid models that use ops
@@ -778,7 +785,7 @@ def _onnx(
         tensors += count
         floats = item.get("nonempty_floats")
         if expected is not None and type(floats) is int and 0 <= floats <= count:
-            expected[path] = (floats, count - floats)
+            expected[path] = (floats, count - floats, 0)
         if item.get("runtime_ops"):
             runtime_ops.add(path)
         warnings.extend(f"{path}: {w}" for w in item.get("warnings", []))

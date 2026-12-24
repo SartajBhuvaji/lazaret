@@ -379,6 +379,8 @@ class FakeSandbox:
                         "ok": True,
                         "tensors": 1,
                         "nonempty_floats": 1,
+                        "quantized_values": 0,
+                        "block_scales": 0,
                         "errors": [],
                         "metadata": {"count": 0, "entries": []},
                     }
