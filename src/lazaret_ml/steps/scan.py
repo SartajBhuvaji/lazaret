@@ -345,6 +345,7 @@ def run_scan(
             _accept_onnx_gaps(report, left_out, runtime_ops)
             _accept_text_gaps(report, files, quarantine)
             _accept_msgpack(report, files, sandbox, quarantine, activity)
+            _accept_weights(report, files, sandbox, quarantine, activity)
             report.errors += [
                 f"{path}: scan incomplete ({reasons})"
                 for path, reasons in report.partial.items()
@@ -1138,6 +1139,58 @@ def _accept_msgpack(
                 "read as a pickle by mistake; Lazaret read it as one msgpack map to the end",
             )
         )
+
+
+def _accept_weights(
+    report: ScanReport,
+    files: list[PinnedFile],
+    sandbox: Sandbox,
+    quarantine: Path,
+    activity: _Activity,
+) -> None:
+    """Turn ModelAudit's findings on weights it took for a pickle into notes.
+
+    Only in a left-out PyTorch file, which is never promoted, and only for an entry the
+    worker has explained (see :mod:`lazaret_ml.formats.torch_storage`). Any other finding,
+    in the same entry or elsewhere in the file, stands."""
+    archives = [f.path for f in files if f.left_out and f.kind == "pytorch-pickle"]
+    inside: dict[Finding, tuple[str, str]] = {}
+    job: dict[str, dict[str, list[int]]] = {}
+    for finding, starts in report.misread_weights.items():
+        path = next((p for p in archives if finding.path.startswith(p + ":")), None)
+        if path is None:
+            continue
+        member = finding.path[len(path) + 1 :]
+        inside[finding] = (path, member)
+        known = job.setdefault(path, {}).setdefault(member, [])
+        known += sorted(starts - set(known))
+    if not job:
+        return
+    output = sandbox.run_task(
+        {"task": "torch-storages", "files": job}, quarantine, egress=False, read_only=True
+    )
+    activity.add("torch-storages", output.monitor, output.container_id)
+    result = output.result
+    checked = result.get("files") if isinstance(result, dict) and not output.error else None
+    if not isinstance(checked, dict):
+        return  # the findings stand
+    good = {
+        (path, member)
+        for path, members in job.items()
+        for member in members
+        if isinstance(checked.get(path), dict) and checked[path].get(member) == ""
+    }
+    excused = {finding for finding, place in inside.items() if place in good}
+    report.findings = [replace(f, level="info") if f in excused else f for f in report.findings]
+    report.findings += [
+        Finding(
+            report.scanner,
+            "info",
+            f"{path}:{member}",
+            "weights read as a pickle by mistake; Lazaret checked that they are only numbers",
+        )
+        for path, member in sorted(good)
+    ]
 
 
 def _scanner_outcome(report: ScanReport, quiet: set[str] | None = None) -> _Outcome:

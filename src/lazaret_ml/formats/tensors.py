@@ -421,6 +421,38 @@ def _layout(
     return kept, storages, layout, Extras(dropped, dropped_tensors, dropped_text)
 
 
+def _zip_layout(
+    zf: zipfile.ZipFile,
+) -> tuple[
+    str,
+    dict[str, _Tensor],
+    dict[str, _Storage],
+    list[tuple[str, str, tuple[int, ...], int]],
+    Extras,
+]:
+    prefix = _archive(zf)
+    info = zf.getinfo(f"{prefix}/data.pkl")
+    if info.file_size > MAX_PICKLE_BYTES:
+        raise TensorError("data.pkl is too large")
+    state = _unpickle(_Unpickler(io.BytesIO(zf.read(info))), "data.pkl")
+    tensors, storages, layout, extras = _layout(state)
+    for key, storage in storages.items():
+        try:
+            size = zf.getinfo(f"{prefix}/data/{key}").file_size
+        except KeyError:
+            raise TensorError(f"storage {key} is missing from the archive") from None
+        if size != storage.numel * ITEM_BYTES[storage.dtype]:
+            raise TensorError(f"storage {key} holds {size} bytes, not {storage.numel} items")
+    return prefix, tensors, storages, layout, extras
+
+
+def storage_members(path: Path) -> set[str]:
+    """The archive entries that ``data.pkl`` uses as tensor numbers, and as nothing else."""
+    with zipfile.ZipFile(path) as zf:
+        prefix, _, storages, _, _ = _zip_layout(zf)
+    return {f"{prefix}/data/{key}" for key in storages}
+
+
 def _read_zip(
     path: Path,
 ) -> tuple[
@@ -429,20 +461,7 @@ def _read_zip(
     Extras,
 ]:
     with zipfile.ZipFile(path) as zf:
-        prefix = _archive(zf)
-        info = zf.getinfo(f"{prefix}/data.pkl")
-        if info.file_size > MAX_PICKLE_BYTES:
-            raise TensorError("data.pkl is too large")
-        state = _unpickle(_Unpickler(io.BytesIO(zf.read(info))), "data.pkl")
-        tensors, storages, layout, extras = _layout(state)
-        for key, storage in storages.items():
-            member = f"{prefix}/data/{key}"
-            try:
-                size = zf.getinfo(member).file_size
-            except KeyError:
-                raise TensorError(f"storage {key} is missing from the archive") from None
-            if size != storage.numel * ITEM_BYTES[storage.dtype]:
-                raise TensorError(f"storage {key} holds {size} bytes, not {storage.numel} items")
+        prefix, tensors, _, layout, extras = _zip_layout(zf)
 
     def data() -> Iterator[tuple[str, str, tuple[int, ...], bytes]]:
         cache: tuple[str, bytes] | None = None

@@ -80,6 +80,9 @@ class ScanReport:
     # .msgpack files whose only failing findings come from reading them as a pickle (see
     # :func:`_misread_pickle`): why their scan did not finish, and those findings.
     misread: dict[str, tuple[str, set[Finding]]] = field(default_factory=dict)
+    # Findings inside a PyTorch archive that may only come from reading a weight as a pickle
+    # (see :func:`_unreadable_pickle`), and the positions the pickles would start at.
+    misread_weights: dict[Finding, set[int]] = field(default_factory=dict)
 
 
 class Scanner(Protocol):
@@ -358,6 +361,28 @@ def _misread_pickle(issue: dict[str, Any], level: Level) -> bool:
     return name.startswith("copyreg.extension.") or not _IMPORTABLE.fullmatch(name)
 
 
+_AT = re.compile(r" \((?:nested raw pickle|follow-on pickle stream) at pos (\d+)\)")
+
+
+def _unreadable_pickle(issue: dict[str, Any]) -> int | None:
+    """Where the pickle would start, for a finding that says only that the bytes could not
+    be read as one or that they name an extension number. None for any other finding."""
+    details = issue.get("details")
+    if issue.get("type") != "pickle_check" or not isinstance(details, dict):
+        return None
+    location = str(issue.get("location") or "")
+    at = _AT.search(location)
+    if details.get("nested_encoding") == "raw" and details.get("nested_status") == "inconclusive":
+        known = at is not None
+    elif str(details.get("opcode")) in {"EXT1", "EXT2", "EXT4"}:
+        known = str(details.get("symbol")).startswith("copyreg.extension.") and at is not None
+    else:
+        known = details.get("category") == "parse_error" and details.get("parsing_failed") is True
+    if not known:
+        return None
+    return int(at.group(1)) if at else 0
+
+
 class ModelAudit:
     """promptfoo/modelaudit: most formats, including ONNX, TF Lite, Flax, GGUF, safetensors."""
 
@@ -405,6 +430,7 @@ class ModelAudit:
                     report.scanned.add(_relative(asset.get("path")))
             misread: dict[str, set[Finding]] = {}
             real: set[Finding] = set()  # the same words at another position may be real
+            named: set[Finding] = set()  # the same, for weights in a PyTorch archive
             for issue in data.get("issues", []):
                 level = self.levels.get(str(issue.get("severity")).lower(), "fail")
                 if level == "warn" and _torch_rebuild_only(issue):
@@ -418,10 +444,17 @@ class ModelAudit:
                     _text(issue.get("message")),
                 )
                 report.findings.append(finding)
+                start = _unreadable_pickle(issue)
+                if start is not None:
+                    report.misread_weights.setdefault(finding, set()).add(start)
+                elif level != "info":
+                    named.add(finding)
                 if finding.path.endswith(".msgpack") and _misread_pickle(issue, level):
                     misread.setdefault(finding.path, set()).add(finding)
                 else:
                     real.add(finding)
+            for finding in named:
+                report.misread_weights.pop(finding, None)
             # A partial scan is not a scan: the file does not count as scanned. A file that
             # already has a failing finding fails anyway; its finding says more.
             partial = _partial_scans(data.get("file_metadata"), data.get("checks"))

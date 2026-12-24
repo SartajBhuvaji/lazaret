@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from lazaret_ml.config import Config
-from lazaret_ml.formats import msgpack_file, onnx_file
+from lazaret_ml.formats import msgpack_file, onnx_file, torch_storage
 from lazaret_ml.hub.client import Account, HubError, ModelInfo, RepoFile
 from lazaret_ml.review import ReviewFinding, ReviewVerdict
 from lazaret_ml.sandbox.docker import ProgramOutput, SandboxSetupError, TaskOutput
@@ -364,6 +364,14 @@ class FakeSandbox:
                 {"task": "msgpack", "files": found},
                 monitor=MonitorReport(events=events),
                 container_id="d" * 64,
+            )
+        if job["task"] == "torch-storages":
+            explained = torch_storage.explain(quarantine / "files", job["files"])
+            events = [Event("start", "9" * 64, "python")]
+            return TaskOutput(
+                {"task": "torch-storages", "files": explained},
+                monitor=MonitorReport(events=events),
+                container_id="9" * 64,
             )
         if job["task"] == "architecture":
             result = (
