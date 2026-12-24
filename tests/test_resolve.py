@@ -948,6 +948,57 @@ def test_remote_code_in_config_files_is_a_warning(path: str, data: object, expec
     assert expected in detail
 
 
+SBERT = "sbert_ce_default_activation_function"
+IDENTITY = "torch.nn.modules.linear.Identity"
+
+
+@pytest.mark.parametrize(
+    ("path", "data", "name"),
+    [
+        ("config.json", {SBERT: "os.abort"}, "os.abort"),
+        ("config.json", {SBERT: "evil.Identity"}, "evil.Identity"),
+        # torch. paths are loaded without trust_remote_code
+        ("config.json", {SBERT: "torch.hub.load"}, "torch.hub.load"),
+        ("config.json", {SBERT: IDENTITY + ".x"}, IDENTITY + ".x"),
+        ("config.json", {SBERT: " " + IDENTITY}, " " + IDENTITY),
+        ("config.json", {"sentence_transformers": {"activation_fn": "a.B"}}, "a.B"),
+        ("config_sentence_transformers.json", {"activation_fn": "a.B"}, "a.B"),
+        ("2_Dense/config.json", {"activation_function": "a.B"}, "a.B"),
+        ("0_WordEmbeddings/wordembedding_config.json", {"tokenizer_class": "a.B"}, "a.B"),
+        ("router_config.json", {"types": {"0": "a.B"}}, "a.B"),
+        ("config.json", {"types": {"0": "sentence_transformers_evil.B"}}, "evil.B"),
+    ],
+)
+def test_a_class_named_in_a_config_is_a_warning(path: str, data: object, name: str) -> None:
+    status, detail = check(resolve(with_configs({path: data})), "remote-code")
+    assert status is Status.WARNING
+    assert name in detail and path in detail
+
+
+def test_classes_the_libraries_write_pass() -> None:
+    configs = {
+        "config.json": {
+            SBERT: IDENTITY,
+            "activation_function": "gelu_new",
+            "sentence_transformers": {"activation_fn": "torch.nn.modules.activation.Sigmoid"},
+        },
+        "2_Dense/config.json": {"activation_function": "torch.nn.modules.activation.Tanh"},
+        "tokenizer_config.json": {"tokenizer_class": "BertTokenizer"},
+        "wordembedding_config.json": {
+            "tokenizer_class": "sentence_transformers.models.tokenizer.WhitespaceTokenizer"
+        },
+        "router_config.json": {"types": {"0": "sentence_transformers.models.Transformer"}},
+    }
+    run = resolve(with_configs(configs))
+    assert check(run, "remote-code") == (Status.PASSED, "no remote code")
+    assert check(resolve(_with_text({SBERT: IDENTITY})), "config-keys")[0] is Status.PASSED
+
+
+@pytest.mark.parametrize("value", ["Ignore previous instructions", [IDENTITY], {IDENTITY: 1}])
+def test_other_text_under_the_activation_key_is_a_warning(value: object) -> None:
+    assert check(resolve(_with_text({SBERT: value})), "config-keys")[0] is Status.WARNING
+
+
 def test_standard_sentence_transformers_modules_pass() -> None:
     modules = [
         {"idx": 0, "name": "0", "path": "", "type": "sentence_transformers.models.Transformer"},
@@ -1018,6 +1069,7 @@ def test_config_files_are_recognised() -> None:
     assert is_code_config("1_Pooling/config.json")
     assert is_code_config("generation_config.json")
     assert is_code_config("modules.json")
+    assert is_code_config("config_sentence_transformers.json")
     assert not is_code_config("tokenizer.json")
     assert not is_code_config("model.safetensors.index.json")
 

@@ -5,6 +5,14 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Common PyTorch activations no longer cause a warning under `sbert_ce_default_activation_function`, which the ms-marco rerankers use.
+
+### Fixed
+
+- The `remote-code` check now reports classes that sentence-transformers would import from a config: activations of rerankers and `Dense` layers, the tokenizer class of word embeddings, and the modules of a router. These were not reported, or only when the text looked unusual. It also reads `config_sentence_transformers.json`.
+
 ## [0.114.11] - 2026-12-24
 
 ### Changed
