@@ -511,3 +511,50 @@ def test_an_untrusted_adapter_base_is_not_compared(tmp_path: Path) -> None:
     outcome = check_tokenizer(run, hub, quarantine)
     assert "base org/base is not trusted by policy, not compared" in outcome.detail
     assert not [c for c in hub.calls if c[0] == "model_info"]
+
+
+SUPPRESS = {"suppress_tokens": [2, 3, 4], "forced_eos_token_id": 1}
+
+
+@pytest.mark.parametrize("name", ["generation_config.json", "config.json"])
+def test_tampered_generation_settings_are_a_warning(tmp_path: Path, name: str) -> None:
+    run, quarantine = run_with({name: json.dumps(SUPPRESS).encode()}, tmp_path)
+    outcome = check_tokenizer(run, FakeHub(), quarantine)
+    assert outcome.status is Status.WARNING
+    assert len(outcome.items) == 2 and "suppress_tokens is [2,3,4]" in outcome.items[0]
+
+
+def test_generation_settings_the_base_has_pass(tmp_path: Path) -> None:
+    files = {"generation_config.json": json.dumps(SUPPRESS).encode()}
+    run, quarantine = run_with(files, tmp_path, ("org/base",))
+    assert check_tokenizer(run, base_hub(files), quarantine).status is Status.PASSED
+    changed = {"generation_config.json": json.dumps({**SUPPRESS, "suppress_tokens": [9]}).encode()}
+    outcome = check_tokenizer(run, base_hub(changed), quarantine)
+    assert outcome.status is Status.WARNING and len(outcome.items) == 1
+
+
+@pytest.mark.parametrize(
+    ("model_type", "settings", "status"),
+    [
+        ("whisper", {"suppress_tokens": [1], "begin_suppress_tokens": [2]}, Status.PASSED),
+        ("marian", {"forced_eos_token_id": 0}, Status.PASSED),
+        ("marian", {"suppress_tokens": [1]}, Status.WARNING),
+        ("llama", {"suppress_tokens": [], "forced_eos_token_id": None}, Status.PASSED),
+    ],
+)
+def test_generation_settings_usual_for_the_model_type(
+    tmp_path: Path, model_type: str, settings: dict[str, Any], status: Status
+) -> None:
+    files = {
+        "config.json": json.dumps({"model_type": model_type}).encode(),
+        "generation_config.json": json.dumps(settings).encode(),
+    }
+    run, quarantine = run_with(files, tmp_path)
+    assert check_tokenizer(run, FakeHub(), quarantine).status is status
+
+
+def test_generation_check_fails_when_the_base_cannot_be_read(tmp_path: Path) -> None:
+    files = {"generation_config.json": json.dumps(SUPPRESS).encode()}
+    run, quarantine = run_with(files, tmp_path, ("org/base",))
+    hub = FakeHub(others={"org/base": HubError("unavailable", "cannot reach the Hub")})
+    assert check_tokenizer(run, hub, quarantine).status is Status.FAILED

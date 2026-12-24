@@ -374,7 +374,14 @@ class FakeSandbox:
                 "task": "headers",
                 "ok": True,
                 "files": [
-                    {"path": p, "ok": True, "tensors": 1, "nonempty_floats": 1, "errors": []}
+                    {
+                        "path": p,
+                        "ok": True,
+                        "tensors": 1,
+                        "nonempty_floats": 1,
+                        "errors": [],
+                        "metadata": {"count": 0, "entries": []},
+                    }
                     for p in job["files"]
                     if p.endswith(".safetensors")
                 ],

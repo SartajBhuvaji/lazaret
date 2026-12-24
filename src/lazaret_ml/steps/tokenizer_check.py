@@ -22,6 +22,11 @@ the uploader chose it, so it could carry the same changes.
 - Notes: tokens added on top of the base, and an end or padding token moved to a token
   the base already has under the same id (what a chat fine-tune usually does).
 
+``generation_config.json`` (and the same keys in ``config.json``) can suppress tokens or
+force the last one, which changes answers without touching a weight. A ``suppress_tokens``,
+``begin_suppress_tokens`` or ``forced_eos_token_id`` that is neither the trusted base's nor
+usual for the model type (:data:`GENERATION_DEFAULTS`) is a warning.
+
 A base that cannot be read because of setup (Hub unreachable, no access) fails the check.
 
 GGUF files carry their own vocabulary (``tokenizer.ggml.tokens``), read in the sandbox
@@ -54,6 +59,17 @@ JSON_FILES = ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.jso
 OTHER_FILES = ("added_tokens.json", "vocab.json", "merges.txt", "vocab.txt")
 OPAQUE_FILES = ("tokenizer.model", "tiktoken.model")
 TOKENIZER_FILES = frozenset((*JSON_FILES, *OTHER_FILES, *OPAQUE_FILES))
+GENERATION_FILES = ("generation_config.json", "config.json")
+GENERATION_KEYS = ("suppress_tokens", "begin_suppress_tokens", "forced_eos_token_id")
+# Model types that set these keys by design: Whisper suppresses non-speech tokens, and
+# translation and summarization models end on a fixed token.
+GENERATION_DEFAULTS: dict[str, frozenset[str]] = {
+    "whisper": frozenset({"suppress_tokens", "begin_suppress_tokens"}),
+    **dict.fromkeys(
+        ("bart", "blenderbot", "m2m_100", "marian", "mbart", "pegasus", "plbart"),
+        frozenset({"forced_eos_token_id"}),
+    ),
+}
 MAX_FILE = 64 * 1024 * 1024
 SHOWN = 3
 COMPONENTS = ("normalizer", "pre_tokenizer", "post_processor", "decoder")
@@ -426,9 +442,76 @@ def _base_tokenizers(
     return found, setup, notes
 
 
+def _generation_settings(data: object) -> dict[str, object]:
+    if not isinstance(data, dict):
+        return {}
+    return {k: data[k] for k in GENERATION_KEYS if data.get(k) not in (None, [])}
+
+
+def check_generation(
+    run: RunState, hub: HubClient, quarantine: Path
+) -> tuple[list[str], list[str]]:
+    """Generation settings that suppress or force tokens, and setup problems. Raises
+    TokenizerError for a file that is not JSON."""
+    found: dict[str, dict[str, object]] = {}
+    model_type = ""
+    for file in run.files:
+        pure = PurePosixPath(file.path)
+        if pure.name not in GENERATION_FILES or not file.downloaded or file.left_out:
+            continue
+        try:
+            with (quarantine / "files" / file.path).open("rb") as handle:
+                raw = handle.read(MAX_FILE + 1)
+        except OSError as exc:
+            raise TokenizerError(f"cannot read {file.path}: {exc.strerror}") from None
+        if len(raw) > MAX_FILE:
+            raise TokenizerError(f"{file.path} is larger than {MAX_FILE} bytes")
+        data = _json(file.path, raw)
+        if file.path == "config.json" and isinstance(data, dict):
+            model_type = str(data.get("model_type", ""))
+        settings = _generation_settings(data)
+        if settings:
+            found[file.path] = settings
+    usual = GENERATION_DEFAULTS.get(model_type, frozenset())
+    odd = {p: {k: v for k, v in s.items() if k not in usual} for p, s in found.items()}
+    odd = {p: s for p, s in odd.items() if s}
+    if not odd:
+        return [], []
+    setup: list[str] = []
+    for repo, commit in _base_candidates(run):
+        try:
+            theirs = {f.path: f for f in hub.model_info(repo, commit).files}
+            for path, settings in odd.items():
+                if path not in theirs or theirs[path].size > MAX_FILE:
+                    continue
+                raw = hub.fetch_small(repo, commit, path, MAX_FILE)
+                base = _generation_settings(_json(f"{repo}/{path}", raw))
+                odd[path] = {k: v for k, v in settings.items() if base.get(k) != v}
+        except HubError as exc:
+            if exc.kind != "not_found":
+                setup.append(f"setup: cannot read the base {repo}: {exc}")
+        except TokenizerError:
+            continue  # an unreadable base clears nothing
+    return [
+        f"{path}: {key} is {_canonical(value)[:80]}, not a default for this model"
+        for path, settings in sorted(odd.items())
+        for key, value in settings.items()
+    ], setup
+
+
 def check_tokenizer(run: RunState, hub: HubClient, quarantine: Path) -> _Outcome:
+    try:
+        generation, setup = check_generation(run, hub, quarantine)
+    except TokenizerError as exc:
+        return _Outcome(Status.FAILED, str(exc), reason=Reason.FINDING)
+    if setup:
+        return _Outcome(Status.FAILED, "; ".join(setup[:SHOWN]), reason=Reason.SETUP)
     paths = [f.path for f in run.files if f.downloaded and not f.left_out]
     folders = tokenizer_folders(paths)
+    if not folders and generation:
+        return _Outcome(
+            Status.WARNING, "; ".join(generation)[:1500], items=generation, reason=Reason.FINDING
+        )
     if not folders:
         return _Outcome(Status.PASSED, "no tokenizer files")
 
@@ -461,7 +544,7 @@ def check_tokenizer(run: RunState, hub: HubClient, quarantine: Path) -> _Outcome
     bases, setup, notes = _base_tokenizers(run, hub, raw)
     if setup:
         return _Outcome(Status.FAILED, "; ".join(setup[:SHOWN]), reason=Reason.SETUP)
-    total = Findings(notes=list(notes))
+    total = Findings(warns=generation, notes=list(notes))
     for folder, tok in tokenizers.items():
         options = [(name, judge(tok, base, name)) for name, base in bases.get(folder, [])]
         if options:
