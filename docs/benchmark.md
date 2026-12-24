@@ -18,7 +18,7 @@ results below.
 | `bench quantization` | 20 generated development fixtures | Safetensors headers and explicit scale contracts |
 | `bench formats` | 68 generated GGUF and ONNX cases | Block and tensor sizes, including separate ONNX data files |
 | `bench all` | A built corpus folder, and 27 pinned Hub models | The two rows below in one run and one results file |
-| `bench run` | A built corpus folder | Whether the expected defence held through resolution, scan, template checks and rebuild |
+| `bench run` | A built corpus folder | Whether the expected defence held through resolution, scan, template checks, weight diff and rebuild |
 | `bench clean` | Real Hub repositories | Findings, warnings, time and tensor preservation through rebuild |
 | `bench report` | Existing corpus and clean JSON | Markdown tables derived from the recorded runs |
 | `bench compare` | Schema 3 corpus JSON | Per-family detection, coverage and worst recall |
@@ -26,9 +26,10 @@ results below.
 | `bench calibrate` | Precomputed lineage scores | Effect of a median cosine threshold |
 
 The local corpus resolves fixture metadata, copies fixture files into quarantine,
-and runs static scanning, tokenizer and template checks, and rebuild. Its download
-step is simulated. It does not exercise remote pickle detonation, comparative weight
-diff, GPU testing, or publication. The pickle member limit is covered by separate
+and runs static scanning, tokenizer and template checks, the weight diff and rebuild.
+Its download step is simulated. The weight diff runs only for a sample whose card names
+another sample in the corpus as its base. The run does not exercise remote pickle
+detonation, GPU testing, or publication. The pickle member limit is covered by separate
 detonation tests and has no detection score in the local corpus.
 Corpus v2 adds a benign phrase declared as a special token. The tokenizer
 check should flag it for review.
