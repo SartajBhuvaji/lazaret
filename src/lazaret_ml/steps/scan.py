@@ -618,6 +618,8 @@ def _architecture(
         return _Outcome(Status.PASSED, detail)
     if status == "unsupported":
         return _Outcome(Status.PASSED, detail, reason=Reason.INAPPLICABLE)
+    if status == "uncovered":
+        return _Outcome(Status.PASSED, f"{detail}; layout not checked", reason=Reason.INAPPLICABLE)
     if status == "review":
         return _Outcome(Status.WARNING, detail, items=[detail], reason=Reason.FINDING)
     if status == "invalid":

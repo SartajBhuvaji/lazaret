@@ -21,7 +21,8 @@ GGUF_ENGINE = "llama.cpp"
 _MODEL_TYPE = re.compile(r"^([a-z0-9_]+): ")
 TIERS = {
     "checked": "fully checked: dense tensor shapes verified against config.json",
-    "review": "review tier: not dense-checkable, a warning that needs sign-off",
+    "review": "review tier: something in the layout needs sign-off",
+    "uncovered": "layout not checked: a known family this check cannot express",
     "unsupported": "unsupported: no registered model family",
 }
 
@@ -74,9 +75,9 @@ def _check(run: RunState, step_id: StepId, name: str) -> Check | None:
 def family_tiers() -> list[dict[str, str]]:
     """Every registered model_type and its tier, from the architecture registry."""
     rows = [{"model_type": k, "name": v, "tier": "checked"} for k, v in FAMILIES.items()]
-    rows += [{"model_type": k, "name": v, "tier": "review"} for k, v in REVIEW_FAMILIES.items()]
+    rows += [{"model_type": k, "name": v, "tier": "uncovered"} for k, v in REVIEW_FAMILIES.items()]
     rows += [
-        {"model_type": k, "name": v, "tier": "review"} for k, v in SPECIALIZED_FAMILIES.items()
+        {"model_type": k, "name": v, "tier": "uncovered"} for k, v in SPECIALIZED_FAMILIES.items()
     ]
     return rows
 
@@ -96,7 +97,7 @@ def family(run: RunState) -> dict[str, Any]:
     registry = FAMILIES | REVIEW_FAMILIES | SPECIALIZED_FAMILIES
     model = found.group(1) if found and found.group(1) in registry else None
     if check.status is Status.PASSED and check.reason is Reason.INAPPLICABLE:
-        tier: str | None = "unsupported"
+        tier: str | None = "uncovered" if model else "unsupported"
     elif check.status is Status.PASSED:
         tier = "checked"
     elif check.status is Status.WARNING:

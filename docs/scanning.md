@@ -26,7 +26,7 @@ exactly one unknown piece. Any other data file fails: there is no check for it.
 | Check | Fails on | Warns on |
 | --- | --- | --- |
 | `headers` | malformed GGUF or safetensors headers, invalid shard indexes; a data file that breaks the rules above; see [ONNX](#onnx) for graph checks | ONNX contrib ops and ops only onnxruntime defines, unused initializers or external bytes, unread external data; control characters or a byte order mark in a text file |
-| `architecture` | missing or duplicate tensors, inconsistent layer counts, wrong dimensions, out-of-range tokenizer IDs | unexpected tensors, mixed precision inconsistent with declared dtype, an output matrix that differs from the embedding it is tied to, unsupported variants of a recognized layout |
+| `architecture` | missing or duplicate tensors, inconsistent layer counts, wrong dimensions, out-of-range tokenizer IDs | unexpected tensors, mixed precision inconsistent with declared dtype, an output matrix that differs from the embedding it is tied to, a config that names a known class without its model type |
 | `tensor-anomalies` | NaN, infinity, incomplete worker result | constant matrices, extreme peaks, repeated weights, unusual layer scale or precision |
 | `promoted-data` | incomplete worker result | safetensors metadata no exporter writes, a JSON file nothing refers to, a tool description that asks for credentials or shell commands; see [promoted data](#promoted-data) |
 | `modelscan` | critical or high findings | medium findings |
@@ -243,19 +243,24 @@ cannot show that the model behaves as intended.
 The worker limits the config to 2 MiB, the tokenizer to 64 MiB and the
 layer count to 4,096. It reports an inapplicable check for other families,
 missing root config or weights, and explicit ModelOpt profiles. It excludes
-`adapter_model.safetensors`. For a supported model type, a declared
-quantization configuration, expert layers in a dense family or
-cross-attention requires review. Recognized GLM MoE and GLM and Qwen vision
-variants also require review. For Qwen MoE models, a config that declares
-more expert tensors than the files hold fails before any layout is built,
-and experts stacked into one tensor per projection require review.
+`adapter_model.safetensors`.
+
+Some layouts of known families cannot be expressed here: a supported model
+type with a quantization configuration, expert layers in a dense family or
+cross-attention, the GLM MoE and GLM and Qwen vision variants, and Qwen MoE
+experts stacked into one tensor per projection. The result is then
+`layout not checked` with the reason. It passes as inapplicable, like a family
+Lazaret does not know, and every other check still runs. An empty or malformed
+`quantization_config` or `vision_config` requires review instead. For Qwen MoE
+models, a config that declares more expert tensors than the files hold fails
+before any layout is built.
 For registered Kimi and MiniMax checkpoints, the report identifies the
 specialized layout, such as mixture of experts, latent or hybrid attention,
 or multimodal input. Missing or malformed markers required by a declared
 layout fail the check. Task-specific tensors outside the supported layout
-can also require review.
+can require review.
 
-| Family | Shapes checked | Review |
+| Family | Shapes checked | Layout not checked |
 | --- | --- | --- |
 | GLM | `chatglm`, `glm`, `glm4` | GLM MoE and vision model types such as `glm4_moe` and `glm4v` |
 | Qwen | `qwen2`, `qwen3`, `qwen2_moe`, `qwen3_moe` | Qwen vision model types such as `qwen2_vl` and `qwen3_vl_moe` |
@@ -266,9 +271,8 @@ can also require review.
 `src/lazaret_ml/formats/architecture.py` hold the full lists. A model type
 in none of the lists, such as a future Kimi or MiniMax release, gets the
 inapplicable result above. The exception is a config whose `architectures`
-class names a registered family, which requires review. Review means a person
-signs off on a layout the check cannot express. It is not evidence that the
-weights are safe.
+class names a registered family without its model type, which requires review.
+Neither result is evidence that the weights are safe.
 
 ### Pickle detonation
 
