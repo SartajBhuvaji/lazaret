@@ -1,5 +1,7 @@
 """The combined benchmark: its scores, report and pinned models."""
 
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -56,6 +58,7 @@ def results() -> dict[str, Any]:
         "models": [
             {**model, "model": "o/good", "outcome": "flagged"},
             {**model, "model": "o/stopped", "outcome": "refused"},
+            {**model, "model": "o/unscanned", "outcome": "noted"},
         ],
     }
     return suite.combine(attacks, clean, {})
@@ -67,17 +70,29 @@ def test_attacks_and_good_models_are_scored_apart() -> None:
     assert score["attacks"] == {"total": 2, "held": 1, "not_held": ["b"]}
     assert score["good_samples"]["blocked"] == ["d"]
     assert score["good_models"]["flagged"] == ["o/good"]
+    assert score["good_models"]["noted"] == ["o/unscanned"]
     report = suite.markdown(combined)
     assert "| Attacks | 2 | 1 stopped as intended |" in report
     assert (
-        "| Good samples | 2 | 1 passed, 0 need sign-off, 1 wrongly blocked, 0 refused without a finding |"
-        in report
+        "| Good samples | 2 | 1 passed, 0 with a warning but no finding, 0 flagged by a finding, "
+        "1 wrongly blocked, 0 refused without a finding |" in report
     )
     assert (
-        "| Good models | 2 | 0 passed, 1 need sign-off, 0 wrongly blocked, 1 refused without a finding |"
-        in report
+        "| Good models | 3 | 0 passed, 1 with a warning but no finding, 1 flagged by a finding, "
+        "0 wrongly blocked, 1 refused without a finding |" in report
     )
     assert "Attacks not stopped as intended: b." in report
+
+
+def test_the_committed_benchmark_agrees_with_itself() -> None:
+    root = Path(__file__).resolve().parents[1] / "docs"
+    data = json.loads((root / "results/benchmark-v5.json").read_text(encoding="utf-8"))
+    assert harness.check_summary(data["corpus"]) == []
+    assert data["scores"] == suite.scores(data["corpus"], data["clean"])
+    assert [m["model"] for m in data["clean"]["models"]] == [name for name, _ in suite.model_refs()]
+    # The page shows what `bench report --all` prints from this file.
+    page = (root / "evaluation.md").read_text(encoding="utf-8")
+    assert suite.markdown(data).strip() in page
 
 
 def test_report_without_models_says_so() -> None:
