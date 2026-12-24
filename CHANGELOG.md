@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- A left-out `pytorch_model.bin` that ModelScan and fickling both read to the end counts as scanned, as `training_args.bin` already does. ModelAudit often stops part way through a large one, which put a coverage warning on many ordinary models. A finding in the file still fails the run.
+
 ## [0.114.4] - 2026-12-24
 
 ### Changed

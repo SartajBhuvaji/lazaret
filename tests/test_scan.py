@@ -745,6 +745,37 @@ def test_a_partial_scan_of_a_left_out_file_is_not_scanned(tmp_path: Path) -> Non
     assert "left-out file(s) not scanned: onnx/model.onnx" in details(run)["coverage"]
 
 
+LEFT_OUT_BIN = {"model.safetensors": "safetensors", "pytorch_model.bin": "pytorch-pickle"}
+
+
+def bin_run() -> RunState:
+    return make_run(LEFT_OUT_BIN, left_out=("pytorch_model.bin",))
+
+
+def test_a_left_out_pickle_read_by_both_pickle_scanners_counts_as_scanned(tmp_path: Path) -> None:
+    sandbox = FakeSandbox(programs={"modelaudit": audit_partial("pytorch_model.bin")})
+    run = scan(tmp_path, bin_run(), sandbox)
+    assert statuses(run)["coverage"] is Status.PASSED, details(run)
+    by = {f.path: f.scanned_by for f in run.files}
+    assert by["pytorch_model.bin"] == ["fickling", "modelscan"]
+
+
+@pytest.mark.parametrize(
+    "silent",
+    [
+        {"fickling": ProgramOutput(0, '{"fickling": "0.1.13", "files": []}', "")},
+        {"modelscan": ProgramOutput(0, '{"summary": {"scanned": {}}, "issues": []}', "")},
+    ],
+)
+def test_a_left_out_pickle_one_pickle_scanner_missed_is_not_scanned(
+    silent: dict[str, ProgramOutput], tmp_path: Path
+) -> None:
+    programs = {"modelaudit": audit_partial("pytorch_model.bin"), **silent}
+    run = scan(tmp_path, bin_run(), FakeSandbox(programs=programs))
+    assert statuses(run)["coverage"] is Status.WARNING
+    assert "not scanned: pytorch_model.bin" in details(run)["coverage"]
+
+
 def test_a_partial_modelaudit_scan_of_training_args_passes(tmp_path: Path) -> None:
     # ModelScan and fickling read it fully; ModelAudit need not finish a file never promoted.
     sandbox = FakeSandbox(programs={"modelaudit": audit_partial("training_args.bin")})
