@@ -758,6 +758,56 @@ def test_bert_next_sentence_head_has_its_shape_checked(tmp_path: Path) -> None:
     assert outcome(tmp_path, c, w | head)[0] == "invalid"
 
 
+def head(name: str, rows: int) -> Layout:
+    return {f"{name}.weight": [rows, 4], f"{name}.bias": [rows]}
+
+
+THREE = {"id2label": {"0": "a", "1": "b", "2": "c"}}
+
+
+@pytest.mark.parametrize(
+    ("task", "config", "name", "rows"),
+    [
+        ("SequenceClassification", {"id2label": {"0": "LABEL_0"}}, "classifier", 1),
+        ("SequenceClassification", THREE, "classifier", 3),
+        ("SequenceClassification", {"num_labels": 5}, "classifier", 5),
+        ("SequenceClassification", {}, "classifier", 2),
+        ("TokenClassification", THREE | {"num_labels": 3}, "classifier", 3),
+        ("QuestionAnswering", {}, "qa_outputs", 2),
+        ("MultipleChoice", THREE, "classifier", 1),
+    ],
+)
+def test_bert_task_head_has_its_shape_checked(
+    tmp_path: Path, task: str, config: dict[str, Any], name: str, rows: int
+) -> None:
+    c, w = example("bert")
+    c |= config | {"architectures": [f"BertFor{task}"]}
+    assert outcome(tmp_path, c, w | head(name, rows))[0] == "checked"
+    assert outcome(tmp_path, c, w | head(name, rows + 1))[0] == "invalid"
+    assert outcome(tmp_path, c, w | {f"{name}.weight": [rows, 4]})[0] == "invalid"
+    # A second head is still something the class does not have.
+    status, detail = outcome(tmp_path, c, w | head(name, rows) | head("classifier2", rows))
+    assert status == "review" and "2 unrecognized" in detail
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"architectures": ["BertModel"]},
+        {"architectures": ["BertForQuestionAnswering"]},
+        {"architectures": ["BertForTokenClassification", "BertForSequenceClassification"]},
+        {"architectures": ["BertForSequenceClassification"], "num_labels": 2} | THREE,
+        {"architectures": ["BertForSequenceClassification"], "id2label": []},
+        {"architectures": ["BertForSequenceClassification"], "num_labels": True},
+    ],
+)
+def test_a_head_the_config_does_not_explain_needs_review(
+    tmp_path: Path, config: dict[str, Any]
+) -> None:
+    c, w = example("bert")
+    assert outcome(tmp_path, c | config, w | head("classifier", 3))[0] == "review"
+
+
 def test_non_float_embedding_is_rejected(tmp_path: Path) -> None:
     c, w = example("gpt2")
     del w["transformer.wte.weight"]

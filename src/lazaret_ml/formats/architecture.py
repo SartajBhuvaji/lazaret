@@ -253,6 +253,41 @@ def _bert_stored_names(expected: dict[str, Shape], names: set[str]) -> dict[str,
     return stored
 
 
+# Class -> its output layer. Multiple choice scores one answer at a time; the others have a
+# row for each label.
+_BERT_HEADS = {
+    "BertForSequenceClassification": "classifier",
+    "BertForTokenClassification": "classifier",
+    "BertForQuestionAnswering": "qa_outputs",
+    "BertForMultipleChoice": "classifier",
+}
+
+
+def _labels(c: Config) -> int | None:
+    """How many labels the config declares, 2 when it names none, as in transformers.
+    None when it does not say so clearly."""
+    names, count = c.get("id2label"), c.get("num_labels")
+    if names is not None and not (isinstance(names, dict) and names):
+        return None
+    if count is not None and (type(count) is not int or count < 1):
+        return None
+    if names is not None and count is not None and len(names) != count:
+        return None
+    return len(names) if names is not None else count or 2
+
+
+def _bert_head(c: Config, h: int, names: set[str]) -> dict[str, Shape]:
+    """The output layer of the one task class the config names, when the files have it."""
+    classes = c.get("architectures") or []
+    if len(classes) != 1 or classes[0] not in _BERT_HEADS:
+        return {}
+    head = _BERT_HEADS[classes[0]]
+    labels = 1 if classes[0] == "BertForMultipleChoice" else _labels(c)
+    if labels is None or not {f"{head}.weight", f"{head}.bias"} & names:
+        return {}
+    return _biased({head: (labels, h)})
+
+
 def _gpt2(c: Config, h: int, vocab: int) -> tuple[dict[str, Shape], dict[str, Shape]]:
     inner = _dim(c, "n_inner") if c.get("n_inner") is not None else 4 * h
     base = {
@@ -398,6 +433,7 @@ def _expected(c: Config, model: str, names: set[str]) -> tuple[dict[str, Shape],
         # The next sentence head of BERT's pre-training, which published models often keep.
         if any(n.startswith("cls.seq_relationship.") for n in names):
             expected.update(_biased({"cls.seq_relationship": (2, h)}))
+        expected.update(_bert_head(c, h, names))
         expected = _bert_stored_names(expected, names)
     elif model == "chatglm":
         head = prefix + "output_layer.weight"

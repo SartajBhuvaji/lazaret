@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The architecture check knows the output layer of BERT classification, question answering and multiple choice models, and compares its shape with the labels in the config. It used to report the layer as unrecognized tensors on every such model. A layer of the wrong shape now fails, as other tensors do. Run `lazaret sandbox build` after upgrading.
+
 ## [0.114.10] - 2026-12-24
 
 ### Changed
