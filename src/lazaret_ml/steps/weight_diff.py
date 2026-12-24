@@ -59,6 +59,7 @@ import os
 import re
 import shutil
 import statistics
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -67,7 +68,14 @@ from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import HubClient, HubError
 from lazaret_ml.runs import Check, PinnedFile, Reason, RunState, Status
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
-from lazaret_ml.steps.download import _Outcome, fetch_files, listed, stopped_reason
+from lazaret_ml.steps.download import (
+    _check_files,
+    _check_hashes,
+    _Outcome,
+    fetch_files,
+    listed,
+    stopped_reason,
+)
 from lazaret_ml.steps.scan import TENSOR_ANOMALIES, _Activity, prove_sandbox
 from lazaret_ml.tensor_findings import PEAK_LIMIT
 
@@ -105,6 +113,10 @@ class _Base:
     needs_token: bool
 
 
+# Writes the pinned files of a base (repo, commit, files) into a folder.
+LocalBase = Callable[[str, str, list[PinnedFile], Path], None]
+
+
 def run_weight_diff(
     run: RunState,
     config: Config,
@@ -112,7 +124,10 @@ def run_weight_diff(
     hub: HubClient,
     sandbox: Sandbox,
     quarantine: Path,
+    local_base: LocalBase | None = None,
 ) -> None:
+    """``local_base`` copies the base from disk instead of the sandboxed download. Only the
+    benchmark passes it, for bases in the local corpus; no config setting reaches it."""
     step = run.step("weight-diff")
     if step.status is Status.SKIPPED or run.stopped is not None or run.source.commit is None:
         return
@@ -177,22 +192,30 @@ def run_weight_diff(
     shutil.rmtree(base_dir, ignore_errors=True)
     try:
         expected = _present(quarantine) | {f"{BASE_DIR}/{f.path}" for f in plan.files}
-        fetched = fetch_files(
-            plan.repo_id,
-            plan.commit,
-            plan.needs_token,
-            plan.files,
-            secrets,
-            hub,
-            sandbox,
-            quarantine,
-            BASE_DIR,
-            expected,
-        )
-        record("download", _download_outcome(fetched))
-        if results["download"].status is Status.FAILED:
-            not_run("the base was not downloaded" if len(fetched) == 6 else stopped_reason(fetched))
-            return
+        if local_base is not None:
+            record("download", _copy_base(local_base, plan, base_dir, quarantine, expected))
+            if results["download"].status is Status.FAILED:
+                not_run("the base was not copied")
+                return
+        else:
+            fetched = fetch_files(
+                plan.repo_id,
+                plan.commit,
+                plan.needs_token,
+                plan.files,
+                secrets,
+                hub,
+                sandbox,
+                quarantine,
+                BASE_DIR,
+                expected,
+            )
+            record("download", _download_outcome(fetched))
+            if results["download"].status is Status.FAILED:
+                not_run(
+                    "the base was not downloaded" if len(fetched) == 6 else stopped_reason(fetched)
+                )
+                return
         activity = _Activity()
         try:
             proved = prove_sandbox(sandbox, quarantine, read_only=True)
@@ -487,6 +510,27 @@ def _present(quarantine: Path) -> set[str]:
         for name in names:
             found.add((Path(root) / name).relative_to(quarantine).as_posix())
     return found
+
+
+def _copy_base(
+    local_base: LocalBase, plan: _Base, base_dir: Path, quarantine: Path, expected: set[str]
+) -> _Outcome:
+    """The base from disk, held to the same hash and file checks as a download."""
+    try:
+        base_dir.mkdir()
+        local_base(plan.repo_id, plan.commit, plan.files, base_dir)
+    except (OSError, HubError) as exc:
+        return _Outcome(Status.FAILED, f"cannot copy the base: {exc}", reason=Reason.ERROR)
+    checks = [
+        ("hashes", _check_hashes(plan.files, base_dir)),
+        ("files", _check_files(expected, quarantine)),
+    ]
+    failed = [f"{name}: {o.detail}" for name, o in checks if o.status is Status.FAILED]
+    if failed:
+        return _Outcome(Status.FAILED, "; ".join(failed), reason=Reason.ERROR)
+    return _Outcome(
+        Status.PASSED, f"{len(plan.files)} file(s) copied; hashes match the pinned commit"
+    )
 
 
 def _download_outcome(fetched: list[tuple[str, _Outcome]]) -> _Outcome:

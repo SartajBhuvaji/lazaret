@@ -51,8 +51,11 @@ stored with `lazaret bench relabel FILE`; nothing is run again, and the file kee
 `relabelled_from`, so a rescored past run is never presented as a fresh one.
 
 `lazaret bench run DIR` serves each sample from a local stand-in for the Hub, copies its
-files into quarantine (in place of step 2), and runs the real resolve, scan, template
-and rebuild steps in the gVisor sandbox. Each scanner's column says how many samples of
+files into quarantine (in place of step 2), and runs the real resolve, scan, template,
+weight diff and rebuild steps in the gVisor sandbox. The weight diff compares a sample
+whose card names another sample as its base (`base_model: bench/<id>`); the base is copied
+from the corpus folder and checked against its pinned hashes. Runs before this was added
+did not include the weight diff. Each scanner's column says how many samples of
 that class it caught out of those it was given. An error (a crash, or a file it could
 not read) fails a Lazaret run but is not counted as a catch.
 
