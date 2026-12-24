@@ -204,8 +204,14 @@ Missing or inconsistent evidence for a finding fails the scan.
 
 Large peaks alone are common. Trained models often have a few channels with weights far
 above 64 times the RMS, and those values usually fall off step by step. A planted value
-usually has nothing near it. Some small embedding models do have a single weight that
-stands apart, and still get the warning. The rule does not find a planted value less than 8 times the largest
+usually has nothing near it.
+
+Some models, such as small BERT embedding models, have one channel with a very large weight
+in several layers, and in a few of those layers only that weight is left. The warning is
+dropped when every value that stands apart is in one row or column, and another layer has a
+peak in the same row or column that does fall off step by step and is at least half as large
+(both divided by the 1,024th largest weight of their matrix). A value planted in that same channel, at a similar size, is not
+found. The rule does not find a planted value less than 8 times the largest
 ordinary weight, one hidden behind a series of steps smaller than 8, or more than 1,023 equal
 values.
 

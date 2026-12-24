@@ -22,7 +22,9 @@ from lazaret_ml.tensor_findings import (
     MIN_ELEMENTS,
     MIN_LAYERS,
     MIN_SCALES,
+    MIN_WIDTH,
     PEAK_GAP,
+    PEAK_KIN,
     PEAK_LIMIT,
     PEAK_TOP,
     RMS_LIMIT,
@@ -47,11 +49,25 @@ BUFFER = re.compile(r"(^|\.)(inv_freq|rotary_emb\.[^.]+|rotary_pos_emb\.[^.]+|ma
 
 
 @dataclass(frozen=True)
+class Peak:
+    """The largest weights of a matrix whose peak is at least PEAK_LIMIT times its RMS."""
+
+    # The peak divided by the smallest of the PEAK_TOP largest weights. Unlike the RMS, a
+    # few planted values cannot move that one, however large they are.
+    size: float
+    apart: bool
+    # (axis, index) pairs that every value standing apart shares, or the peak alone when
+    # none does. Only axes wide enough to be a model's channels.
+    channels: frozenset[tuple[int, int]]
+
+
+@dataclass(frozen=True)
 class Matrix:
     location: Location
     dtype: str
     digest: bytes
     log_rms: float
+    peak: Peak | None = None
 
 
 def _add(
@@ -83,23 +99,45 @@ def _is_mask(chunk: np.ndarray[Any, Any]) -> bool:
     return bool(np.all((chunk == 0) | np.isneginf(chunk)))
 
 
-def _largest(kept: np.ndarray[Any, Any], chunk: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
-    """The PEAK_TOP largest magnitudes so far, in ascending order."""
-    values = np.abs(chunk).ravel()
-    if kept.size == PEAK_TOP:
-        values = values[values > kept[0]]
-    if not values.size:
-        return kept
-    if values.size > PEAK_TOP:
-        values = np.partition(values, values.size - PEAK_TOP)[-PEAK_TOP:]
-    merged = np.concatenate([kept, values.astype(np.float64)])
-    merged.sort()
-    return merged[-PEAK_TOP:]
+@dataclass
+class _Largest:
+    """The PEAK_TOP largest magnitudes so far, in ascending order, and where they are."""
 
+    values: np.ndarray[Any, Any]
+    places: np.ndarray[Any, Any]
+    seen: int = 0
 
-def _stands_apart(largest: np.ndarray[Any, Any]) -> bool:
-    """Whether a few values are far above all the others, not the top of a long tail."""
-    return bool(np.any(largest[1:] / PEAK_GAP >= largest[:-1]) and largest[-1] > 0)
+    def add(self, chunk: np.ndarray[Any, Any]) -> None:
+        values = np.abs(chunk).ravel()
+        start, self.seen = self.seen, self.seen + values.size
+        if self.values.size == PEAK_TOP:
+            places = np.flatnonzero(values > self.values[0])
+        elif values.size > PEAK_TOP:
+            places = np.argpartition(values, values.size - PEAK_TOP)[-PEAK_TOP:]
+        else:
+            places = np.arange(values.size)
+        if not places.size:
+            return
+        merged = np.concatenate([self.values, values[places].astype(np.float64)])
+        where = np.concatenate([self.places, places + start])
+        order = np.argsort(merged, kind="stable")[-PEAK_TOP:]
+        self.values, self.places = merged[order], where[order]
+
+    def peak(self, shape: tuple[int, ...]) -> Peak:
+        """Whether a few values are far above all the others, not the top of a long tail,
+        and the channels those few share."""
+        gaps = np.flatnonzero(self.values[1:] / PEAK_GAP >= self.values[:-1])
+        first = int(gaps[0]) + 1 if gaps.size else self.values.size - 1
+        axes = np.unravel_index(self.places[first:], shape)
+        shared = frozenset(
+            (axis, int(index[0]))
+            for axis, index in enumerate(axes)
+            if shape[axis] >= MIN_WIDTH and np.all(index == index[0])
+        )
+        low, high = float(self.values[0]), float(self.values[-1])
+        with np.errstate(over="ignore"):
+            size = float(np.float64(high) / low) if low else math.inf
+        return Peak(size, bool(gaps.size), shared)
 
 
 def _inspect(
@@ -114,7 +152,7 @@ def _inspect(
     digest = hashlib.sha256()
     low, high = math.inf, -math.inf
     peak = squares = 0.0
-    largest = np.empty(0, dtype=np.float64)
+    largest = _Largest(np.empty(0, dtype=np.float64), np.empty(0, dtype=np.int64))
     update = digest.update if compare and matrix else None
     if layer is not None:
         _scales(layer, location, rows)
@@ -151,7 +189,7 @@ def _inspect(
             continue
         lo, hi = float(np.min(chunk)), float(np.max(chunk))
         low, high = min(low, lo), max(high, hi)
-        largest = _largest(largest, chunk)
+        largest.add(chunk)
         # Scale before squaring, including when the largest value arrives late.
         scale = max(abs(lo), abs(hi))
         if scale > peak:
@@ -170,11 +208,17 @@ def _inspect(
     if 0 < spread < SPREAD_LIMIT:
         _add(rows, location, "near_constant", spread, SPREAD_LIMIT)
     ratio = math.sqrt(count / squares)
-    if ratio >= PEAK_LIMIT and _stands_apart(largest):
-        _add(rows, location, "peak_rms", ratio, PEAK_LIMIT)
+    top = None
+    if ratio >= PEAK_LIMIT:
+        # GGUF lists the dimension that varies fastest first.
+        shape = entry.shape[::-1] if location.path.endswith(".gguf") else entry.shape
+        top = largest.peak(shape)
+        if top.apart:  # _channel_peaks may take it back
+            _add(rows, location, "peak_rms", ratio, PEAK_LIMIT)
     if not compare:
         return None
-    return Matrix(location, entry.dtype, digest.digest(), math.log(peak) - math.log(ratio))
+    log_rms = math.log(peak) - math.log(ratio)
+    return Matrix(location, entry.dtype, digest.digest(), log_rms, top)
 
 
 def _scales(layer: modelopt.Linear, location: Location, rows: list[TensorFinding]) -> None:
@@ -203,6 +247,34 @@ def _twins(
         for other, where in by_shape.get((scope, shape), []):
             if modelopt.is_twin(other, name):
                 _add(rows, where, "quant_twin", "full precision", "one copy", location)
+
+
+def _channel_peaks(group: list[Matrix], rows: list[TensorFinding]) -> None:
+    """Take back the peak findings that a sibling layer explains.
+
+    Many trained models have one channel with very large weights in several layers. In some
+    of them the values fall off step by step, in others only the largest is left. So a peak
+    that stands apart is ordinary when everything that stands apart is in one channel, and
+    another layer has a peak in that channel that does fall off and is of similar size."""
+    peaks = [(m.location, m.peak) for m in group if m.peak is not None]
+    explained = {
+        location
+        for location, peak in peaks
+        if peak.apart
+        and any(
+            not other.apart
+            and peak.channels & other.channels
+            and math.isfinite(peak.size)
+            and peak.size <= PEAK_KIN * other.size
+            for _, other in peaks
+        )
+    }
+    if explained:
+        rows[:] = [
+            r
+            for r in rows
+            if r.code != "peak_rms" or Location(path=r.path, tensor=r.tensor) not in explained
+        ]
 
 
 def _compare(group: list[Matrix], rows: list[TensorFinding]) -> None:
@@ -337,6 +409,7 @@ def scan(
                 Location(path=other, tensor=name),
             )
         for group in groups.values():
+            _channel_peaks(group, rows)
             _compare(group, rows)
         rows.sort(key=lambda r: (r.severity, r.path, r.tensor, r.code))
         problems = [r.message() for r in rows if r.severity == "failed"]

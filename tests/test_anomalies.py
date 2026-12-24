@@ -138,6 +138,59 @@ def test_a_long_tail_of_large_weights_is_ordinary(
     assert len(peaks(tmp_path, values)) == 1
 
 
+NATURAL = {(7, 3): 170.0, (7, 90): 79.0, (7, 40): 30.0, (9, 9): 12.0, (30, 1): 7.0}
+
+
+def layer_peaks(tmp_path: Path, *layers: dict[tuple[int, int], float], size: int = 256) -> set[str]:
+    """The layers with a peak finding, for normal weights with the given values planted."""
+    tensors = {}
+    for i, planted in enumerate(layers):
+        values = np.random.default_rng(i).normal(size=(256, size))
+        for place, value in planted.items():
+            values[place] = value
+        raw = values.astype("<f4").tobytes()
+        tensors[f"model.layers.{i}.mlp.weight"] = ("F32", [256, size], raw)
+    safetensors(tmp_path / FILE, tensors)
+    found = anomalies.scan(tmp_path, [FILE])["tensor_findings"]
+    return {r["tensor"].split(".")[2] for r in found if r["code"] == "peak_rms"}
+
+
+@pytest.mark.parametrize("chunk", [257, 1 << 20])
+def test_a_channel_other_layers_share_explains_a_peak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chunk: int
+) -> None:
+    monkeypatch.setattr(weightdiff, "CHUNK_ITEMS", chunk)
+    # Row 7 is the channel: with either sign, and at any place along the row.
+    assert layer_peaks(tmp_path, NATURAL, {(7, 200): -200.0}, {}) == set()
+    # A column is a channel too.
+    flipped = {place[::-1]: value for place, value in NATURAL.items()}
+    assert layer_peaks(tmp_path, flipped, {(200, 7): 200.0}) == set()
+
+
+@pytest.mark.parametrize(
+    "layers",
+    [
+        ({}, {(7, 200): 200.0}),  # nothing in the other layer
+        ({(7, 3): 200.0}, {(7, 200): 200.0}, {(7, 9): 200.0}),  # none falls off
+        (NATURAL, {(8, 200): 200.0}),  # another channel
+        (NATURAL, {(7, 200): 900.0}),  # far larger than the ordinary one
+        (NATURAL, {(7, 200): 1e30}),  # so large that it is most of the RMS
+        # The largest is in the channel, but a second value hides behind it.
+        (NATURAL, {(7, 200): 200.0, (100, 100): 150.0}),
+    ],
+)
+def test_a_planted_peak_is_not_explained(
+    tmp_path: Path, layers: tuple[dict[tuple[int, int], float], ...]
+) -> None:
+    planted = {str(i) for i, layer in enumerate(layers) if layer and layer is not NATURAL}
+    assert layer_peaks(tmp_path, *layers) == planted
+
+
+def test_a_short_axis_is_not_a_channel(tmp_path: Path) -> None:
+    natural = {(3, 7): 170.0, (90, 8): 79.0, (40, 9): 30.0, (9, 1): 12.0, (30, 2): 7.0}
+    assert layer_peaks(tmp_path, natural, {(200, 7): 200.0}, size=64) == {"1"}
+
+
 def test_sibling_layers_across_shards(tmp_path: Path) -> None:
     files = []
     for i, scale in enumerate([1, 2, 3, 1, 1000, 0.001]):
