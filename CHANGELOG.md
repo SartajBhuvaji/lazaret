@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.114.2] - 2026-12-24
+
 ### Changed
 
 - The `peak_rms` warning needs a peak that stands apart: at least 64 times the RMS, with a step of at least 8 times between two of the 1,024 largest magnitudes. Ordinary trained weights often pass 64 times the RMS, so the old rule warned on many real models.
