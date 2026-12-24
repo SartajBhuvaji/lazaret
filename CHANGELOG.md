@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.114.8] - 2026-12-24
+
 ### Changed
 
 - A layout the architecture check cannot express, such as a new Qwen or GLM vision model or a quantized variant, no longer needs a sign-off. The check passes as `layout not checked`, as it already did for families Lazaret does not know. Wrong, missing or unexpected tensors still fail or warn.
