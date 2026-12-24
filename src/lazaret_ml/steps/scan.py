@@ -31,7 +31,7 @@ no network and quarantine mounted read-only. Checks:
   ModelAudit, ONNX external data by the header check, kept GGUF by headers, gguf-radar and ModelAudit,
   and every kept data file by the header check. A gap fails. A file a scanner could only
   read in part is not counted as read; for a kept file that fails the scanner's check. Left-out files (other runtimes' copies) need
-  ModelAudit; one that was not scanned is a warning, and a finding in one fails the run
+  ModelAudit, or for a PyTorch pickle ModelScan and fickling; one that was not scanned is a warning, and a finding in one fails the run
   like any other. ``training_args.bin`` is left out too, but needs every pickle scanner
   like a kept pickle, except that ModelAudit need not finish it: ModelScan and fickling
   must. It is never promoted, so a scanner's warning on it (the Trainer pickles its own
@@ -104,6 +104,10 @@ REQUIRED = {
     DATA_KIND: (HEADERS,),
 }
 LEFT_OUT_REQUIRED = ("modelaudit",)
+# A left-out PyTorch pickle also counts as read when both dedicated pickle scanners
+# finished it, the same bar as TRAINING_ARGS_KIND. ModelAudit often stops part way through
+# a large one.
+LEFT_OUT_PICKLE = ("modelscan", "fickling")
 SHOWN = 5
 DETONATION = "detonation"
 PICKLE_SUFFIXES = (".bin", ".pt", ".pth", ".pkl", ".pickle", ".joblib", ".ckpt")
@@ -1158,7 +1162,11 @@ def _coverage(run: RunState, files: list[PinnedFile], covered: dict[str, set[str
     not_scanned: list[str] = []
     for file in files:
         if file.left_out and file.kind != TRAINING_ARGS_KIND:
-            if not set(LEFT_OUT_REQUIRED) <= covered[file.path]:
+            done = covered[file.path]
+            read = set(LEFT_OUT_REQUIRED) <= done or (
+                file.kind == "pytorch-pickle" and set(LEFT_OUT_PICKLE) <= done
+            )
+            if not read:
                 not_scanned.append(file.path)
             continue
         missing = [name for name in REQUIRED.get(file.kind, ()) if name not in covered[file.path]]

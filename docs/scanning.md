@@ -39,7 +39,10 @@ Pickle files need ModelScan, ModelAudit and fickling, safetensors need the heade
 and GGUF needs gguf-radar and ModelAudit. ONNX models need the header check and ModelAudit,
 and their external data files the header check, like every kept data file. A scanner that errors, times out or prints
 something unreadable fails. Left-out files in other runtimes' formats are scanned by
-ModelAudit, and a finding in one fails the run. ModelScan needs TensorFlow to read the
+ModelAudit, and a finding in one fails the run. A left-out PyTorch pickle also counts as
+scanned when ModelScan and fickling both read it to the end, since ModelAudit often stops
+part way through a large one. The part ModelAudit skips is its search for a pickle hidden
+inside raw tensor data, which loading the file does not unpickle. ModelScan needs TensorFlow to read the
 Lambda layers of a `.keras` file, which the worker does not have, so that is a note and
 ModelAudit reads them. TensorBoard training logs
 (`events.out.tfevents.*`) are left out and listed too, but never downloaded or scanned,
