@@ -53,7 +53,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import chain
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -344,6 +344,7 @@ def run_scan(
             left_out = {f.path for f in files if f.left_out}
             _accept_onnx_gaps(report, left_out, runtime_ops)
             _accept_text_gaps(report, files, quarantine)
+            _accept_msgpack(report, files, sandbox, quarantine, activity)
             report.errors += [
                 f"{path}: scan incomplete ({reasons})"
                 for path, reasons in report.partial.items()
@@ -1093,6 +1094,46 @@ def _accept_text_gaps(report: ScanReport, files: list[PinnedFile], quarantine: P
                 "info",
                 path,
                 "Flax routing could not finish on this file; Lazaret read it as plain text",
+            )
+        )
+
+
+def _accept_msgpack(
+    report: ScanReport,
+    files: list[PinnedFile],
+    sandbox: Sandbox,
+    quarantine: Path,
+    activity: _Activity,
+) -> None:
+    """Turn ModelAudit's findings on a left-out Flax file it took for a pickle into notes.
+
+    Only for a file whose failing findings all come from reading its first byte as a pickle
+    extension, which Python itself refuses to load, and only once the worker has shown that the whole file is one msgpack map.
+    The file still does not count as scanned, so coverage lists it."""
+    flax = {f.path for f in files if f.left_out and f.kind == "flax"}
+    paths = sorted(report.misread.keys() & flax)
+    if not paths:
+        return
+    output = sandbox.run_task(
+        {"task": "msgpack", "files": paths}, quarantine, egress=False, read_only=True
+    )
+    activity.add("msgpack", output.monitor, output.container_id)
+    result = output.result
+    checked = result.get("files") if isinstance(result, dict) and not output.error else None
+    if not isinstance(checked, dict):
+        return  # the findings stand
+    good = {path for path in paths if checked.get(path) == ""}
+    for path in sorted(good):
+        reasons, misread = report.misread[path]
+        report.findings = [replace(f, level="info") if f in misread else f for f in report.findings]
+        report.scanned.discard(path)
+        report.partial[path] = reasons
+        report.findings.append(
+            Finding(
+                report.scanner,
+                "info",
+                path,
+                "read as a pickle by mistake; Lazaret read it as one msgpack map to the end",
             )
         )
 

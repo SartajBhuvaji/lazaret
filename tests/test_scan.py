@@ -59,11 +59,17 @@ def quarantine_with(tmp_path: Path, run: RunState) -> Path:
 
 
 def scan(
-    tmp_path: Path, run: RunState | None = None, sandbox: FakeSandbox | None = None
+    tmp_path: Path,
+    run: RunState | None = None,
+    sandbox: FakeSandbox | None = None,
+    contents: dict[str, bytes] | None = None,
 ) -> RunState:
     run = run or make_run()
     sandbox = sandbox if sandbox is not None else FakeSandbox()
-    run_scan(run, CONFIG, sandbox, quarantine_with(tmp_path, run))
+    quarantine = quarantine_with(tmp_path, run)
+    for name, data in (contents or {}).items():
+        (quarantine / "files" / name).write_bytes(data)
+    run_scan(run, CONFIG, sandbox, quarantine)
     return run
 
 

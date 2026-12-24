@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A left-out `flax_model.msgpack` no longer fails the run because ModelAudit read it as a pickle. Lazaret checks in the sandbox that the whole file is one msgpack map, and only then turns the findings from that misreading into notes. The file is still listed as not scanned.
+
 ## [0.114.5] - 2026-12-24
 
 ### Changed

@@ -77,6 +77,9 @@ class ScanReport:
     # Of those, files whose only gaps are ones Lazaret knows: ONNX models' ``size`` and/or
     # ``schema`` (see :func:`_onnx_gaps`), and ``text`` (see TEXT_ROUTING_REASON).
     gaps: dict[str, set[str]] = field(default_factory=dict)
+    # .msgpack files whose only failing findings come from reading them as a pickle (see
+    # :func:`_misread_pickle`): why their scan did not finish, and those findings.
+    misread: dict[str, tuple[str, set[Finding]]] = field(default_factory=dict)
 
 
 class Scanner(Protocol):
@@ -339,6 +342,22 @@ def _keras_code(issue: dict[str, Any]) -> bool:
     )
 
 
+_IMPORTABLE = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", re.ASCII)
+
+
+def _misread_pickle(issue: dict[str, Any], level: Level) -> bool:
+    """A finding that only comes from reading a msgpack map as a pickle: its first byte as
+    an extension number (see :mod:`lazaret_ml.formats.msgpack_file`) and a later byte as the
+    call that uses it, or a warning that names nothing Python could import."""
+    details = issue.get("details")
+    if issue.get("type") != "pickle_check" or not isinstance(details, dict):
+        return False
+    if level == "fail":
+        return details.get("opaque_extension") is True and details.get("global_position") == 0
+    name = str(details.get("import_reference") or "")
+    return name.startswith("copyreg.extension.") or not _IMPORTABLE.fullmatch(name)
+
+
 class ModelAudit:
     """promptfoo/modelaudit: most formats, including ONNX, TF Lite, Flax, GGUF, safetensors."""
 
@@ -384,26 +403,35 @@ class ModelAudit:
             for asset in data.get("assets", []):
                 if isinstance(asset, dict) and asset.get("type") not in {None, "unknown"}:
                     report.scanned.add(_relative(asset.get("path")))
+            misread: dict[str, set[Finding]] = {}
+            real: set[Finding] = set()  # the same words at another position may be real
             for issue in data.get("issues", []):
                 level = self.levels.get(str(issue.get("severity")).lower(), "fail")
                 if level == "warn" and _torch_rebuild_only(issue):
                     level = "info"
                 if level == "warn" and _keras_code(issue):
                     level = "fail"
-                report.findings.append(
-                    Finding(
-                        self.name,
-                        level,
-                        _relative(issue.get("location")),
-                        _text(issue.get("message")),
-                    )
+                finding = Finding(
+                    self.name,
+                    level,
+                    _relative(issue.get("location")),
+                    _text(issue.get("message")),
                 )
+                report.findings.append(finding)
+                if finding.path.endswith(".msgpack") and _misread_pickle(issue, level):
+                    misread.setdefault(finding.path, set()).add(finding)
+                else:
+                    real.add(finding)
             # A partial scan is not a scan: the file does not count as scanned. A file that
             # already has a failing finding fails anyway; its finding says more.
             partial = _partial_scans(data.get("file_metadata"), data.get("checks"))
             failing = {f.path for f in report.findings if f.level == "fail"}
             for path, reasons in partial.items():
                 if path in failing:
+                    threats = {f for f in report.findings if f.path == path and f.level == "fail"}
+                    excused = misread.get(path, set()) - real
+                    if threats <= excused:
+                        report.misread[path] = (reasons, excused)
                     continue
                 report.scanned.discard(path)
                 report.partial[path] = reasons

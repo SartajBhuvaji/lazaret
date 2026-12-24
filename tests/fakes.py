@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from lazaret_ml.config import Config
-from lazaret_ml.formats import onnx_file
+from lazaret_ml.formats import msgpack_file, onnx_file
 from lazaret_ml.hub.client import Account, HubError, ModelInfo, RepoFile
 from lazaret_ml.review import ReviewFinding, ReviewVerdict
 from lazaret_ml.sandbox.docker import ProgramOutput, SandboxSetupError, TaskOutput
@@ -357,6 +357,14 @@ class FakeSandbox:
                 }
             events = [Event("start", "e" * 64, "python")]
             return TaskOutput(result, monitor=MonitorReport(events=events), container_id="e" * 64)
+        if job["task"] == "msgpack":
+            found = msgpack_file.validate(quarantine / "files", job["files"])
+            events = [Event("start", "d" * 64, "python")]
+            return TaskOutput(
+                {"task": "msgpack", "files": found},
+                monitor=MonitorReport(events=events),
+                container_id="d" * 64,
+            )
         if job["task"] == "architecture":
             result = (
                 self.architecture_result
