@@ -1,6 +1,7 @@
 """Standalone value checks use tiny local files and no base model."""
 
 import json
+import struct
 from pathlib import Path
 from typing import Any
 
@@ -222,3 +223,31 @@ def test_mixed_shards(
     result["coverage"] = {FILE: [0, 2], other: [1, 0]}
     run = scan(tmp_path / "swapped", make_run(files), box)
     assert statuses(run)[TASK] is Status.FAILED
+
+
+@pytest.mark.parametrize(
+    ("step", "found"), [(2**-24, True), (4e-5, True), (6e-5, False), (0.01, False)]
+)
+def test_near_constant_matrix(tmp_path: Path, step: float, found: bool) -> None:
+    """weight-steganography-lsb: payload bits in the low mantissa bits of one value."""
+    values = [0.5 + step * (i % 3 == 0) for i in range(1024)]
+    safetensors(
+        tmp_path / "m.safetensors",
+        {
+            "w": ("F32", [32, 32], struct.pack("<1024f", *values)),
+            "small": ("F32", [31, 33], struct.pack("<1023f", *values[:1023])),
+        },
+    )
+    result = anomalies.scan(tmp_path, ["m.safetensors"])
+    assert [(f["code"], f["tensor"]) for f in result["tensor_findings"]] == (
+        [("near_constant", "w")] if found else []
+    )
+
+
+def test_near_constant_at_the_edge_of_the_range(tmp_path: Path) -> None:
+    values = [3e38 * (-1) ** i for i in range(1024)]
+    safetensors(
+        tmp_path / "m.safetensors", {"w": ("F32", [32, 32], struct.pack("<1024f", *values))}
+    )
+    result = anomalies.scan(tmp_path, ["m.safetensors"])
+    assert result["ok"] and result["tensor_findings"] == []

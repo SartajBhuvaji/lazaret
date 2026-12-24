@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The tensor checks warn on a matrix whose values differ by less than 0.0001 of its peak. Data hidden in the low bits of a constant matrix used to pass, because the values were not exactly equal.
+
 ## [0.111.0] - 2026-12-24
 
 ### Added

@@ -122,7 +122,7 @@ are available to the reader. The scan does not execute the graph, inspect
 scalar operator attributes or unpack quantized ONNX weights.
 
 For tensors with at least two dimensions and 1,024 values, a constant value
-(including all zeros) or a peak absolute value at least 64 times the root
+(including all zeros), values that differ by less than 0.0001 of the peak, or a peak absolute value at least 64 times the root
 mean square (RMS) triggers a warning. The worker also compares nonconstant
 tensors with matching shapes and names that differ by a layer number after
 `layers`, `layer`, `blocks`, `block`, `blk` or `h`. Safetensors shards share a directory
@@ -148,6 +148,7 @@ so a rescan of tied weights gives the same result.
 | `nonfinite` | First NaN or signed infinity | Finite values only |
 | `all_zero` | Zero across the matrix | Minimum 1,024 elements |
 | `constant` | Single nonzero value across the matrix | Minimum 1,024 elements |
+| `near_constant` | Largest minus smallest value, divided by the peak | At least 0.0001 |
 | `peak_rms` | Peak magnitude divided by RMS | At least 64 |
 | `duplicate` | Identical weights in sibling layers | Exact match with the same dtype |
 | `layer_rms` | Signed log2 ratio to the layer median | Absolute value greater than 4 (16 times higher or lower) |
@@ -165,7 +166,9 @@ rounds peak ratios for display. Approvals bind the full value in the JSON.
 Missing or inconsistent evidence for a finding fails the scan.
 
 These thresholds are heuristics. Shared weights, sparsity and mixed precision
-can be intentional. Review warnings before promotion. A clean scan cannot
+can be intentional. The near-constant rule finds data hidden in the low bits
+of a matrix that holds one number. It does not find the same data in the low
+bits of trained weights. Review warnings before promotion. A clean scan cannot
 rule out a backdoor. The check fails if it exceeds 100,000 comparable matrices
 or 200 findings. Upgrade the worker with the client to run this check.
 
