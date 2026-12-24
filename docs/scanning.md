@@ -152,8 +152,13 @@ so a rescan of tied weights gives the same result.
 | `duplicate` | Identical weights in sibling layers | Exact match with the same dtype |
 | `layer_rms` | Signed log2 ratio to the layer median | Absolute value greater than 4 (16 times higher or lower) |
 | `minority_dtype` | Tensor dtype | Dtype of a strict majority of comparable layers |
+| `zero_scale` | NVFP4 blocks whose scale is zero while their packed values are not | None |
+| `block_seam` | How the NVFP4 scales do not fit the weight | One scale for each complete block of 16 values, and a global scale |
+| `scale_alphabet` | Distinct values among at least 1,024 block scales | More than 2 |
+| `scale_product` | Largest block scale times the global scale, or 448 (the E4M3 maximum) times an FP8 scale | At most 1,000,000 |
+| `quant_twin` | A full precision tensor named as a copy of a quantized weight | One copy |
 
-A nonfinite value fails the check. The other codes are warnings. For example,
+`nonfinite`, `zero_scale` and `block_seam` fail the check. The other codes are warnings. For example,
 a sparse projection can exceed the peak threshold, and tied weights can
 explain a duplicate. Review the model design before signing off. The CLI
 rounds peak ratios for display. Approvals bind the full value in the JSON.
@@ -265,8 +270,25 @@ packed bytes with different scales can represent different weights.
 
 Each linear weight counts once in its own shard. F32 scalars also count
 as checked. The worker validates and uses E4M3 block scales but counts
-them as skipped for standalone anomaly checks. Without a profile, the
-worker skips packed U8 and E4M3 tensors.
+them as skipped for standalone anomaly checks.
+
+Without a profile, the worker still recognizes quantized weights by name,
+dtype and shape and runs the same value checks on them:
+
+- NVFP4: a U8 `weight` with an E4M3 `weight_scale` and an F32 `weight_scale_2` or
+  `global_scale`, or the compressed-tensors names `weight_packed`,
+  `weight_scale` and `weight_global_scale`.
+- FP8: an `F8_E4M3` `weight` with one F32 `weight_scale`.
+- Any other `F8_E4M3` or `F8_E5M2` tensor is decoded without a scale.
+
+Packed data under a zero scale and scales that do not fit their weight fail
+the scan. A scale tensor with at most two distinct values, a very large scale
+product, and a full precision copy left beside a quantized weight are warnings.
+The limits come from three public NVFP4 checkpoints: in 72 sampled matrices no
+block scale was zero and each matrix had at least 31 distinct ones. Data hidden
+in scales that use more values is not detected. Other U8 tensors, which many
+quantizers use, are skipped as before. A profile is stricter: it also requires
+every weight to follow the selected layout, and it refuses zero block scales.
 
 These checks cover the named linear layouts in
 [vLLM's ModelOpt implementation](https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/layers/quantization/modelopt.py).

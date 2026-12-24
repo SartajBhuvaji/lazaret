@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import struct
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,8 @@ _PROFILES = {
 }
 
 
-def _valid_values(dtype: str, data: bytes) -> bool:
+def valid_values(dtype: str, data: bytes) -> bool:
+    """The one rule for scale values, for the benchmark profiles and for intake."""
     if dtype == "F32":
         value = struct.unpack("<f", data)[0]
         return math.isfinite(value) and value > 0
@@ -31,6 +33,14 @@ def _valid_values(dtype: str, data: bytes) -> bool:
         return 255 not in data
     # Positive finite E4M3FN, excluding zero and the NaN encoding.
     return all(0 < byte < 127 for byte in data)
+
+
+def nvfp4_grid(shape: Sequence[int]) -> tuple[int, int] | None:
+    """Rows and blocks per row of a packed NVFP4 matrix, or None when its rows do not
+    split into complete blocks of 16 values (two in each byte)."""
+    if len(shape) != 2 or not all(shape) or shape[1] * 2 % 16:
+        return None
+    return shape[0], shape[1] * 2 // 16
 
 
 def _check_scales(path: Path, header: dict[str, Any], data_size: int, profile: str) -> list[str]:
@@ -62,7 +72,7 @@ def _check_scales(path: Path, header: dict[str, Any], data_size: int, profile: s
                 chunk = handle.read(size)
                 if len(chunk) != size:
                     raise OSError("incomplete scale read")
-                if not _valid_values(kind, chunk):
+                if not valid_values(kind, chunk):
                     errors.append(f"{name} must contain positive finite scales")
                     break
                 remaining -= size

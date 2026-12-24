@@ -396,6 +396,11 @@ def main(argv: list[str] | None = None) -> int:
         }
     elif task == "headers":
         output = {"task": task, **headers.validate(QUARANTINE / FILES_DIR, job["files"])}
+        if output["ok"]:
+            quantized = modelopt.quantized_counts(QUARANTINE / FILES_DIR, job.get("weights", []))
+            for item in output["files"]:
+                path = (QUARANTINE / FILES_DIR / item["path"]).resolve()
+                item["quantized_values"], item["block_scales"] = quantized.get(path, (0, 0))
         if output["ok"] and job.get("modelopt"):
             try:
                 layers = modelopt.layers(QUARANTINE / FILES_DIR, job["weights"], job["modelopt"])
