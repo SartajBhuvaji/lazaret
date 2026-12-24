@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The tokenizer check no longer warns when a tokenizer only writes the same thing differently from its base: merge rules as pairs instead of strings, a BPE default written out, or `additional_special_tokens` in another order or without tokens both already have. SigLIP's own punctuation rule is a note for `siglip` models.
+
 ## [0.114.2] - 2026-12-24
 
 ### Changed
