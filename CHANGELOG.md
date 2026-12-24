@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The tensor checks warn when a GGUF tensor does not match the safetensors copy of it in the same repo. The comparison allows for quantization and for publishers that rescale weights before quantizing.
+
 ## [0.113.0] - 2026-12-24
 
 ### Added
