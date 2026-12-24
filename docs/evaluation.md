@@ -7,6 +7,12 @@ refuses everything stops every attack. The tables below are printed by
 is typed by hand. The latest run is in `results/`; the first run, before four fixes for
 false positives, is in `results/v0.27.0/`.
 
+A larger fourth-version attack corpus (96 attack samples and 20 clean controls) was run
+separately at 0.109.0; its raw results are in
+[results/attack-corpus-v4.json](results/attack-corpus-v4.json). Lazaret held 72 of the 96
+with no false positives on the controls. That run is kept as a record and is not rescored
+into the tables below, which still cover the smaller reference corpus above.
+
 See the [benchmark guide](benchmark.md) to reproduce these runs and run the
 separate quantization development suite.
 

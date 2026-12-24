@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The expanded fourth-version attack corpus run at 0.109.0 is saved in `docs/results/attack-corpus-v4.json`: 96 attack samples and 20 clean controls, of which Lazaret held 72 with no false positives on the controls. It is a separate record and is not rescored into the tables in `docs/evaluation.md`, which still cover the smaller reference corpus.
+
 ## [0.109.2] - 2026-12-23
 
 ### Fixed
