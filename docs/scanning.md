@@ -89,6 +89,10 @@ Each finding is a warning that needs sign-off, never a failure.
 - `config-keys` (resolve) reports an unknown top-level key in `config.json` that holds free
   text, and any config text over 512 bytes. Unknown numbers and short setting-like values
   (`"rmsnorm"`) are not reported, since custom models have many.
+- `remote-code` (resolve) also reports classes a config asks sentence-transformers to import by
+  dotted path: `activation_function`, `activation_fn`, `sbert_ce_default_activation_function`,
+  `tokenizer_class`, and the modules in `types`. Common PyTorch activations and the library's
+  own classes are accepted.
 - `card-text` (resolve) reports a command in the model card that downloads a script and runs
   it. The card is also sent with the Python files when the code review runs.
 - The `tokenizer` check (template) reports `suppress_tokens`, `begin_suppress_tokens` or

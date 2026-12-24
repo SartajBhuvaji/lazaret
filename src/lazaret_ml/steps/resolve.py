@@ -17,7 +17,8 @@ Checks, in order:
   downloaded and scanned like any pickle. Any other file Lazaret does not recognize fails the
   check.
 - ``remote-code``: ``.py`` files, or ``auto_map``, ``custom_pipelines`` or a custom
-  sentence-transformers module in any config file (``*config.json``, ``modules.json``,
+  sentence-transformers module, activation or tokenizer class in any config file
+  (``*config.json``, ``config_sentence_transformers.json``, ``modules.json``,
   read from the files themselves), are a warning that needs sign-off. A class reference
   to another repo (``org/repo--module.Class``) fails and stops the run: transformers
   loads that code from the other repo's default branch, so it is never pinned or
@@ -85,7 +86,7 @@ from lazaret_ml.runs import (
     Status,
     reason_for,
 )
-from lazaret_ml.steps.promoted_data import card_findings, config_findings
+from lazaret_ml.steps.promoted_data import ACTIVATIONS, card_findings, config_findings
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 
@@ -706,7 +707,35 @@ def kernel_loading(text: str) -> list[str]:
 
 def is_code_config(path: str) -> bool:
     name = PurePosixPath(path).name.lower()
-    return name.endswith("config.json") or name == "modules.json"
+    return name.endswith("config.json") or name in {
+        "modules.json",
+        "config_sentence_transformers.json",
+    }
+
+
+# Settings sentence-transformers imports as a dotted path, some versions with no
+# trust_remote_code: activations of rerankers and Dense layers, the tokenizer class of word
+# embeddings, and the modules a Router or Asym maps in "types". A name with no dot is not
+# imported (transformers uses such names for its own activations and tokenizers).
+ACTIVATION_KEYS = frozenset(
+    {"activation_fn", "activation_function", "sbert_ce_default_activation_function"}
+)
+
+
+def _named_code(key: str, value: object) -> list[str]:
+    """Dotted paths under ``key`` that a loader would import and nothing vouches for."""
+    if key in ACTIVATION_KEYS:
+        return (
+            [value] if isinstance(value, str) and "." in value and value not in ACTIVATIONS else []
+        )
+    named = [value] if key == "tokenizer_class" else []
+    if key == "types" and isinstance(value, dict):
+        named = list(value.values())
+    return [
+        n
+        for n in named
+        if isinstance(n, str) and "." in n and not n.startswith("sentence_transformers.")
+    ]
 
 
 @dataclass
@@ -735,6 +764,10 @@ def code_references(path: str, data: object) -> CodeReferences:
             for key, value in node.items():
                 if key in REMOTE_CODE_KEYS and f"{key} in {path}" not in refs.remote:
                     refs.remote.append(f"{key} in {path}")
+                for name in _named_code(key, value):
+                    shown = f"{key} names {name[:100]!r} in {path}"
+                    if shown not in refs.remote:
+                        refs.remote.append(shown)
                 if key == "auto_map" and isinstance(value, dict):
                     for item in value.values():
                         refs.modules.extend(_auto_map_modules(item))

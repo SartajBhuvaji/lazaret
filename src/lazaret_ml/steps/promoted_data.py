@@ -66,6 +66,28 @@ CONFIG_TEXT_KEYS = frozenset(
         "vision_config",
     }
 )
+# Classes sentence-transformers may load by name from a config: PyTorch activations that take
+# no arguments and only do arithmetic. The ``remote-code`` check reports any other.
+ACTIVATIONS = frozenset(
+    {"torch.nn.modules.linear.Identity"}
+    | {
+        f"torch.nn.modules.activation.{name}"
+        for name in (
+            "ELU",
+            "GELU",
+            "LeakyReLU",
+            "Mish",
+            "ReLU",
+            "ReLU6",
+            "SELU",
+            "SiLU",
+            "Sigmoid",
+            "Softmax",
+            "Softplus",
+            "Tanh",
+        )
+    }
+)
 _PLAIN_KEY = re.compile(r"[A-Za-z0-9_.\-]{1,64}")
 # A setting's value ("rmsnorm", "cls"), as custom configs use, rather than free text.
 _PLAIN_VALUE = re.compile(r"[a-z0-9_.\-]{0,40}")
@@ -157,6 +179,8 @@ def config_findings(path: str, data: object) -> list[str]:
     for key, value in data.items():
         if not _PLAIN_KEY.fullmatch(key):
             found.append(f"{path}: unusual key {key[:SHOWN_TEXT]!r}")
+            continue
+        if key == "sbert_ce_default_activation_function" and value in tuple(ACTIVATIONS):
             continue
         texts = list(_strings(value))
         # Models made of several parts nest one config per part ("thinker_config").
