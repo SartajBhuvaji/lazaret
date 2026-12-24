@@ -17,6 +17,8 @@ Tasks:
   quarantine mounted read-only.
 - ``gguf-headers``: validate offsets and count expected GGUF tensors, read-only.
 - ``tensor-anomalies``: read kept weights in chunks for numerical checks, read-only.
+- ``msgpack``: walk the structure of left-out Flax files (see
+  :mod:`lazaret_ml.formats.msgpack_file`), read-only.
 - ``hash-sources``: hash the tensors of each weight file to be rebuilt, with quarantine
   mounted read-only.
 - ``rebuild``: write each weight file again in canonical form under
@@ -47,7 +49,15 @@ from urllib.parse import urlparse
 
 import httpx
 
-from lazaret_ml.formats import architecture, data_files, gguf_file, headers, modelopt, onnx_file
+from lazaret_ml.formats import (
+    architecture,
+    data_files,
+    gguf_file,
+    headers,
+    modelopt,
+    msgpack_file,
+    onnx_file,
+)
 from lazaret_ml.formats.tensors import TensorError
 from lazaret_ml.worker import (
     anomalies,
@@ -394,6 +404,9 @@ def main(argv: list[str] | None = None) -> int:
                 QUARANTINE / FILES_DIR, job["files"], tokenizer=job.get("tokenizer", False)
             ),
         }
+    elif task == "msgpack":
+        found = msgpack_file.validate(QUARANTINE / FILES_DIR, job["files"])
+        output = {"task": task, "files": found}
     elif task == "headers":
         output = {"task": task, **headers.validate(QUARANTINE / FILES_DIR, job["files"])}
         if output["ok"]:

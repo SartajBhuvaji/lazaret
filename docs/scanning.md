@@ -51,6 +51,14 @@ never promoted, but it is a pickle, so it is downloaded and needs ModelScan, Mod
 and fickling like any kept pickle. A threat in it fails the run; a warning on it (it
 pickles training library classes) is a note.
 
+ModelAudit takes some Flax files for pickles. A `flax_model.msgpack` that starts with a map
+of two to four entries has a first byte that means "look up an extension number" in a
+pickle, and ModelAudit fails it for an opaque extension call. Python refuses to unpickle
+such a file at that byte. So for a left-out Flax file, the worker reads the structure of the
+whole file. If it is one msgpack map with nothing before or after it, the findings that come
+from this misreading are notes. The file still counts as not scanned, and any other finding
+in it keeps its level.
+
 fickling decompiles each pickle (every `.pkl` in a PyTorch zip, or the five pickles of a
 legacy PyTorch file) and runs its analyses with its ML allowlist. It flags an import as
 unsafe when any part of the module path is on its list, so a training file that pickles
