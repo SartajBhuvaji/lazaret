@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.110.0] - 2026-12-24
+
 ### Added
 
 - Text hidden in files that are promoted as they are is now a warning that needs sign-off. The scan step has a `promoted-data` check for unusual safetensors metadata, JSON files nothing in the model refers to, and tool descriptions that ask for credentials or shell commands. The resolve step has `config-keys` for unexplained text in `config.json` and `card-text` for a model card that pipes a download to a shell. The `tokenizer` check reports generation settings that suppress or force tokens when neither the trusted base nor the model type explains them.
