@@ -8,6 +8,10 @@ no network and quarantine mounted read-only. Checks:
 - ``tensor-anomalies``: check floating-point and quantized GGUF values without a base model
 - ``architecture``: check dense model dimensions against the config and tokenizer
   in the read-only worker. Unsupported model families are inapplicable.
+- ``promoted-data``: unexpected text in what is promoted as it is: safetensors metadata no
+  exporter writes, JSON files nothing in the model refers to, and tool descriptions that
+  ask for credentials or shell commands (see :mod:`lazaret_ml.steps.promoted_data`). Only
+  ever a warning that needs sign-off.
 - ``redundant-pickle``: a PyTorch pickle left out as a copy of the kept safetensors really
   holds the same tensors. The two shard indexes (``pytorch_model.bin.index.json`` and
   ``model.safetensors.index.json``, plain JSON) are compared by tensor name; a pickle that
@@ -61,6 +65,7 @@ from lazaret_ml.runs import Fact, PinnedFile, Reason, RunState, Status, TensorCo
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.sandbox.monitor import MonitorReport, Programs, blind_reason, findings, summary
 from lazaret_ml.steps.download import _monitor_sees, _Outcome, _selftest_outcome, listed
+from lazaret_ml.steps.promoted_data import UnreadableError, json_findings, metadata_findings
 from lazaret_ml.steps.resolve import (
     ONNX_DATA_KIND,
     ONNX_KIND,
@@ -74,6 +79,7 @@ from lazaret_ml.trust import provenance
 HEADERS = "headers"
 TENSOR_ANOMALIES = "tensor-anomalies"
 REDUNDANT = "redundant-pickle"
+PROMOTED_DATA = "promoted-data"
 DATA_KIND = "data"
 MAX_INDEX_BYTES = 50 * 1024 * 1024
 CHECKS = (
@@ -81,6 +87,7 @@ CHECKS = (
     HEADERS,
     "architecture",
     TENSOR_ANOMALIES,
+    PROMOTED_DATA,
     REDUNDANT,
     *(s.name for s in SCANNERS),
     "coverage",
@@ -277,6 +284,7 @@ def run_scan(
     try:
         # 2. Derive expected value coverage independently in the header worker.
         expected: dict[str, tuple[int, int]] = {}
+        metadata: dict[str, object] = {}
         record(
             HEADERS,
             _headers(
@@ -288,6 +296,7 @@ def run_scan(
                 runtime_ops,
                 config.scan.modelopt,
                 expected,
+                metadata,
             ),
         )
         record(
@@ -308,6 +317,7 @@ def run_scan(
                 config.scan.modelopt,
             ),
         )
+        record(PROMOTED_DATA, _promoted_data(files, quarantine, results[HEADERS], metadata))
         record(REDUNDANT, _redundant_pickles(files, quarantine))
         # 3. The scanners, one container each.
         timeout = max(60, config.sandbox.timeout_minutes * 60 - 60)
@@ -367,10 +377,11 @@ def _headers(
     runtime_ops: set[str],
     modelopt: str | None = None,
     expected: dict[str, tuple[int, int]] | None = None,
+    metadata: dict[str, object] | None = None,
 ) -> _Outcome:
     """Lazaret's own format checks: safetensors, GGUF, ONNX models and data files."""
     parts = [
-        _safetensors(files, sandbox, quarantine, activity, covered, modelopt, expected),
+        _safetensors(files, sandbox, quarantine, activity, covered, modelopt, expected, metadata),
         _gguf_headers(files, sandbox, quarantine, activity, covered, expected),
         _onnx(files, sandbox, quarantine, activity, covered, runtime_ops, expected),
         _data_files(files, sandbox, quarantine, activity, covered),
@@ -617,6 +628,7 @@ def _safetensors(
     covered: dict[str, set[str]],
     modelopt: str | None = None,
     expected: dict[str, tuple[int, int]] | None = None,
+    metadata: dict[str, object] | None = None,
 ) -> _Outcome | None:
     paths = [f.path for f in files if f.path.endswith((".safetensors", ".safetensors.index.json"))]
     job: dict[str, Any] = {"task": HEADERS, "files": paths}
@@ -651,6 +663,8 @@ def _safetensors(
         path = item["path"]
         remaining.remove(path)
         covered[path].add(HEADERS)
+        if metadata is not None:
+            metadata[path] = item.get("metadata")
         if item.get("ok") is not True:
             errors = item.get("errors") or ["not ok"]
             problems.append(f"{item['path']}: {'; '.join(str(e) for e in errors[:2])}")
@@ -837,6 +851,30 @@ def _data_files(
     if warnings:
         return _Outcome(
             Status.WARNING, f"{head}; {listed(warnings)}", items=warnings, reason=Reason.FINDING
+        )
+    return _Outcome(Status.PASSED, head)
+
+
+def _promoted_data(
+    files: list[PinnedFile], quarantine: Path, headers: _Outcome, metadata: dict[str, object]
+) -> _Outcome:
+    """Text that would ride to the trusted bucket in files nothing rewrites."""
+    kept = [f for f in files if not f.left_out]
+    if headers.status is Status.FAILED:
+        return _Outcome(Status.FAILED, "header checks failed", reason=Reason.NOT_RUN)
+    weights = sorted(f.path for f in kept if f.path.endswith(".safetensors"))
+    data = [f.path for f in kept if f.kind == DATA_KIND]
+    if not weights and not data:
+        return _Outcome(Status.PASSED, "no safetensors or data files", reason=Reason.INAPPLICABLE)
+    try:
+        found = [line for p in weights for line in metadata_findings(p, metadata.get(p))]
+        found += json_findings(quarantine / "files", data)
+    except UnreadableError as exc:
+        return _Outcome(Status.FAILED, f"did not finish: {exc}", reason=Reason.ERROR)
+    head = f"{len(weights)} safetensors metadata map(s) and {len(data)} data file(s) inspected"
+    if found:
+        return _Outcome(
+            Status.WARNING, f"{head}; {listed(found)}", items=found, reason=Reason.FINDING
         )
     return _Outcome(Status.PASSED, head)
 

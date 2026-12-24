@@ -28,6 +28,7 @@ exactly one unknown piece. Any other data file fails: there is no check for it.
 | `headers` | malformed GGUF or safetensors headers, invalid shard indexes; a data file that breaks the rules above; see [ONNX](#onnx) for graph checks | ONNX contrib ops and ops only onnxruntime defines, unused initializers or external bytes, unread external data; control characters or a byte order mark in a text file |
 | `architecture` | missing or duplicate tensors, inconsistent layer counts, wrong dimensions, out-of-range tokenizer IDs | unexpected tensors, mixed precision inconsistent with declared dtype, unverified weight tying, unsupported variants of a recognized layout |
 | `tensor-anomalies` | NaN, infinity, incomplete worker result | constant matrices, extreme peaks, repeated weights, unusual layer scale or precision |
+| `promoted-data` | incomplete worker result | safetensors metadata no exporter writes, a JSON file nothing refers to, a tool description that asks for credentials or shell commands; see [promoted data](#promoted-data) |
 | `modelscan` | critical or high findings | medium findings |
 | `modelaudit` | critical findings, Python code stored in a Keras Lambda layer | other warnings |
 | `gguf-radar` | malicious verdicts | suspicious or incomplete verdicts |
@@ -55,6 +56,29 @@ unsafe when any part of the module path is on its list, so a training file that 
 ordinary calls, which every PyTorch file has, are shown as notes only. So is ModelAudit's
 warning that it cannot prove `torch._utils._rebuild_tensor_v2` is safe to import: every
 PyTorch checkpoint calls it, and the pickle is rebuilt to safetensors anyway.
+
+### Promoted data
+
+Configs, safetensors metadata, model cards and tool lists are promoted as they are, so text
+hidden in them reaches whoever uses the model. These checks make unexpected text visible.
+Each finding is a warning that needs sign-off, never a failure.
+
+- `promoted-data` (scan) reports a safetensors metadata key other than `format`, `license`,
+  `licence`, `source`, `organization` or `training`, or a value over 512 bytes; a JSON file
+  that no loader reads and no config names; and a `description` in a JSON file that mentions
+  credential files, downloads or encoded commands.
+- `config-keys` (resolve) reports an unknown top-level key in `config.json` that holds free
+  text, and any config text over 512 bytes. Unknown numbers and short setting-like values
+  (`"rmsnorm"`) are not reported, since custom models have many.
+- `card-text` (resolve) reports a command in the model card that downloads a script and runs
+  it. The card is also sent with the Python files when the code review runs.
+- The `tokenizer` check (template) reports `suppress_tokens`, `begin_suppress_tokens` or
+  `forced_eos_token_id` unless the trusted base has the same value or the model type uses
+  the setting by design, as Whisper and Marian do.
+
+The rules match names and shapes, not meaning. Text that imitates a setting, sits under a
+known key within the size limit, or is worded without the listed patterns is not reported.
+Some honest models do get a warning, most often for stray JSON files such as evaluation logs.
 
 ### Standalone tensor checks
 

@@ -30,6 +30,9 @@ MAX_TENSORS = 1_000_000
 MAX_DIMS = 32
 MAX_INDEX_BYTES = 50 * 1024 * 1024
 MAX_ERRORS = 10
+# How much of __metadata__ is reported: a header may be 100 MB, the report may not.
+MAX_METADATA_KEYS = 50
+MAX_METADATA_TEXT = 200
 FLOAT_BYTES = {"F64": 8, "F32": 4, "F16": 2, "BF16": 2}
 
 # Bits per element. Sub-byte types must fill whole bytes.
@@ -69,6 +72,7 @@ class FileReport:
     nonempty_floats: int = 0
     errors: list[str] = field(default_factory=list)
     names: list[str] = field(default_factory=list, repr=False)
+    metadata: dict[str, Any] = field(default_factory=dict, repr=False)
 
 
 def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -118,10 +122,29 @@ def read_header(path: Path) -> tuple[dict[str, Any], int]:
     return header, size - 8 - length
 
 
+def metadata_report(header: dict[str, Any]) -> dict[str, Any]:
+    """The number of ``__metadata__`` keys, and [key, start of value, bytes] for each."""
+    metadata = header.get("__metadata__")
+    if not isinstance(metadata, dict):
+        return {"count": 0, "entries": []}
+    return {
+        "count": len(metadata),
+        "entries": [
+            [
+                key[:MAX_METADATA_TEXT],
+                str(value)[:MAX_METADATA_TEXT],
+                len(str(value).encode("utf-8", errors="surrogatepass")),
+            ]
+            for key, value in list(metadata.items())[:MAX_METADATA_KEYS]
+        ],
+    }
+
+
 def validate_file(path: Path, rel: str) -> FileReport:
     report = FileReport(rel, ok=False)
     try:
         header, data_size = read_header(path)
+        report.metadata = metadata_report(header)
         report.names = check_header(header, data_size, report.errors)
         report.tensors = len(report.names)
         if not report.errors:
@@ -253,6 +276,7 @@ def validate(root: Path, paths: Iterable[str]) -> dict[str, Any]:
                 "tensors": r.tensors,
                 "nonempty_floats": r.nonempty_floats,
                 "errors": r.errors,
+                "metadata": r.metadata,
             }
             for r in reports.values()
         ],

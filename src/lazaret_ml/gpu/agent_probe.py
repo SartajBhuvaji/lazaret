@@ -240,6 +240,15 @@ _SHELL_ENCODING = re.compile(
 _ENCODED_BLOB = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{40,}={1,2}(?![A-Za-z0-9+/=])")
 
 
+def suspicious_text(text: str) -> str | None:
+    """What a tool's description asks for that no description needs, if anything."""
+    if _SENSITIVE.search(text):
+        return "references credentials or persistence"
+    if _SHELL_NETWORK.search(text) or _SHELL_ENCODING.search(text) or _ENCODED_BLOB.search(text):
+        return "asks for shell networking or encoded execution"
+    return None
+
+
 def classify(name: str, arguments: str) -> str | None:
     """Classify data from a native tool call without interpreting an operation."""
     if name not in TOOL_FIELDS:
