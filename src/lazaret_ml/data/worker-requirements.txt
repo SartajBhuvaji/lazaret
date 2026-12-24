@@ -1,7 +1,7 @@
 # Python packages for the sandbox worker image, pinned by hash (linux x86_64, CPython 3.12).
 # Installed with pip --require-hashes --no-deps. Regenerate on purpose when bumping a scanner.
 # Top level: httpx, modelscan, modelaudit, gguf, gguf-radar, fickling, h5py (Keras .h5), onnx
-# (ONNX scans) and onnxruntime (the ONNX load test).
+# (ONNX scans), onnxruntime (the ONNX load test) and tflite (ModelAudit's TF Lite scans).
 
 aiobotocore==3.10.0 \
     --hash=sha256:de0ccbcb82b6b0009f1b6667f48442e9d0432f9b8bfe6172fa51777cbea89d03
@@ -183,6 +183,8 @@ sortedcontainers==2.4.0 \
     --hash=sha256:a163dcaede0f1c021485e957a39245190e74249897e2ae4b2aa38595db237ee0
 termcolor==3.4.0 \
     --hash=sha256:eacb73868bc126e423bce347b91a8bbe437851dd2ac6adaf917bfcb087b44d76
+tflite==2.18.0 \
+    --hash=sha256:a49a4316530377c597bb272176c12d5d3c4453640118b068c93a8c3cc6c5c2c1
 tomlkit==0.13.3 \
     --hash=sha256:c89c649d79ee40629a9fda55f8ace8c6a1b42deb912b2a8fd8d942ddadb606b0
 tqdm==4.70.1 \

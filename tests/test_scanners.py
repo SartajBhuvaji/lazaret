@@ -32,6 +32,11 @@ def test_versions_come_from_the_lock() -> None:
     assert versions["gguf-radar"] == "0.2.0"
 
 
+def test_the_lock_has_what_modelaudit_needs_for_tflite() -> None:
+    # Without tflite, ModelAudit reports an error for every .tflite file.
+    assert {"tflite", "flatbuffers", "numpy"} <= pinned_versions().keys()
+
+
 def test_modelscan_report() -> None:
     report = ModelScan().parse(real("modelscan", 1), [])
     assert report.errors == []
