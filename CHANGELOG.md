@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.114.9] - 2026-12-24
+
 ### Fixed
 
 - A left-out `pytorch_model.bin` no longer fails the run because ModelAudit read the raw numbers of a weight as a pickle. Lazaret checks in the sandbox that the entry is only used as a tensor and that Python could not import anything from it. Any other finding in the file still counts. Run `lazaret sandbox build` after upgrading.
