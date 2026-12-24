@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.111.0] - 2026-12-24
+
 ### Added
 
 - NVFP4 and FP8 weights in safetensors are recognized without a `scan.modelopt` profile and go through the tensor checks. Packed data under a zero block scale and scales that do not fit their weight fail the scan. Scales with at most two distinct values, scale products over 1e6 and a full precision copy left beside a quantized weight are warnings. `F8_E4M3` and `F8_E5M2` tensors are decoded, so NaN encodings fail.
