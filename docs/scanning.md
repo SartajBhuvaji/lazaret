@@ -59,6 +59,14 @@ whole file. If it is one msgpack map with nothing before or after it, the findin
 from this misreading are notes. The file still counts as not scanned, and any other finding
 in it keeps its level.
 
+It does the same with PyTorch weights. A `.bin` archive keeps each weight as raw numbers in
+its own entry, and when those numbers start with a byte that also starts a pickle, ModelAudit
+reports an unfinished pickle and fails the file. So for a left-out PyTorch file, the worker
+checks the entry. The archive's `data.pkl` must use it only as the numbers of a tensor of
+that size, and Python's own pickle reader, started at each reported position, must stop
+before it looks up any name. Then those findings are notes. A finding that names an import or
+a call, or one in an entry that is not a tensor, keeps its level.
+
 fickling decompiles each pickle (every `.pkl` in a PyTorch zip, or the five pickles of a
 legacy PyTorch file) and runs its analyses with its ML allowlist. It flags an import as
 unsafe when any part of the module path is on its list, so a training file that pickles

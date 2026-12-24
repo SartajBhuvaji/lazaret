@@ -19,6 +19,8 @@ Tasks:
 - ``tensor-anomalies``: read kept weights in chunks for numerical checks, read-only.
 - ``msgpack``: walk the structure of left-out Flax files (see
   :mod:`lazaret_ml.formats.msgpack_file`), read-only.
+- ``torch-storages``: check weights a scanner took for a pickle (see
+  :mod:`lazaret_ml.formats.torch_storage`), read-only.
 - ``hash-sources``: hash the tensors of each weight file to be rebuilt, with quarantine
   mounted read-only.
 - ``rebuild``: write each weight file again in canonical form under
@@ -57,6 +59,7 @@ from lazaret_ml.formats import (
     modelopt,
     msgpack_file,
     onnx_file,
+    torch_storage,
 )
 from lazaret_ml.formats.tensors import TensorError
 from lazaret_ml.worker import (
@@ -407,6 +410,9 @@ def main(argv: list[str] | None = None) -> int:
     elif task == "msgpack":
         found = msgpack_file.validate(QUARANTINE / FILES_DIR, job["files"])
         output = {"task": task, "files": found}
+    elif task == "torch-storages":
+        explained = torch_storage.explain(QUARANTINE / FILES_DIR, job["files"])
+        output = {"task": task, "files": explained}
     elif task == "headers":
         output = {"task": task, **headers.validate(QUARANTINE / FILES_DIR, job["files"])}
         if output["ok"]:
