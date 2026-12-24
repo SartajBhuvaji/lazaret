@@ -11,6 +11,8 @@ MIN_ELEMENTS = 1024
 MIN_LAYERS = 5
 PEAK_LIMIT = 64
 RMS_LIMIT = 16
+# A matrix whose values span less than this share of its peak holds one number and noise.
+SPREAD_LIMIT = 1e-4
 # Quantized layouts. In 72 matrices sampled from three public NVFP4 checkpoints, the fewest
 # distinct block scale encodings was 31 and no scale was zero; decoded values were below 10.
 MIN_SCALES = 1024
@@ -23,6 +25,7 @@ Code = Literal[
     "nonfinite",
     "all_zero",
     "constant",
+    "near_constant",
     "peak_rms",
     "duplicate",
     "layer_rms",
@@ -70,6 +73,8 @@ class TensorFinding(Location):
                 and (value == 0) == (self.code == "all_zero")
                 and self.threshold == MIN_ELEMENTS
             )
+        elif self.code == "near_constant":
+            valid = numeric and 0 < float(value) < SPREAD_LIMIT and self.threshold == SPREAD_LIMIT
         elif self.code == "peak_rms":
             valid = (
                 isinstance(value, float)
@@ -131,6 +136,8 @@ class TensorFinding(Location):
         elif self.code in ("all_zero", "constant"):
             kind = "all zero" if self.code == "all_zero" else "constant"
             text = f"{kind} matrix (value {value}, at least {MIN_ELEMENTS} elements)"
+        elif self.code == "near_constant":
+            text = f"values differ by {float(value):.2g} of the peak (limit {SPREAD_LIMIT:g})"
         elif self.code == "peak_rms":
             text = f"peak magnitude is {float(value):.1f} times RMS (threshold >= {PEAK_LIMIT})"
         elif self.code == "layer_rms":

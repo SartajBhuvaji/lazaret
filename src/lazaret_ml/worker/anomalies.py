@@ -25,6 +25,7 @@ from lazaret_ml.tensor_findings import (
     RMS_LIMIT,
     SCALE_ALPHABET,
     SCALE_PRODUCT_LIMIT,
+    SPREAD_LIMIT,
     WHOLE_BLOCKS,
     Code,
     Location,
@@ -140,6 +141,10 @@ def _inspect(
     if low == high:
         _add(rows, location, "all_zero" if high == 0 else "constant", high, MIN_ELEMENTS)
         return None
+    # Divide first: the difference of two large values of opposite sign may overflow.
+    spread = high / peak - low / peak
+    if 0 < spread < SPREAD_LIMIT:
+        _add(rows, location, "near_constant", spread, SPREAD_LIMIT)
     ratio = math.sqrt(count / squares)
     if ratio >= PEAK_LIMIT:
         _add(rows, location, "peak_rms", ratio, PEAK_LIMIT)
