@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.114.12] - 2026-12-24
+
 ### Changed
 
 - Common PyTorch activations no longer cause a warning under `sbert_ce_default_activation_function`, which the ms-marco rerankers use.
