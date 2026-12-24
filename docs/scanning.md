@@ -236,7 +236,7 @@ the scan.
 | Qwen2 and Qwen3 | Qwen2 projection biases and Qwen3 query and key normalization |
 | Qwen2-MoE and Qwen3-MoE | Which layers have experts, the router, every expert's projections, and the shared expert and its gate in Qwen2-MoE |
 | Gemma and Gemma2 | Explicit attention head widths and Gemma2 feed-forward normalization |
-| BERT | Word, position and token type embeddings, encoder projections and masked language model heads |
+| BERT | Word, position and token type embeddings, encoder projections, masked language model heads, and the output layer of a classification, question answering or multiple choice model, with one row per label in the config |
 | GPT-2 | Position embeddings, fused attention and transposed Conv1D projection dimensions |
 | ChatGLM | Padded vocabulary, fused grouped-query attention and the legacy output projection |
 | GLM and GLM4 | Split attention projections, fused feed-forward projection and GLM4 sandwich normalization |
