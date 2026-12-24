@@ -19,6 +19,13 @@ PEAK_LIMIT = 64
 # distributed weights, whose own maximum is about 5.
 PEAK_GAP = 8
 PEAK_TOP = 1024
+# The exception: a sibling layer whose own peak falls off gradually has it in the same
+# channel, and the peak is at most PEAK_KIN times that one (both divided by the PEAK_TOPth
+# largest weight). In five embedding models and one quantized model with peaks that stand
+# apart, every one had such a sibling, at a ratio of 1.6 or less. An axis shorter than MIN_WIDTH is not a model's channels:
+# two peaks would share an index on it by chance.
+PEAK_KIN = 2
+MIN_WIDTH = 128
 RMS_LIMIT = 16
 # A matrix whose values span less than this share of its peak holds one number and noise.
 SPREAD_LIMIT = 1e-4

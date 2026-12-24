@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The weight check no longer warns about a single large weight when other layers have the same channel with similar large weights, as small BERT embedding models and some quantized Qwen models do. A large weight that no other layer explains still needs a sign-off. Run `lazaret sandbox build` after upgrading.
+
 ## [0.114.9] - 2026-12-24
 
 ### Fixed
