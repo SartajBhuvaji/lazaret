@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.114.1] - 2026-12-24
+
 ### Added
 
 - `docs/results/benchmark-v5.json` holds a full `lazaret bench all` run of 0.114.0 on corpus v5 and the 27 pinned models. `docs/evaluation.md` shows the tables and what they do not prove.
