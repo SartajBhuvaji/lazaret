@@ -101,7 +101,7 @@ def test_family_tier_comes_from_the_architecture_check() -> None:
 def test_family_matrix_is_the_registry() -> None:
     tiers = {r["model_type"]: r["tier"] for r in coverage.family_tiers()}
     assert tiers["glm4"] == tiers["chatglm"] == tiers["qwen3"] == tiers["qwen3_moe"] == "checked"
-    assert tiers["glm4_moe"] == tiers["kimi_k2"] == tiers["minimax_m1"] == "review"
+    assert tiers["glm4_moe"] == tiers["kimi_k2"] == tiers["minimax_m1"] == "uncovered"
     assert "not_a_family" not in tiers
 
 
@@ -201,3 +201,11 @@ def test_the_ui_sends_coverage(config: Path) -> None:
     assert len(detail["coverage"]["matrix"]) >= len(run.steps)
     report = app.export_report(run.run_id)
     assert "## Coverage" in report and "### Every check" in report
+
+
+def test_a_known_family_with_an_unchecked_layout_has_its_own_tier() -> None:
+    detail = "qwen3_vl: architecture check does not cover this variant; layout not checked"
+    run = run_with(scan=[architecture(Status.PASSED, detail, Reason.INAPPLICABLE)])
+    found = coverage.family(run)
+    assert (found["tier"], found["model_type"]) == ("uncovered", "qwen3_vl")
+    assert "layout not checked" in phase(run, "model family")["detail"]

@@ -635,6 +635,12 @@ def _specialized(c: Config, model: str) -> str:
     return f"multimodal {reason}" if multimodal else reason
 
 
+def _not_covered(detail: str) -> dict[str, str]:
+    """A layout this check cannot express. That says nothing about the model, so a known
+    family is treated like an unknown one: the check does not apply."""
+    return {"status": "uncovered", "detail": detail}
+
+
 def validate(root: Path, files: list[str], *, tokenizer: bool = False) -> dict[str, str]:
     """Read metadata only. Return a bounded, explicit coverage result."""
     try:
@@ -656,12 +662,9 @@ def validate(root: Path, files: list[str], *, tokenizer: bool = False) -> dict[s
             model = "kimi_audio"
         if isinstance(model, str) and model in SPECIALIZED_FAMILIES:
             reason = _specialized(c, model)
-            return {"status": "review", "detail": f"{model}: {reason} outside dense shape coverage"}
+            return _not_covered(f"{model}: {reason} outside dense shape coverage")
         if isinstance(model, str) and model in REVIEW_FAMILIES:
-            return {
-                "status": "review",
-                "detail": f"{model}: architecture check does not cover this variant",
-            }
+            return _not_covered(f"{model}: architecture check does not cover this variant")
         if not isinstance(model, str) or model not in FAMILIES:
             if families - {None}:
                 return {
@@ -671,6 +674,10 @@ def validate(root: Path, files: list[str], *, tokenizer: bool = False) -> dict[s
             return {"status": "unsupported", "detail": "no supported model_type in config.json"}
         if families - {None, model}:
             raise Invalid("architectures conflicts with model_type")
+        for key in ("quantization_config", "vision_config"):
+            # An empty or broken marker is no reason to skip the check.
+            if key in c and c[key] is not None and not (isinstance(c[key], dict) and c[key]):
+                return {"status": "review", "detail": f"{model}: {key} is empty or not an object"}
         if (
             c.get("quantization_config") is not None
             or any(c.get(key) for key in ("num_local_experts", "n_routed_experts"))
@@ -693,16 +700,12 @@ def validate(root: Path, files: list[str], *, tokenizer: bool = False) -> dict[s
                 )
             )
         ):
-            return {
-                "status": "review",
-                "detail": f"{model}: architecture check does not cover this variant",
-            }
+            return _not_covered(f"{model}: architecture check does not cover this variant")
         weights = _read(root, files)
         if model in EXPERT_FAMILIES and _stacked_experts(weights):
-            return {
-                "status": "review",
-                "detail": f"{model}: architecture check does not cover stacked expert tensors",
-            }
+            return _not_covered(
+                f"{model}: architecture check does not cover stacked expert tensors"
+            )
         expected, layers = _expected(c, model, set(weights))
         dtype = c.get("dtype") or c.get("torch_dtype")
         declared = {"float16": "F16", "float32": "F32", "bfloat16": "BF16", "float64": "F64"}.get(

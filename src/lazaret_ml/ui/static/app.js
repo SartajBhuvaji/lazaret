@@ -621,7 +621,7 @@ function gpuDeviceView(device) {
 function coverageView(coverage) {
   if (!coverage) return el("p", { class: "sub", text: "No coverage was recorded." });
   const f = coverage.family;
-  const tier = f.tier === "checked" ? "Fully checked" : f.tier === "review" ? "Review tier" : f.tier || "";
+  const tier = f.tier === "checked" ? "Fully checked" : f.tier === "review" ? "Review tier" : f.tier === "uncovered" ? "Layout not checked" : f.tier || "";
   const item = (name, detail, status) => el("li", {}, el("div", { class: "grow" }, el("div", { text: name }), long(`cover-${name}`, detail, "sub")), statusTag(status));
   const counts = {};
   for (const r of coverage.matrix) counts[r.status] = (counts[r.status] || 0) + 1;
@@ -636,7 +636,7 @@ function coverageView(coverage) {
       coverage.gguf.checks.map((c) => item(`${c.step}/${c.check}`, c.detail, c.status)))) : null,
     block(f.model_type ? `${f.name} (${f.model_type})` : "Model family", tier, el("p", { text: f.detail }),
       fold("families", {}, el("summary", { class: "sub", text: `Registered families (${coverage.families.length}); anything else is unsupported` }),
-        el("table", { class: "kv" }, el("tbody", {}, coverage.families.map((r) => el("tr", {}, el("th", { scope: "row", class: "mono", text: r.model_type }), el("td", { text: r.tier === "checked" ? "fully checked" : "review tier" }))))))),
+        el("table", { class: "kv" }, el("tbody", {}, coverage.families.map((r) => el("tr", {}, el("th", { scope: "row", class: "mono", text: r.model_type }), el("td", { text: r.tier === "checked" ? "fully checked" : "layout not checked" }))))))),
     block("Every check", summary, fold("matrix", {}, el("summary", { text: "Show the full list" }),
       el("div", { class: "scroll" }, el("table", { class: "data" }, el("tbody", {}, coverage.matrix.map((r) => el("tr", {},
         el("th", { scope: "row", class: "mono", text: r.check ? `${r.step}/${r.check}` : r.step }), el("td", {}, statusTag(r.status), r.routine ? el("span", { class: "sub", text: " routine" }) : null), el("td", { text: r.detail })))))))),

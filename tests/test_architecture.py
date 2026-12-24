@@ -240,13 +240,38 @@ def test_chatglm_head_and_tokenizer_use_padded_vocab(tmp_path: Path) -> None:
         {"model_type": "qwen3_vl_moe", "num_experts": 128},
         {"model_type": "qwen3", "num_experts": 128},
         {"model_type": "qwen2_vl", "vision_config": {}},
-        {"architectures": ["ChatGLMModel"]},
-        {"architectures": ["Glm4MoeForCausalLM"]},
     ],
 )
-def test_glm_and_recognized_variants_require_review(tmp_path: Path, config: dict[str, Any]) -> None:
+def test_glm_and_recognized_variants_are_not_covered(
+    tmp_path: Path, config: dict[str, Any]
+) -> None:
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    assert architecture.validate(tmp_path, [])["status"] == "uncovered"
+
+
+@pytest.mark.parametrize("name", ["ChatGLMModel", "Glm4MoeForCausalLM", "Qwen3_5ForCausalLM"])
+@pytest.mark.parametrize("model_type", [None, "something_else"])
+def test_a_known_class_without_its_model_type_requires_review(
+    tmp_path: Path, name: str, model_type: str | None
+) -> None:
+    config = {"architectures": [name]} | ({"model_type": model_type} if model_type else {})
     (tmp_path / "config.json").write_text(json.dumps(config))
     assert architecture.validate(tmp_path, [])["status"] == "review"
+
+
+@pytest.mark.parametrize("key", ["quantization_config", "vision_config"])
+def test_only_a_real_marker_skips_the_check(tmp_path: Path, key: str) -> None:
+    c, w = example("llama")
+    paths = write(tmp_path, c | {key: {"bits": 4}}, w)
+    assert architecture.validate(tmp_path, paths)["status"] == "uncovered"
+    broken_values: list[Any] = [{}, [], "yes", 1, False]
+    for broken in broken_values:
+        paths = write(tmp_path, c | {key: broken}, w)
+        result = architecture.validate(tmp_path, paths)
+        assert result["status"] == "review" and key in result["detail"]
+    assert (
+        architecture.validate(tmp_path, write(tmp_path, c | {key: None}, w))["status"] == "checked"
+    )
 
 
 KIMI_K2 = {
@@ -306,12 +331,12 @@ MINIMAX_M1 = {
         ),
     ],
 )
-def test_specialized_layouts_require_review(
+def test_specialized_layouts_are_not_covered(
     tmp_path: Path, config: dict[str, Any], reason: str
 ) -> None:
     (tmp_path / "config.json").write_text(json.dumps(config))
     result = architecture.validate(tmp_path, [])
-    assert result["status"] == "review" and reason in result["detail"]
+    assert result["status"] == "uncovered" and reason in result["detail"]
 
 
 @pytest.mark.parametrize(
@@ -541,24 +566,29 @@ def test_moe_invalid_config(
         {"compression_config": {"quant_method": "compressed-tensors"}},
         {"vision_config": {"depth": 2}},
         {"n_routed_experts": 3},
-        {"torch_dtype": "bfloat16"},
     ],
 )
-def test_moe_variants_still_need_review(
+def test_moe_variants_are_not_covered(
     tmp_path: Path, model: str, overrides: dict[str, Any]
 ) -> None:
     c, w = moe_example(model)
-    assert outcome(tmp_path, c | overrides, w)[0] == "review"
+    assert outcome(tmp_path, c | overrides, w)[0] == "uncovered"
+
+
+@MOE
+def test_moe_with_another_dtype_needs_review(tmp_path: Path, model: str) -> None:
+    c, w = moe_example(model)
+    assert outcome(tmp_path, c | {"torch_dtype": "bfloat16"}, w)[0] == "review"
 
 
 @MOE
 @pytest.mark.parametrize("stacked", ["mlp.switch_mlp.up_proj.weight", "mlp.experts.gate_up_proj"])
-def test_moe_stacked_experts_need_review(tmp_path: Path, model: str, stacked: str) -> None:
+def test_moe_stacked_experts_are_not_covered(tmp_path: Path, model: str, stacked: str) -> None:
     c, w = moe_example(model)
     separate = {k: v for k, v in w.items() if ".experts." not in k}
     name = "model.layers.1." + stacked
     status, detail = outcome(tmp_path, c, separate | {name: [3, 5, 4]})
-    assert status == "review" and "stacked" in detail
+    assert status == "uncovered" and "stacked" in detail
     # A stacked tensor beside separate experts does not hide a missing one.
     del w["model.layers.1.mlp.experts.1.up_proj.weight"]
     assert outcome(tmp_path, c, w | {name: [3, 5, 4]})[0] == "invalid"
@@ -734,6 +764,14 @@ def test_non_float_embedding_is_rejected(tmp_path: Path) -> None:
     paths = write(tmp_path, c, w)
     safetensors(tmp_path / "c.safetensors", {"transformer.wte.weight": ("I32", [8, 4], bytes(128))})
     assert architecture.validate(tmp_path, [*paths, "c.safetensors"])["status"] == "invalid"
+
+
+def test_a_layout_not_covered_passes_and_says_so(tmp_path: Path) -> None:
+    result = {"task": "architecture", "status": "uncovered", "detail": "qwen3_5: not covered"}
+    run = scan(tmp_path, sandbox=FakeSandbox(architecture_result=result))
+    check = next(c for c in run.step("scan").checks if c.name == "architecture")
+    assert check.status is Status.PASSED and check.reason is Reason.INAPPLICABLE
+    assert check.detail == "qwen3_5: not covered; layout not checked"
 
 
 def test_inapplicable_check_is_explicit(tmp_path: Path) -> None:
