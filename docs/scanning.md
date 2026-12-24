@@ -26,7 +26,7 @@ exactly one unknown piece. Any other data file fails: there is no check for it.
 | Check | Fails on | Warns on |
 | --- | --- | --- |
 | `headers` | malformed GGUF or safetensors headers, invalid shard indexes; a data file that breaks the rules above; see [ONNX](#onnx) for graph checks | ONNX contrib ops and ops only onnxruntime defines, unused initializers or external bytes, unread external data; control characters or a byte order mark in a text file |
-| `architecture` | missing or duplicate tensors, inconsistent layer counts, wrong dimensions, out-of-range tokenizer IDs | unexpected tensors, mixed precision inconsistent with declared dtype, unverified weight tying, unsupported variants of a recognized layout |
+| `architecture` | missing or duplicate tensors, inconsistent layer counts, wrong dimensions, out-of-range tokenizer IDs | unexpected tensors, mixed precision inconsistent with declared dtype, an output matrix that differs from the embedding it is tied to, unsupported variants of a recognized layout |
 | `tensor-anomalies` | NaN, infinity, incomplete worker result | constant matrices, extreme peaks, repeated weights, unusual layer scale or precision |
 | `promoted-data` | incomplete worker result | safetensors metadata no exporter writes, a JSON file nothing refers to, a tool description that asks for credentials or shell commands; see [promoted data](#promoted-data) |
 | `modelscan` | critical or high findings | medium findings |
@@ -218,9 +218,16 @@ the scan.
 
 The check compares vocabulary size with embedding rows. When a root
 `tokenizer.json` is present, vocabulary and added token IDs must fit those
-rows. A tied language model may omit a separate output matrix. The check
-reads metadata only and cannot establish that separately stored values are
-equal or that the model behaves as intended.
+rows. A tied language model may omit a separate output matrix. If it stores
+one, the check compares it with the embedding byte for byte, and a difference
+requires review.
+
+Older checkpoints also store a few constants next to the weights: BERT's
+`position_ids`, and GPT-2's causal mask (`attn.bias`) and mask value
+(`attn.masked_bias`). Each has one right value, so the check compares the bytes
+with it. A constant with any other value, shape or type counts as an
+unexpected tensor. Everything else is read from metadata only, so the check
+cannot show that the model behaves as intended.
 
 The worker limits the config to 2 MiB, the tokenizer to 64 MiB and the
 layer count to 4,096. It reports an inapplicable check for other families,

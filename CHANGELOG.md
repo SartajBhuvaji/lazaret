@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The architecture check compares a tied output matrix with the embedding byte for byte. It used to warn on every one because it had not read the values. BERT's `position_ids` and GPT-2's causal mask are compared with the one value they can have, and BERT's next sentence head has its shape checked, so they are no longer reported as unrecognized tensors.
+
 ## [0.114.3] - 2026-12-24
 
 ### Changed

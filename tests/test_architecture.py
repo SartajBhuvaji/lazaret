@@ -2,6 +2,7 @@
 
 import json
 import math
+import struct
 from pathlib import Path
 from typing import Any
 
@@ -635,10 +636,96 @@ def test_token_ids_must_fit_embeddings(tmp_path: Path, bad: dict[str, Any]) -> N
     assert architecture.validate(tmp_path, paths, tokenizer=True)["status"] == "invalid"
 
 
-def test_explicit_tying_with_separate_output_needs_review(tmp_path: Path) -> None:
-    c, w = example("llama")
+def stored(root: Path, name: str, entry: tuple[str, list[int], bytes]) -> list[str]:
+    """One more shard with one tensor."""
+    safetensors(root / "c.safetensors", {name: entry})
+    return ["a.safetensors", "b.safetensors", "c.safetensors"]
+
+
+@pytest.mark.parametrize("model", ["llama", "bert", "chatglm", "gpt2"])
+def test_tied_output_matrix_is_compared_with_the_embedding(tmp_path: Path, model: str) -> None:
+    c, w = example(model)
+    name = {
+        "bert": "cls.predictions.decoder.weight",
+        "chatglm": "transformer.output_layer.weight",
+    }.get(model, "lm_head.weight")
+    if model == "bert":
+        c["architectures"] = ["BertForMaskedLM"]
+        w.update(legacy_bert()[1])
+        w = {k.replace(".gamma", ".weight").replace(".beta", ".bias"): v for k, v in w.items()}
+    w.pop(name, None)
     c["tie_word_embeddings"] = True
-    assert architecture.validate(tmp_path, write(tmp_path, c, w))["status"] == "review"
+    write(tmp_path, c, w)
+    zeros = bytes(8 * 4 * 4)
+    same = architecture.validate(tmp_path, stored(tmp_path, name, ("F32", [8, 4], zeros)))
+    assert same["status"] == "checked", same
+    # One changed bit, in the last value.
+    changed = architecture.validate(
+        tmp_path, stored(tmp_path, name, ("F32", [8, 4], zeros[:-1] + b"\1"))
+    )
+    assert changed["status"] == "review"
+    assert "output matrix differs from the embedding" in changed["detail"]
+    # The same numbers in another type are not compared.
+    other = architecture.validate(tmp_path, stored(tmp_path, name, ("F16", [8, 4], zeros[:64])))
+    assert other["status"] == "review"
+
+
+IDS = struct.pack("<16q", *range(16))
+TRIL = b"".join(struct.pack("<16f", *[1.0] * (i + 1), *[0.0] * (15 - i)) for i in range(16))
+BYTE_TRIL = b"".join(b"\1" * (i + 1) + bytes(15 - i) for i in range(16))
+MASK = "transformer.h.0.attn.bias"
+
+
+@pytest.mark.parametrize(
+    ("model", "name", "entry"),
+    [
+        ("bert", "bert.embeddings.position_ids", ("I64", [1, 16], IDS)),
+        ("gpt2", MASK, ("F32", [1, 1, 16, 16], TRIL)),
+        ("gpt2", MASK, ("BOOL", [1, 1, 16, 16], BYTE_TRIL)),
+        ("gpt2", "transformer.h.0.attn.masked_bias", ("F32", [], struct.pack("<f", -1e4))),
+    ],
+)
+def test_known_constants_are_compared_with_their_value(
+    tmp_path: Path, model: str, name: str, entry: tuple[str, list[int], bytes]
+) -> None:
+    c, w = example(model)
+    write(tmp_path, c, w)
+    result = architecture.validate(tmp_path, stored(tmp_path, name, entry))
+    assert result["status"] == "checked", result
+    assert "1 constant(s) hold the expected values" in result["detail"]
+    # Any changed byte leaves it an unrecognized tensor.
+    dtype, shape, data = entry
+    for at in (0, len(data) // 2, len(data) - 1):
+        bad = data[:at] + bytes([data[at] ^ 1]) + data[at + 1 :]
+        result = architecture.validate(tmp_path, stored(tmp_path, name, (dtype, shape, bad)))
+        assert result["status"] == "review" and name in result["detail"]
+
+
+@pytest.mark.parametrize(
+    ("model", "name", "entry"),
+    [
+        ("bert", "bert.embeddings.position_ids", ("I64", [1, 8], IDS[:64])),
+        ("bert", "bert.embeddings.position_ids", ("F64", [1, 16], IDS)),
+        ("bert", "bert.extra.position_ids", ("I64", [1, 16], IDS)),
+        ("gpt2", MASK, ("F32", [1, 1, 8, 32], TRIL)),
+        ("llama", "h.0.attn.bias", ("F32", [1, 1, 16, 16], TRIL)),
+    ],
+)
+def test_a_constant_of_another_shape_type_or_model_needs_review(
+    tmp_path: Path, model: str, name: str, entry: tuple[str, list[int], bytes]
+) -> None:
+    c, w = example(model)
+    write(tmp_path, c, w)
+    assert architecture.validate(tmp_path, stored(tmp_path, name, entry))["status"] == "review"
+
+
+def test_bert_next_sentence_head_has_its_shape_checked(tmp_path: Path) -> None:
+    c, w = example("bert")
+    head: Layout = {"cls.seq_relationship.weight": [2, 4], "cls.seq_relationship.bias": [2]}
+    assert outcome(tmp_path, c, w | head)[0] == "checked"
+    assert outcome(tmp_path, c, w | head | {"cls.seq_relationship.weight": [3, 4]})[0] == "invalid"
+    del head["cls.seq_relationship.bias"]
+    assert outcome(tmp_path, c, w | head)[0] == "invalid"
 
 
 def test_non_float_embedding_is_rejected(tmp_path: Path) -> None:
