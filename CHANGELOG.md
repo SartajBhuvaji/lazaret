@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.113.0] - 2026-12-24
+
 ### Added
 
 - `lazaret bench run` includes the weight diff. A corpus sample can name another sample as its base model, which is copied from the corpus folder and checked against its pinned hashes. Samples of the corpus are trusted as bases in the benchmark only.
