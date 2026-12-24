@@ -18,6 +18,10 @@ SPREAD_LIMIT = 1e-4
 MIN_SCALES = 1024
 SCALE_ALPHABET = 2
 SCALE_PRODUCT_LIMIT = 1e6
+# Two copies of one tensor: the lowest cosine similarity of any run of this many values.
+# See worker/divergence.py for what real copies measure.
+WINDOW = 256
+COPY_COSINE = 0.3
 WHOLE_BLOCKS = "one scale for each complete block"
 SEAMS = ("rows are not complete blocks", "one scale per block is missing", "no global scale")
 
@@ -35,6 +39,7 @@ Code = Literal[
     "scale_alphabet",
     "scale_product",
     "quant_twin",
+    "divergence",
 ]
 # Bytes that no reader decodes, or that decode to no number. Everything else is a warning.
 FAILS = frozenset({"nonfinite", "zero_scale", "block_seam"})
@@ -62,7 +67,7 @@ class TensorFinding(Location):
         value = self.observed
         if self.severity != ("failed" if self.code in FAILS else "warning"):
             raise ValueError("wrong severity")
-        if (self.peer is not None) != (self.code in ("duplicate", "quant_twin")):
+        if (self.peer is not None) != (self.code in ("duplicate", "quant_twin", "divergence")):
             raise ValueError("wrong reference tensor")
         numeric = isinstance(value, float) and math.isfinite(value)
         if self.code == "nonfinite":
@@ -109,6 +114,13 @@ class TensorFinding(Location):
                 and float(value) > SCALE_PRODUCT_LIMIT
                 and self.threshold == SCALE_PRODUCT_LIMIT
             )
+        elif self.code == "divergence":
+            valid = (
+                numeric
+                and -1 <= float(value) < COPY_COSINE
+                and self.threshold == COPY_COSINE
+                and self.peer != Location(path=self.path, tensor=self.tensor)
+            )
         elif self.code == "quant_twin":
             valid = (
                 value == "full precision"
@@ -153,6 +165,11 @@ class TensorFinding(Location):
             )
         elif self.code == "scale_product":
             text = f"scales multiply values by up to {float(value):.3g} (limit {SCALE_PRODUCT_LIMIT:g})"
+        elif self.code == "divergence" and self.peer:
+            text = (
+                f"differs from its copy {self.peer.label()}: {WINDOW} values in a row have a "
+                f"cosine similarity of {float(value):.2f} (at least {COPY_COSINE} expected)"
+            )
         elif self.code == "quant_twin" and self.peer:
             text = f"full precision copy beside the quantized {self.peer.label()}"
         elif self.peer:

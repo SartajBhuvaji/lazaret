@@ -17,6 +17,7 @@ import numpy as np
 from lazaret_ml.formats import gguf_file, headers, modelopt, onnx_file
 from lazaret_ml.formats.tensors import TensorError
 from lazaret_ml.tensor_findings import (
+    COPY_COSINE,
     FAILS,
     MIN_ELEMENTS,
     MIN_LAYERS,
@@ -31,7 +32,7 @@ from lazaret_ml.tensor_findings import (
     Location,
     TensorFinding,
 )
-from lazaret_ml.worker import gguf_values, modelopt_values, weightdiff
+from lazaret_ml.worker import divergence, gguf_values, modelopt_values, weightdiff
 
 MAX_EXAMPLES = 200
 MAX_MATRICES = 100_000
@@ -303,6 +304,15 @@ def scan(
             if reasons:
                 skips[path] = reasons
         _twins(floats, quantized, rows)
+        for path, tensor, other, name, cosine in divergence.compare(root, files):
+            _add(
+                rows,
+                Location(path=path, tensor=tensor),
+                "divergence",
+                cosine,
+                COPY_COSINE,
+                Location(path=other, tensor=name),
+            )
         for group in groups.values():
             _compare(group, rows)
         rows.sort(key=lambda r: (r.severity, r.path, r.tensor, r.code))

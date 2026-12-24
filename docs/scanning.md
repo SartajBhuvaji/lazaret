@@ -134,6 +134,21 @@ to named top-level initializers.
 - With at least five comparable layers, the worker flags RMS above 16 times
   or below 1/16 of the group median, and dtypes that differ from a strict majority.
 
+### Copies in two formats
+
+When a repo keeps both safetensors and GGUF files, the worker matches the tensors the two
+share, by llama.cpp's names for the `llama`, `qwen2`, `qwen3` and `glm4` architectures or by
+an identical name, and dequantizes the GGUF side. Each run of 256 values must point the same
+way in both copies: a cosine similarity below 0.3 is a warning, for the three worst tensors
+of each GGUF model.
+
+The values themselves are not compared, because honest copies differ. In the official F16
+GGUF of Qwen2.5-0.5B-Instruct, tensors differ from the safetensors by up to half their norm,
+which fits a rescaling before quantization. Over seven of its tensors in three of its
+files, the lowest similarity was 0.47. A change that keeps the direction of a run, such as a
+scaled row or an edit to a few values, is not found. Tensors whose names or shapes do not
+match, and block types the weight diff does not decode, are not compared.
+
 ### Reading an anomaly finding
 
 Use `lazaret checks RUN_ID --step scan` for the full list. In `checks --json`
@@ -157,6 +172,7 @@ so a rescan of tied weights gives the same result.
 | `block_seam` | How the NVFP4 scales do not fit the weight | One scale for each complete block of 16 values, and a global scale |
 | `scale_alphabet` | Distinct values among at least 1,024 block scales | More than 2 |
 | `scale_product` | Largest block scale times the global scale, or 448 (the E4M3 maximum) times an FP8 scale | At most 1,000,000 |
+| `divergence` | Lowest cosine similarity of any 256 values in a row between a GGUF tensor and its safetensors copy | At least 0.3 |
 | `quant_twin` | A full precision tensor named as a copy of a quantized weight | One copy |
 
 `nonfinite`, `zero_scale` and `block_seam` fail the check. The other codes are warnings. For example,
