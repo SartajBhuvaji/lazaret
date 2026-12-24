@@ -122,8 +122,10 @@ are available to the reader. The scan does not execute the graph, inspect
 scalar operator attributes or unpack quantized ONNX weights.
 
 For tensors with at least two dimensions and 1,024 values, a constant value
-(including all zeros), values that differ by less than 0.0001 of the peak, or a peak absolute value at least 64 times the root
-mean square (RMS) triggers a warning. The worker also compares nonconstant
+(including all zeros), values that differ by less than 0.0001 of the peak, or a peak that
+stands apart triggers a warning. A peak stands apart when it is at least 64 times the root
+mean square (RMS) and, among the 1,024 largest magnitudes, one is at least 8 times the
+next. The worker also compares nonconstant
 tensors with matching shapes and names that differ by a layer number after
 `layers`, `layer`, `blocks`, `block`, `blk` or `h`. Safetensors shards share a directory
 for this comparison. Each ONNX model has its own comparison group limited
@@ -164,7 +166,7 @@ so a rescan of tied weights gives the same result.
 | `all_zero` | Zero across the matrix | Minimum 1,024 elements |
 | `constant` | Single nonzero value across the matrix | Minimum 1,024 elements |
 | `near_constant` | Largest minus smallest value, divided by the peak | At least 0.0001 |
-| `peak_rms` | Peak magnitude divided by RMS | At least 64 |
+| `peak_rms` | Peak magnitude divided by RMS, when the peak stands apart | At least 64 |
 | `duplicate` | Identical weights in sibling layers | Exact match with the same dtype |
 | `layer_rms` | Signed log2 ratio to the layer median | Absolute value greater than 4 (16 times higher or lower) |
 | `minority_dtype` | Tensor dtype | Dtype of a strict majority of comparable layers |
@@ -180,6 +182,13 @@ a sparse projection can exceed the peak threshold, and tied weights can
 explain a duplicate. Review the model design before signing off. The CLI
 rounds peak ratios for display. Approvals bind the full value in the JSON.
 Missing or inconsistent evidence for a finding fails the scan.
+
+Large peaks alone are common. Trained models often have a few channels with weights far
+above 64 times the RMS, and those values usually fall off step by step. A planted value
+usually has nothing near it. Some small embedding models do have a single weight that
+stands apart, and still get the warning. The rule does not find a planted value less than 8 times the largest
+ordinary weight, one hidden behind a series of steps smaller than 8, or more than 1,023 equal
+values.
 
 These thresholds are heuristics. Shared weights, sparsity and mixed precision
 can be intentional. The near-constant rule finds data hidden in the low bits

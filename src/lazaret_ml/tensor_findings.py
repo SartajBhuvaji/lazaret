@@ -10,6 +10,15 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 MIN_ELEMENTS = 1024
 MIN_LAYERS = 5
 PEAK_LIMIT = 64
+# A peak is only reported when it stands apart: somewhere among the PEAK_TOP largest
+# magnitudes, one is at least PEAK_GAP times the next. Trained weights have channels with
+# very large values (64 to 330 times RMS), but those mostly fall off gradually: in 2867
+# matrices of the benchmark's real models the largest step below the peak was 6.4, and 11 in
+# a table of quantization scales. In 19 other models, three small embedding models had steps
+# of up to 10.6. A larger gap would miss a value planted at 64 times RMS in normally
+# distributed weights, whose own maximum is about 5.
+PEAK_GAP = 8
+PEAK_TOP = 1024
 RMS_LIMIT = 16
 # A matrix whose values span less than this share of its peak holds one number and noise.
 SPREAD_LIMIT = 1e-4

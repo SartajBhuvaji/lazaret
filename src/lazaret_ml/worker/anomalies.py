@@ -22,7 +22,9 @@ from lazaret_ml.tensor_findings import (
     MIN_ELEMENTS,
     MIN_LAYERS,
     MIN_SCALES,
+    PEAK_GAP,
     PEAK_LIMIT,
+    PEAK_TOP,
     RMS_LIMIT,
     SCALE_ALPHABET,
     SCALE_PRODUCT_LIMIT,
@@ -81,6 +83,25 @@ def _is_mask(chunk: np.ndarray[Any, Any]) -> bool:
     return bool(np.all((chunk == 0) | np.isneginf(chunk)))
 
 
+def _largest(kept: np.ndarray[Any, Any], chunk: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+    """The PEAK_TOP largest magnitudes so far, in ascending order."""
+    values = np.abs(chunk).ravel()
+    if kept.size == PEAK_TOP:
+        values = values[values > kept[0]]
+    if not values.size:
+        return kept
+    if values.size > PEAK_TOP:
+        values = np.partition(values, values.size - PEAK_TOP)[-PEAK_TOP:]
+    merged = np.concatenate([kept, values.astype(np.float64)])
+    merged.sort()
+    return merged[-PEAK_TOP:]
+
+
+def _stands_apart(largest: np.ndarray[Any, Any]) -> bool:
+    """Whether a few values are far above all the others, not the top of a long tail."""
+    return bool(np.any(largest[1:] / PEAK_GAP >= largest[:-1]) and largest[-1] > 0)
+
+
 def _inspect(
     entry: weightdiff.Entry,
     location: Location,
@@ -93,6 +114,7 @@ def _inspect(
     digest = hashlib.sha256()
     low, high = math.inf, -math.inf
     peak = squares = 0.0
+    largest = np.empty(0, dtype=np.float64)
     update = digest.update if compare and matrix else None
     if layer is not None:
         _scales(layer, location, rows)
@@ -129,6 +151,7 @@ def _inspect(
             continue
         lo, hi = float(np.min(chunk)), float(np.max(chunk))
         low, high = min(low, lo), max(high, hi)
+        largest = _largest(largest, chunk)
         # Scale before squaring, including when the largest value arrives late.
         scale = max(abs(lo), abs(hi))
         if scale > peak:
@@ -147,7 +170,7 @@ def _inspect(
     if 0 < spread < SPREAD_LIMIT:
         _add(rows, location, "near_constant", spread, SPREAD_LIMIT)
     ratio = math.sqrt(count / squares)
-    if ratio >= PEAK_LIMIT:
+    if ratio >= PEAK_LIMIT and _stands_apart(largest):
         _add(rows, location, "peak_rms", ratio, PEAK_LIMIT)
     if not compare:
         return None

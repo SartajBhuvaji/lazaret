@@ -98,6 +98,46 @@ def test_matrix_checks_and_skips(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         assert any(phrase in item for item in result["warnings"])
 
 
+def weights(size: int = 256 * 256) -> np.ndarray[Any, Any]:
+    return np.random.default_rng(5).normal(size=size)
+
+
+def peaks(tmp_path: Path, values: np.ndarray[Any, Any]) -> list[str]:
+    raw = values.astype("<f4").tobytes()
+    safetensors(tmp_path / FILE, {"w": ("F32", [256, 256], raw)})
+    warnings = anomalies.scan(tmp_path, [FILE])["warnings"]
+    return [w for w in warnings if "[peak_rms]" in w]
+
+
+@pytest.mark.parametrize("chunk", [257, 1 << 20])
+@pytest.mark.parametrize("count", [1, 5, 9])
+def test_planted_values_stand_apart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chunk: int, count: int
+) -> None:
+    monkeypatch.setattr(weightdiff, "CHUNK_ITEMS", chunk)
+    values = weights()
+    # Spread over the file, so they arrive in different chunks and with either sign.
+    values[:: values.size // count][:count] = 200.0
+    values[0] = -200.0
+    assert len(peaks(tmp_path, values)) == 1
+
+
+@pytest.mark.parametrize("chunk", [257, 1 << 20])
+def test_a_long_tail_of_large_weights_is_ordinary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chunk: int
+) -> None:
+    """The shape real models have: a channel whose values fall off step by step."""
+    monkeypatch.setattr(weightdiff, "CHUNK_ITEMS", chunk)
+    values = weights()
+    values[::6000][:9] = [170, 79, 49, 32, 23, 16, 12, 9, 7]
+    ratio = np.abs(values).max() / np.sqrt(np.mean(values**2))
+    assert ratio >= 64
+    assert peaks(tmp_path, values) == []
+    # The same tail does not cover for a value far above it.
+    values[100] = 170 * 9
+    assert len(peaks(tmp_path, values)) == 1
+
+
 def test_sibling_layers_across_shards(tmp_path: Path) -> None:
     files = []
     for i, scale in enumerate([1, 2, 3, 1, 1000, 0.001]):
