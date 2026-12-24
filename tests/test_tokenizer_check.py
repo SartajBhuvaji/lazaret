@@ -242,6 +242,99 @@ def test_removed_special_token_key_requires_review(tmp_path: Path) -> None:
     assert "special tokens changed: pad_token '<s>'->None" in detail
 
 
+def rewritten(data: bytes, **model: object) -> bytes:
+    """A tokenizer.json with some keys of its model replaced."""
+    parsed = json.loads(data)
+    parsed["model"].update(model)
+    return json.dumps(parsed).encode()
+
+
+def test_merge_rules_written_as_pairs_match_the_old_form(tmp_path: Path) -> None:
+    files = {**CLEAN, "tokenizer.json": rewritten(tokenizer_json(), merges=[["a", "b"]])}
+    assert judge(files, tmp_path, base=CLEAN)[0] is Status.PASSED
+
+
+@pytest.mark.parametrize("merges", [[["b", "a"]], ["b a"], [["a", "b"], ["b", "a"]], ["a b "]])
+def test_changed_merge_rules_warn_in_either_form(merges: list[Any], tmp_path: Path) -> None:
+    files = {**CLEAN, "tokenizer.json": rewritten(tokenizer_json(), merges=merges)}
+    status, detail = judge(files, tmp_path, base=CLEAN)
+    assert status is Status.WARNING
+    assert "merge rules differ" in detail
+
+
+def test_a_bpe_default_written_out_is_not_a_difference(tmp_path: Path) -> None:
+    made = rewritten(tokenizer_json(), ignore_merges=False, byte_fallback=False)
+    assert judge({**CLEAN, "tokenizer.json": made}, tmp_path, base=CLEAN)[0] is Status.PASSED
+
+
+@pytest.mark.parametrize("setting", [{"ignore_merges": True}, {"ignore_merges": 0}, {"new": False}])
+def test_any_other_model_setting_still_warns(setting: dict[str, object], tmp_path: Path) -> None:
+    files = {**CLEAN, "tokenizer.json": rewritten(tokenizer_json(), **setting)}
+    status, detail = judge(files, tmp_path, base=CLEAN)
+    assert status is Status.WARNING
+    assert "model differ" in detail
+
+
+ADDED = [(0, "<s>"), (1, "</s>")]
+
+
+def listing(tokens: list[str], added: list[tuple[int, str]] = ADDED) -> dict[str, bytes]:
+    return {
+        "tokenizer.json": tokenizer_json(added=added),
+        "tokenizer_config.json": config(additional_special_tokens=tokens),
+    }
+
+
+@pytest.mark.parametrize("tokens", [["</s>", "<s>"], ["</s>"], []])
+def test_relisting_added_tokens_both_have_is_not_a_warning(
+    tokens: list[str], tmp_path: Path
+) -> None:
+    status, _ = judge(listing(tokens), tmp_path, base=listing(["<s>", "</s>"]))
+    assert status is Status.PASSED
+
+
+@pytest.mark.parametrize("token", ["a", " yes"])
+def test_an_ordinary_token_listed_as_special_warns(token: str, tmp_path: Path) -> None:
+    status, detail = judge(listing(["<s>", token]), tmp_path, base=listing(["<s>"]))
+    assert status is Status.WARNING
+    assert f"additional_special_tokens +{token!r}" in detail
+
+
+def test_an_additional_token_new_to_the_base_warns(tmp_path: Path) -> None:
+    made = listing(["<s>", "<|x|>"], [*ADDED, (6, "<|x|>")])
+    status, detail = judge(made, tmp_path, base=listing(["<s>"]))
+    assert status is Status.WARNING
+    assert "additional_special_tokens +'<|x|>'" in detail
+
+
+SIGLIP = next(iter(tokenizer_check.KNOWN_REWRITES["siglip"]))
+
+
+@pytest.mark.parametrize(
+    ("model_type", "pattern", "content", "expected"),
+    [
+        ("siglip", SIGLIP[2], "", Status.PASSED),
+        ("siglip", SIGLIP[2], "x", Status.WARNING),
+        ("siglip", SIGLIP[2].replace("!", "!a"), "", Status.WARNING),
+        ("llama", SIGLIP[2], "", Status.WARNING),
+    ],
+)
+def test_siglip_punctuation_rule(
+    model_type: str, pattern: str, content: str, expected: Status, tmp_path: Path
+) -> None:
+    # As the published tokenizer.json writes it.
+    assert SIGLIP[2] == json.loads(
+        r'''"[!\"\\#\\$%\\&'\\(\\)\\*\\+,\\-\\.:;=\\?@\\[\\\\\\]\\^_`\\{\\|\\}\\~]"'''
+    )
+    rule = {"type": "Replace", "pattern": {"Regex": pattern}, "content": content}
+    files = {
+        **CLEAN,
+        "tokenizer.json": tokenizer_json(normalizer=rule),
+        "config.json": json.dumps({"model_type": model_type}).encode(),
+    }
+    assert judge(files, tmp_path)[0] is expected
+
+
 def test_unusual_special_token_warning_shows_value_without_base(tmp_path: Path) -> None:
     files = {**CLEAN, "tokenizer_config.json": config(bos_token={"content": "a greeting\n"})}
     status, detail = judge(files, tmp_path)
