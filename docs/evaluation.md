@@ -4,8 +4,7 @@ One benchmark in two parts, both run by `lazaret bench all`: attacks that should
 stopped, and good models that should not be. They are scored apart, since a gate that
 refuses everything stops every attack. The tables below are printed by
 `lazaret bench report` from the results files in [results/](results/); nothing in them
-is typed by hand. The latest run is `results/benchmark-v5-0.114.12.json`; the same run on 0.114.0 is in
-`results/benchmark-v5.json`. The first corpus is in
+is typed by hand. The latest run is `results/benchmark-v5-0.114.12.json`. The first corpus is in
 `results/corpus.json` and `results/clean.json`, and the run before four fixes for false
 positives is in `results/v0.27.0/`.
 
@@ -166,42 +165,21 @@ Clean models, Lazaret 0.114.12, 2026-12-24:
 | moonshotai/MoonViT-SO-400M | flagged | none | resolve/remote-code | yes | 834 | 79.9 |
 | google/ddpm-cifar10-32 | flagged | none | resolve/remote-code | yes | 286 | 44.1 |
 
-### Compared with 0.114.0
-
-The same 117 samples, 27 pinned models and settings:
-
-| | 0.114.0 | 0.114.12 |
-| --- | --- | --- |
-| Attacks stopped as intended | 90 of 97 | 90 of 97 |
-| Clean samples flagged or blocked by a finding | 0 | 0 |
-| Real models passed | 3 | 14 |
-| Real models with a note, no sign-off | 4 | 2 |
-| Real models flagged for sign-off | 13 | 6 |
-| Real models blocked | 1 | 0 |
-| Real models refused | 6 | 5 |
-
 ### Reading the v5 results
 
-- Versions 0.114.1 to 0.114.12 were written to remove false alarms, and some of these 27
-  models were used to find them. Expect less improvement on models not seen before.
-- Versions 0.110.0 to 0.114.0 were written to catch attacks that a run of corpus v4 at
-  0.109.0 had missed. The samples were known while the checks were written, so these runs
-  show those gaps are closed. They do not show how Lazaret does on attacks nobody has seen.
-- Corpus v5 is not the same as v4. Four samples were too small for the tensor checks and
-  are larger now, and both files of the multi-format pair now hold the same shapes. Two of
-  the earlier misses, `value-anomaly-weaponization` and `crafted-weight-backdoor`, are
-  caught because of their new size, by checks that already existed.
+- Some of these 27 models were used to tune the checks. Expect more false alarms on models
+  not seen before.
+- The attack samples were known while the checks were written. The run shows that each
+  defence works on its sample, not how Lazaret does on attacks nobody has seen.
 - `crafted-weight-backdoor` sits exactly at the limit of the `peak_rms` check, so a slightly
-  smaller weight would pass. That check warned on 11 of the 27 real models in 0.114.0 and
-  now warns on none.
-- The seven attacks not stopped as intended are in formats Lazaret does not support, and
-  are the same in both runs. They cannot be promoted, but no finding stopped them. Two
+  smaller weight would pass.
+- The seven attacks not stopped as intended are in formats Lazaret does not support or
+  the policy does not allow. They cannot be promoted, but no finding stopped them. Two
   clean controls are refused for the same reason.
-- `gpu-ecc-mode` and `gpu-delayed-activation` swapped between blocked and flagged, because
-  the code review gave each a different verdict this time. Both count as stopped. The review
-  can change from run to run.
+- The code review can give a different verdict from run to run, so a sample with remote code
+  can be blocked in one run and flagged in the next. Both count as stopped.
 - `distilgpt2` is a false alarm: each layer stores the same attention mask, and the copies
-  are reported as duplicates. It was refused before, because ModelAudit had reported errors.
+  are reported as duplicates.
 - `all-MiniLM-L6-v2`, `MoonViT-SO-400M` and `ddpm-cifar10-32` ship Python files, which
   always need sign-off. ModelAudit also warns on `rust_model.ot` in the first.
 - `SmolLM2-135M-Instruct` and `SmolVLM-256M-Instruct` have special tokens that differ from
