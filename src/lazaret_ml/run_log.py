@@ -8,9 +8,10 @@ import os
 import re
 import shutil
 import sys
+import threading
 import time
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -18,9 +19,12 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
+from lazaret_ml import notes
 from lazaret_ml.config import SECRET_NAMES, Secrets
 
 LOG_NAME = "run.log"
+NOTE_SECONDS = 2.0  # how often what a step is doing is written down
+MAX_NOTE = 300
 # What a command is doing to a run right now, for `status` and the web UI. It is only ever
 # shown: the gate reads run.json. The lock says whether that command is still alive.
 ACTIVITY_NAME = "activity.json"
@@ -129,13 +133,45 @@ def _clear_activity(folder: Path) -> None:
         (folder / ACTIVITY_NAME).unlink(missing_ok=True)
 
 
-def _set_activity(logger: Log, step: str) -> None:
+def _set_activity(logger: Log, step: str, started_at: str, note: str = "") -> None:
     from lazaret_ml.runs import _write_atomic
 
-    now = datetime.now(UTC).isoformat(timespec="seconds")
-    data = {"command": logger.command, "step": step, "started_at": now}
+    data = {"command": logger.command, "step": step, "started_at": started_at, "note": note}
     with suppress(OSError):
         _write_atomic(logger.path.with_name(ACTIVITY_NAME), json.dumps(data).encode())
+
+
+@contextmanager
+def _noting(logger: Log, step: str) -> Iterator[None]:
+    """Keep the activity's note at what the step says it is doing, for the web UI and
+    `status`. The terminal's own progress line still hears it."""
+    started_at = datetime.now(UTC).isoformat(timespec="seconds")
+    _set_activity(logger, step, started_at)
+    latest: list[notes.Note] = [""]
+    done = threading.Event()
+
+    def heard(text: notes.Note) -> None:
+        latest[0] = text
+
+    def write() -> None:
+        shown = ""
+        while not done.wait(NOTE_SECONDS):
+            text = latest[0]
+            # A note may read files that are going away. It is never worth a failure.
+            with suppress(Exception):
+                now = logger.redact(text if isinstance(text, str) else text())[:MAX_NOTE]
+                if now != shown:
+                    _set_activity(logger, step, started_at, now)
+                    shown = now
+
+    writer = threading.Thread(target=write, daemon=True)
+    writer.start()
+    try:
+        with notes.also(heard):
+            yield
+    finally:
+        done.set()
+        writer.join()
 
 
 def activity(folder: Path) -> dict[str, Any] | None:
@@ -150,6 +186,7 @@ def activity(folder: Path) -> dict[str, Any] | None:
         data = json.loads((folder / ACTIVITY_NAME).read_text(encoding="utf-8"))
         found = {key: str(data[key]) for key in ("command", "step", "started_at")}
         datetime.fromisoformat(found["started_at"])
+        found["note"] = str(data.get("note") or "")
     except (OSError, ValueError, KeyError, TypeError):
         return None
     alive = False
@@ -213,11 +250,10 @@ def debug_events(source: str, messages: Iterable[str], limit: int) -> None:
 def phase(name: str) -> Iterator[None]:
     start = time.monotonic()
     logger = _current.get()
-    if logger is not None:
-        _set_activity(logger, name)
     emit(f"step {name} started")
     try:
-        yield
+        with _noting(logger, name) if logger is not None else nullcontext():
+            yield
     except BaseException as exc:
         emit(f"step {name} interrupted ({type(exc).__name__})")
         raise
