@@ -1,0 +1,16 @@
+\section{Threat Model}
+\label{sec:threat}
+
+The attacker controls a model repository: its files, its model card and the metadata the Hub
+derives from them. They may also register a name close to a well-known organisation, or upload a
+``base'' model that carries the same changes as the fine-tune they want accepted. They cannot
+change a commit once Lazaret has pinned it, and do not control the Hub's API, the worker image or
+the machines Lazaret rents.
+
+\input{figures/attacks}
+
+Lazaret defends against three things: code that runs when a model is loaded, changed behaviour
+without changed code (templates, tokenizers, edited weights), and files swapped between the check
+and the serving. \Cref{fig:attacks} shows an example of each kind of change and the check that
+stops it. Lazaret does not claim to detect a backdoor trained into the weights, or a model that is
+simply bad at its job.

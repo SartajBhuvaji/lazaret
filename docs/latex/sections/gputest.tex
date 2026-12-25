@@ -1,0 +1,24 @@
+\section{GPU Test}
+\label{sec:gputest}
+
+Static checks cannot show that the files load. The GPU test serves exactly the files that would be
+promoted, with vLLM~\cite{kwon2023vllm}, SGLang or, for GGUF, llama.cpp, and sends three prompts. It
+is a smoke test: it shows that the model loads and answers, not how it behaves.
+
+\paragraph{Isolation.} The machine is rented for one run, holds no credentials and is destroyed
+afterwards. The container runs as an unprivileged user with no capabilities, a read-only root, the
+model mounted read-only and remote code off. It has no network, or one that holds only a canary
+endpoint. A firewall can also block the machine's own outgoing traffic, and Lazaret checks that it
+does.
+
+\paragraph{What is watched.} The monitors run on the host, so code in the container cannot change
+what they record. Any program other than Python, the compilers the engine needs and \texttt{uname}
+fails the run, and so does any connection to the canary. With device evidence on, a change to the
+power limit, ECC mode or MIG mode of the GPU fails too, since those settings can outlive the process
+and affect the next job (\cref{fig:gpuattack}). A monitor that could not watch fails its own check. A
+setting that is changed and then restored before the test ends is missed.
+
+\input{figures/gpuattack}
+
+\paragraph{Tool calls.} An optional probe offers the model fake shell, network and file tools over a
+few turns. Nothing is executed. A request for credentials, autostart files or outside hosts fails.

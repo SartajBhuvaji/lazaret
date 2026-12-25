@@ -1,0 +1,20 @@
+\section{Weight Diff}
+\label{sec:weightdiff}
+
+File scanners cannot see a behaviour written into the weights. When a fine-tune names a trusted base,
+Lazaret downloads the base at a pinned commit and compares every tensor the two share, reading the
+file bytes and never loading the model. Two results need sign-off:
+
+\begin{itemize}
+\item \texttt{lineage}: the weights do not come from the base the card names. Most tensors must match
+by name and shape, with a median cosine similarity of at least 0.9.
+\item \texttt{edits}: the signature of a targeted edit. A rank-one edit such as
+ROME~\cite{meng2022rome} changes one layer in a single direction, while fine-tuning spreads its
+change over many. A matrix is reported when 30\% or more of its change lies in one direction and that
+is over four times the share in other layers, or when it is 50\% or more on its own.
+\end{itemize}
+
+Everything else the diff finds is a note by default, because nearly every honest fine-tune would
+raise it. A large weight that the base has at the same position is also a note. The diff does not
+apply to merges, adapters or models that are already quantised. If the base cannot be found, the
+comparison is skipped with only a note.

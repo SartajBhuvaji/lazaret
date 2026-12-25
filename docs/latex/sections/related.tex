@@ -1,0 +1,31 @@
+\section{Related Work}
+\label{sec:related}
+
+Studies of the Hub have found malicious models~\cite{zhao2024malhug} and many files that use unsafe
+serialisation without being flagged~\cite{casey2024exploit}.
+
+\paragraph{File scanners.} ModelScan~\cite{modelscan}, ModelAudit~\cite{modelaudit},
+Fickling~\cite{fickling} and picklescan~\cite{picklescan} look inside pickles for imports that run
+code, and gguf-radar~\cite{ggufradar} checks GGUF. Their shared weakness is a file they cannot parse,
+which a loader may still run. Picklescan bypasses~\cite{jfrogpicklescan}, the nullifAI
+models~\cite{nullifai} and later work~\cite{hideseek2025} used that gap. Hugging Face also scans
+uploads~\cite{hfpickle}, but a script that downloads by name gets the files anyway.
+
+\paragraph{Safer loading.} Safetensors~\cite{safetensors} removes code from the weights. Restricted
+loaders such as \texttt{weights\_only} and PickleBall~\cite{kellas2025pickleball} limit what a load can
+do, but they run in the serving process, where a bypass~\cite{jfrogkeras} is a compromise.
+
+\paragraph{Beyond the weights.} Chat templates can carry hidden instructions or
+triggers~\cite{fogel2026templates,badtemplate2026}, and one campaign paired a template with a program
+hidden in a GGUF file~\cite{malspark}. GGUF parsers have had memory bugs~\cite{databricksgguf}. A deleted
+account's name can be registered again~\cite{unit42namespace}, and model hosts treat remote code
+unevenly~\cite{siddiq2026rce}.
+
+\paragraph{Backdoors.} Trained backdoors~\cite{gu2017badnets} can survive safety
+training~\cite{hubinger2024sleeper}, and detecting them at scale is open research~\cite{msbackdoor}.
+Lazaret targets only the narrower case of an edit made after training.
+
+\paragraph{Where Lazaret fits.} Lazaret is not a better scanner; it runs the existing ones. It adds what
+no single tool owns: choosing checks by file, failing when a tool breaks, covering templates,
+tokenizers, remote code and weight edits, and refusing to promote anything that has not passed or been
+signed off. The cost is time, a GPU per model, and a gate that blocks more often than a warning does.

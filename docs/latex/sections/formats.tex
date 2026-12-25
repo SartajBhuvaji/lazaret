@@ -1,0 +1,19 @@
+\section{Formats}
+\label{sec:formats}
+
+Most of the code is about formats, since each has its own places to hide code or bytes.
+
+\begin{itemize}
+\item \textbf{PyTorch pickles} can import and call any function. Lazaret never loads one normally.
+The rebuild reads it with an unpickler that knows only the functions needed to rebuild tensors, and
+writes safetensors.
+\item \textbf{Safetensors} holds no code, but leaves room for trailing bytes, overlapping offsets
+and free-form metadata. The rebuild packs the tensors and keeps only the \texttt{format} key.
+\item \textbf{GGUF} can hide data after the last tensor~\cite{malspark}, in padding, or under a zero
+block scale. The rebuild clears all three.
+\item \textbf{ONNX} is supported when the policy allows it. Custom operators and external data
+outside the model folder fail, and the rebuilt model must give the same outputs as the original on
+test inputs.
+\item \textbf{Other quantised layouts}, such as GPTQ and AWQ, cannot be decoded, so their packed
+tensors are counted as skipped with a reason.
+\end{itemize}

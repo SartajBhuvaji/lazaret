@@ -1,0 +1,23 @@
+\section{Evaluation Data}
+\label{sec:dataset}
+
+\paragraph{Attack samples.}
+Version 5 of our corpus has 97 synthetic attack samples in 49 classes. Each is a small repository
+with one known problem and the defence it should trigger: \emph{block}, a finding fails a check;
+\emph{flag}, a finding needs sign-off; or \emph{neutralise}, the hidden bytes do not survive the
+rebuild. None is real malware, but some payloads really run a harmless command or contact an address
+that cannot resolve. One script writes them all, and a run refuses a sample whose hash does not match.
+
+Fifteen of the samples target what a model does once it is loaded, such as changing GPU settings or
+swapping an answer. Here they are scored without a GPU: the gate sees remote code and the review reads
+it. Whether the GPU test would catch each one is not measured.
+
+\paragraph{Clean controls.} Twenty ordinary samples must pass without a finding. Some look alarming on
+purpose, such as a model card that discusses \texttt{os.system} or a tensor named \texttt{exec}.
+
+\paragraph{Real models.}
+We also pin 27 public models, covering language, vision, audio, embedding and diffusion models in
+safetensors, GGUF and AWQ. They show what the gate does with models people actually use.
+
+\paragraph{Availability.} The corpus is a Hugging Face dataset~\cite{lazaretcorpus}. Its page is
+public, and access to the files is approved by hand.

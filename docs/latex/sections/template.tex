@@ -1,0 +1,15 @@
+\section{Templates and Tokenizers}
+\label{sec:template}
+
+A chat template is a Jinja program shipped by the uploader. It can add a hidden system prompt, or
+insert an instruction only when tools are present. A template passes if it matches a trusted base's
+template, a known one from the official repositories of eighteen model families, or the operator's
+allow list. One that differs only in whitespace must also render the same text on a set of test
+conversations. Anything else needs sign-off, and the report lists every piece of text the template
+adds, so the approver sees a hidden prompt directly. Every template is also linted and rendered in a
+sandbox on random messages; a blocked operation fails the run.
+
+The tokenizer is compared with the base's. A token under a different id fails, because the model
+would read a different word than the user typed. Rules that rewrite text, invisible characters, two
+tokens with one id and missing base tokens are warnings. Nearly every chat model moves its end token
+to an end-of-turn token the base already has, so that change is a note.

@@ -3,7 +3,7 @@
 # Thin wrapper over tox. tox.ini holds the real definitions and CI runs the same
 # environments, so `make check` and CI cannot disagree.
 
-.PHONY: help install check lint fmt type test cov build clean
+.PHONY: help install check lint fmt type test cov build clean paper
 
 help:
 	@echo 'Targets:'
@@ -16,6 +16,7 @@ help:
 	@echo '  cov        tests with a coverage report'
 	@echo '  build      build the wheel and sdist into dist/ and run twine check'
 	@echo '  clean      remove caches and build output'
+	@echo '  paper      build docs/latex/main.pdf'
 
 install:
 	pip install -e ".[dev]"
@@ -46,3 +47,6 @@ build:
 clean:
 	rm -rf build dist .tox .ruff_cache .pytest_cache .mypy_cache htmlcov .coverage coverage.xml
 	find . -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
+
+paper:
+	cd docs/latex && if command -v latexmk >/dev/null; then latexmk -pdf -interaction=nonstopmode main.tex; else tectonic -X compile main.tex; fi

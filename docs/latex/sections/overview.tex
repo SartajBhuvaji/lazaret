@@ -1,0 +1,26 @@
+\section{Overview}
+\label{sec:overview}
+
+\input{figures/pipeline}
+
+A \emph{run} takes one repository at one revision through eight steps (\cref{fig:pipeline}). Steps
+that read model files run in a sandbox, and only the last step can write to the trusted bucket.
+
+\paragraph{Statuses.} Every step records named checks. A check is \emph{passed}, \emph{warning}
+or \emph{failed}; \emph{skipped} exists only in a testing mode that the promote step refuses. A
+warning is suspicious but often legitimate, so the run goes on and people sign it off. A check that
+could not run, because a scanner crashed, a key was missing or a monitor saw nothing, is failed.
+The run continues after a failure where it safely can, so the report shows every problem and not
+only the first. Facts that nearly every model would raise are recorded as notes, which need no
+action.
+
+\paragraph{Approvals.} Each finding has an identity: the file and its hash, the evidence, the tool
+and its version, and a digest of the policy. An approval covers the identities it names, so a
+warning that changes later needs a new sign-off. Approvals and rejections live in an append-only
+log where each entry is chained to the one before. In team mode each approver signs with their own
+key. A rejection is final.
+
+\paragraph{State and policy.} Run state is one file per run, with a MAC when a key is configured,
+and promotion refuses a run whose MAC is wrong. The policy sets the allowed licences and formats
+and the trusted base models. Changing it makes earlier evidence out of date, and the run has to be
+requested again.

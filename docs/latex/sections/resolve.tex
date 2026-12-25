@@ -1,0 +1,39 @@
+\section{Resolve and Download}
+\label{sec:resolve}
+
+Resolve uses only the Hub API and small text files. It pins the revision to a commit and every file
+to a hash, then checks:
+
+\begin{itemize}
+\item \textbf{Licence, author and age.} A licence must be on the allow list. A name close to a
+known organisation, or a very new account or repository, is a warning.
+\item \textbf{Formats.} Weights in a supported format are kept. Known copies in other runtimes'
+formats are \emph{left out}: listed and scanned where size allows, but never promoted. Anything
+unrecognised fails.
+\item \textbf{Remote code.} Any Python file, and any class a config asks a library to import, is a
+warning. This includes classes named by a dotted path for sentence-transformers, which some
+versions load without \texttt{trust\_remote\_code}. A reference into another repository fails, because that code is not
+pinned.
+\item \textbf{Promoted text.} Configs and the model card reach whoever uses the model. Free text
+under an unknown config key, very long config text, and a command in the card that downloads and
+runs a script are warnings.
+\item \textbf{Base models.} The base a card names is pinned, and compared with only if the policy
+trusts it.
+\end{itemize}
+
+\paragraph{Code review.} When a repository has Python, a configured language model reviews its text
+and answers in a fixed schema. The review can only make things worse: a malicious verdict fails the
+run, a suspicious one is a warning, and a benign one changes nothing, since a person still has to
+approve the code. A review that cannot run is a failure. The verdict can differ between runs of the
+same sample. \Cref{fig:codereview} shows a case the scanners cannot see: the class is harmless, but
+the line above it posts every environment variable to an outside address on import.
+
+\input{figures/codereview}
+
+\paragraph{Download and sandbox.} Files are fetched through a proxy that reaches only the Hub, and
+their hashes are checked against the pinned ones. Every other sandboxed step has no network. The
+worker runs under gVisor~\cite{gvisor} as an unprivileged user, with a read-only root, no
+capabilities, no secrets and write access to the run's quarantine folder only. gVisor reports what
+happens inside: starting a program, connecting anywhere else, or writing outside quarantine fails
+the run. Each step begins with a self-test that must appear in that report, so a monitor that sees
+nothing fails too.

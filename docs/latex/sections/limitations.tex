@@ -1,0 +1,20 @@
+\section{Limitations}
+\label{sec:limits}
+
+\begin{itemize}
+\item \textbf{The evaluation is our own.} We wrote the attacks alongside the gate, most classes have
+one sample, and we used some of the 27 models to tune the checks. A fair estimate needs attacks written
+by someone else and models we have not looked at.
+\item \textbf{Scale.} The real models are small. The GPU test was run on one small model in two
+formats, on an older version, and the 15 run-time samples were scored without a GPU.
+\item \textbf{Backdoors.} The weight diff needs a trusted base and finds edits, not trained backdoors.
+\item \textbf{Fixed thresholds.} Anyone can read them. The sample \texttt{crafted-weight-backdoor} is
+caught at exactly 64.0 times the RMS, so a slightly smaller value would pass. A value hidden behind a
+series of smaller ones, or data in the low bits of trained weights, is not found.
+\item \textbf{Unsupported formats.} Refusing them is safe, but it is not detection, and honest models in
+those formats are refused too.
+\item \textbf{Quiet code.} Code that stays inside the serving process, starts nothing and connects
+nowhere would not be flagged by the GPU test. Isolation limits the harm.
+\item \textbf{People.} Warnings rely on someone reading them, and every warning turned into a note is a
+judgment that it was not worth their time.
+\end{itemize}

@@ -1,0 +1,20 @@
+\section{Rebuild, Sign and Promote}
+\label{sec:rebuild}
+
+\paragraph{Rebuild.} Every weight file is written again in canonical form. Three containers are used
+so that the one writing the files never vouches for them: one hashes the source tensors, one writes
+the new files, and one reads them back and hashes them. All must agree.
+
+\paragraph{Manifest and signature.} Lazaret writes a CycloneDX bill of materials~\cite{cyclonedx}
+with the source commit, every file and hash, the files left out, all check results, and every
+warning with who approved it. It also writes an SLSA provenance statement of what each step ran. The
+folder is then signed with OpenSSF model signing~\cite{modelsigning}.
+
+\paragraph{Promotion.} This is the only step with credentials for the trusted bucket. It refuses a
+run with a failure, a skip, testing mode, a missing sign-off, out-of-date evidence, or a GPU test
+that loaded other files. Objects are written once and checked by hash, and a marker is written last,
+so an interrupted upload is never taken for a finished one.
+
+\paragraph{Afterwards.} A consumer runs \texttt{verify} to check that a folder is what the gate
+signed. That does not prove the files are safe. \texttt{rescan} runs newer scanners over a promoted
+model and sends new findings back for review.

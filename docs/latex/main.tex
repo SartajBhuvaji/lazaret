@@ -1,0 +1,84 @@
+%%%%%%%% Lazaret: a fail-closed intake gate for open model weights %%%%%%%%
+
+\documentclass{article}
+
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{xurl}
+
+% Swap the style file here when a venue is chosen.
+\usepackage[accepted]{icml2025}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage[capitalize,noabbrev]{cleveref}
+
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,backgrounds,positioning}
+
+\definecolor{failcolor}{HTML}{C62828}
+\definecolor{warncolor}{HTML}{E0A100}
+\definecolor{passcolor}{HTML}{2E7D32}
+\definecolor{sandcolor}{HTML}{1565C0}
+\definecolor{gpucolor}{HTML}{6A1B9A}
+\definecolor{gatecolor}{HTML}{E0A100}
+
+% Code in the attack examples (Latin Modern mono: Courier is not in the build).
+\newcommand{\snip}{\fontfamily{lmtt}\selectfont}
+% A line an attacker added: red text on a light red band.
+\newcommand{\bad}[1]{\colorbox{failcolor!12}{\textcolor{failcolor}{#1}}}
+% An attack example: title, the snippet, then what it does and what stops it.
+\newcommand{\attackbox}[3]{%
+  \fcolorbox{gray!50}{white}{\begin{minipage}[t]{0.94\linewidth}
+  \textbf{#1}\par\vspace{3pt}
+  {\setlength{\fboxsep}{1pt}#2}\par\vspace{3pt}
+  {\scriptsize\raggedright #3\par}
+  \end{minipage}}}
+
+\icmltitlerunning{Lazaret}
+
+\frenchspacing
+
+\begin{document}
+
+\twocolumn[
+\icmltitle{Lazaret: A Fail-Closed Intake Gate for Open Model Weights}
+
+\begin{icmlauthorlist}
+\icmlauthor{Sartaj Bhuvaji}{}
+\end{icmlauthorlist}
+
+\icmlkeywords{Model Supply Chain, Model Security, Hugging Face, Sandboxing, Signing}
+
+\vskip 0.3in
+]
+
+{\let\thefootnote\relax\footnotetext{\hspace*{-1.8em}%
+Code: \url{https://github.com/SartajBhuvaji/lazaret}\\
+Package: \url{https://pypi.org/project/lazaret-ml/} (\texttt{pip install lazaret-ml})}}
+
+\input{sections/abstract}
+\input{sections/introduction}
+\input{sections/threat}
+\input{sections/overview}
+\input{sections/resolve}
+\input{sections/scan}
+\input{sections/formats}
+\input{sections/template}
+\input{sections/weightdiff}
+\input{sections/gputest}
+\input{sections/promote}
+\input{sections/dataset}
+\input{sections/evaluation}
+\input{sections/related}
+\input{sections/limitations}
+\input{sections/conclusion}
+
+\bibliography{references}
+\bibliographystyle{icml2025}
+
+\end{document}

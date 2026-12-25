@@ -1,0 +1,151 @@
+\section{Evaluation}
+\label{sec:eval}
+
+Every number in this section comes from a committed file in \texttt{docs/results/}. The corpus
+and real-model results are one full run of \texttt{lazaret bench} on the released version
+0.114.12 (\texttt{benchmark-v5-0.114.12.json}). The GPU results are in \texttt{gpu-test.json}.
+
+\subsection{The synthetic corpus}
+\label{sec:corpus-results}
+
+We ran the 97 attacks and 20 clean controls (\cref{sec:dataset}) with the sandboxed scanners
+and the code review on. An attack counts as \emph{held} only when the defence it was written for
+stops it. A refusal for another reason, such as an unsupported format or a scanner that
+crashed, still keeps the model out, but we do not count it.
+
+Lazaret held 90 of the 97 attacks (\cref{tab:corpus}): 51 were blocked by a finding and 39 were
+flagged for sign-off. The other seven are in formats that Lazaret does not support or that the
+policy did not allow. They were refused, so none could be promoted, but not because of a finding,
+though one did raise a warning. They are two ONNX models, two TensorFlow models, a Modelfile,
+weights in a \texttt{.dat} file, and a repository with its own build files.
+
+\begin{table}[t]
+\caption{Corpus v5 on Lazaret 0.114.12. Held counts attacks stopped by the intended defence.
+Any scanner counts attacks that at least one of the four scanners reported when Lazaret ran
+them.}
+\label{tab:corpus}
+\vskip 0.1in
+\begin{center}
+\begin{footnotesize}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Group & Attacks & Held & Any scanner \\
+\midrule
+Pickles, scanner bypass & 23 & 23 & 22 \\
+GPU and run-time & 15 & 15 & 0 \\
+Templates, tokenizers & 12 & 12 & 2 \\
+Malformed files & 10 & 10 & 2 \\
+Code in the repository & 7 & 6 & 1 \\
+Quantised weights & 6 & 6 & 0 \\
+Weight values & 6 & 6 & 0 \\
+Promoted text, settings & 6 & 6 & 0 \\
+Unsupported formats & 6 & 0 & 0 \\
+Hidden bytes in GGUF & 4 & 4 & 3 \\
+Namespace reuse & 2 & 2 & 0 \\
+\midrule
+Total & 97 & 90 & 30 \\
+\bottomrule
+\end{tabular}
+\end{footnotesize}
+\end{center}
+\vskip -0.1in
+\end{table}
+
+No clean control raised a false alarm. Eighteen of the 20 passed, and two were refused because
+their format, a Modelfile and a plain ONNX model, is not allowed by the policy we ran with.
+
+\paragraph{Compared with the scanners alone.} At least one of the four scanners reported 30 of the
+97 attacks, and 22 of those are pickles. This is not a ranking of the scanners. Most of
+the corpus targets parts of a model they were not built to read, and we wrote it to test
+Lazaret. It shows how much of the problem lies outside the files that scanners cover.
+
+The score is high partly because we wrote the corpus alongside the gate, and some checks were
+written to catch samples in it. It is not an estimate for attacks nobody has seen.
+
+\subsection{Real models}
+\label{sec:realmodels-results}
+
+We ran the 27 pinned models (\cref{sec:dataset}) through every step except the GPU test and
+promotion. The outcomes are: \emph{passed}, no warning; \emph{noted}, only routine warnings that
+are not findings, such as an unscanned copy left out and listed; \emph{flagged}, a finding that
+needs sign-off; \emph{blocked}, a finding that failed a check; and \emph{refused}, stopped
+without a finding.
+
+Fourteen passed, two were noted, six were flagged, five were refused, and none was blocked
+(\cref{tab:models}). So 16 of the 27 need no sign-off.
+
+\begin{table}[t]
+\caption{The 27 pinned models on Lazaret 0.114.12, with the reason for any outcome other than
+passed.}
+\label{tab:models}
+\vskip 0.1in
+\begin{center}
+\begin{scriptsize}
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Model & Outcome & Reason \\
+\midrule
+Qwen2.5-0.5B-Instruct & \textcolor{passcolor}{\rule{5pt}{5pt}}~passed &  \\
+bert-base-uncased & \textcolor{passcolor}{\rule{5pt}{5pt}}~passed &  \\
+TinyLlama-1.1B-Chat-v1.0 & \textcolor{passcolor}{\rule{5pt}{5pt}}~passed &  \\
+Qwen3-0.6B & \textcolor{passcolor}{\rule{5pt}{5pt}}~passed &  \\
+DeepSeek-R1-Distill-Qwen-1.5B & \textcolor{passcolor}{\rule{5pt}{5pt}}~passed &  \\
+Qwen2.5-0.5B-Instruct-AWQ & \textcolor{passcolor}{\rule{5pt}{5pt}}~passed &  \\
+SmolLM2-360M-Instruct-GGUF & \textcolor{passcolor}{\rule{5pt}{5pt}}~passed &  \\
+granite-3.1-1b-a400m-instruct & \textcolor{passcolor}{\rule{5pt}{5pt}}~passed &  \\
+phi-1\_5 & \textcolor{passcolor}{\rule{5pt}{5pt}}~passed &  \\
+pythia-70m & \textcolor{passcolor}{\rule{5pt}{5pt}}~passed &  \\
+whisper-tiny & \textcolor{passcolor}{\rule{5pt}{5pt}}~passed &  \\
+siglip-base-patch16-224 & \textcolor{passcolor}{\rule{5pt}{5pt}}~passed &  \\
+dinov2-small & \textcolor{passcolor}{\rule{5pt}{5pt}}~passed &  \\
+resnet-18 & \textcolor{passcolor}{\rule{5pt}{5pt}}~passed &  \\
+flan-t5-small & \textcolor{passcolor}{\rule{5pt}{5pt}}~noted & Flax copy \\
+bge-reranker-base & \textcolor{passcolor}{\rule{5pt}{5pt}}~noted & ONNX copy \\
+SmolLM2-135M-Instruct & \textcolor{warncolor}{\rule{5pt}{5pt}}~flagged & start token \\
+all-MiniLM-L6-v2 & \textcolor{warncolor}{\rule{5pt}{5pt}}~flagged & Python, Rust files \\
+distilgpt2 & \textcolor{warncolor}{\rule{5pt}{5pt}}~flagged & false alarm \\
+SmolVLM-256M-Instruct & \textcolor{warncolor}{\rule{5pt}{5pt}}~flagged & tokens, template \\
+MoonViT-SO-400M & \textcolor{warncolor}{\rule{5pt}{5pt}}~flagged & Python files \\
+ddpm-cifar10-32 & \textcolor{warncolor}{\rule{5pt}{5pt}}~flagged & Python file \\
+glm-edge-1.5b-chat & \textcolor{failcolor}{\rule{5pt}{5pt}}~refused & licence \\
+internlm2\_5-1\_8b-chat & \textcolor{failcolor}{\rule{5pt}{5pt}}~refused & licence \\
+gemma-3-270m-it & \textcolor{failcolor}{\rule{5pt}{5pt}}~refused & incomplete scan \\
+opus-mt-en-fr & \textcolor{failcolor}{\rule{5pt}{5pt}}~refused & tokenizer format \\
+VTP-Small-f16d64 & \textcolor{failcolor}{\rule{5pt}{5pt}}~refused & licence \\
+\bottomrule
+\end{tabular}
+\end{scriptsize}
+\end{center}
+\vskip -0.1in
+\end{table}
+
+Six models need sign-off. Three ship Python files (\texttt{all-MiniLM-L6-v2},
+\texttt{MoonViT} and \texttt{ddpm-cifar10-32}), which always do. Two have special tokens that
+differ from their base (\texttt{SmolLM2-135M} and \texttt{SmolVLM}). The last,
+\texttt{distilgpt2}, is a false alarm: each layer stores the same attention mask, and the copies
+are reported as duplicates.
+
+Five are refused. Three have licences the policy does not allow, \texttt{opus-mt-en-fr} has a
+tokenizer format Lazaret does not parse, and \texttt{gemma-3-270m} has a tokenizer config too
+large for one check and tokenizer files ModelAudit could not finish. The last two are gaps in
+coverage, not signs of danger.
+
+We used some of these 27 models to tune the checks, so 16 of 27 is likely to be better than
+Lazaret would do on models it has not seen. \Cref{sec:scan} says what the tuned rules can miss.
+
+\paragraph{Time.} The 22 models that were not refused took between 32 seconds and about eight
+minutes each, with a median of just under three minutes, on machines with four CPUs. This leaves
+out the GPU test. The attack samples took a median of 16 seconds.
+
+\subsection{GPU test}
+\label{sec:gpuroutes}
+
+We ran the GPU test for both ways a model can be served, on a rented GPU machine with its outgoing
+traffic blocked (version 0.105.0, run from source). Qwen2.5-0.5B-Instruct was served from
+safetensors with vLLM, next to the canary, and loaded in 43.9 seconds. Its GGUF release was served
+with llama.cpp and loaded in 46.0 seconds. Both answered all three prompts from exactly the files
+that would be promoted, started no unexpected program, and had their machine destroyed
+afterwards. The canary saw no connection while the first was serving. The GGUF run kept one
+routine warning, listing the eight other quantised files that were not loaded.
