@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.116.0] - 2026-12-25
+
 ### Added
 
 - `gpu_test.digitalocean.size: auto` rents the cheapest NVIDIA Droplet the model fits on, from DigitalOcean's current list. `lazaret plan` shows the machine and its price.
