@@ -7,9 +7,9 @@ from pathlib import Path
 from typing import Any
 
 from lazaret_ml.config import Config, Settings
-from lazaret_ml.guidance import setup_warnings, size
+from lazaret_ml.guidance import missing_keys, setup_warnings, size
 from lazaret_ml.hub.client import HubClient
-from lazaret_ml.overview import destination, gpu_plan, price
+from lazaret_ml.overview import destination, gpu_plan, machine_sizes, price, reuse, sandbox
 from lazaret_ml.runs import RunState, Status
 from lazaret_ml.steps.download import GB, files_to_download, size_refusal
 from lazaret_ml.steps.resolve import resolve_metadata
@@ -23,7 +23,8 @@ def preview(run: RunState, settings: Settings, hub: HubClient, *, plan: bool) ->
         for c in run.step("resolve").checks
     ]
     checks += [
-        {"name": "setup", "status": "warning", "detail": line} for line in setup_warnings(config)
+        {"name": "setup", "status": "warning", "detail": line}
+        for line in setup_warnings(config) + missing_keys(settings)
     ]
     report: dict[str, Any] = {
         "scope": "plan" if plan else "inspect",
@@ -66,7 +67,9 @@ def preview(run: RunState, settings: Settings, hub: HubClient, *, plan: bool) ->
                     else "within download and local disk limits",
                 }
             )
+            offers = machine_sizes(settings)
             report.update(
+                checks_on=sandbox(config, offers),
                 download_bytes=total,
                 download_limit_bytes=int(config.download.max_total_gb * GB),
                 required_local_bytes=ceil(total * config.download.disk_factor),
@@ -88,7 +91,7 @@ def preview(run: RunState, settings: Settings, hub: HubClient, *, plan: bool) ->
                 ],
             )
             if config.gpu_test.provider != "none":
-                gpu = gpu_plan(run, settings, hub)
+                gpu = gpu_plan(run, settings, hub, reuse(offers))
                 found = gpu.quote
                 report["gpu_test"] = {
                     "detail": gpu.detail,
@@ -126,6 +129,8 @@ def render(report: dict[str, Any]) -> str:
             ("Disk needed", size(report["required_local_bytes"])),
             ("Not scanned", f"{len(report['unscanned_files'])} left-out files"),
         ]
+    if "checks_on" in report:
+        rows.append(("Checks on", report["checks_on"]))
     if gpu := report.get("gpu_test"):
         rows.append(("GPU test", gpu["detail"]))
         if gpu["price"]:

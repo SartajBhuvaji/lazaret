@@ -261,12 +261,24 @@ pre { margin: 0; padding: 14px 16px; max-height: 440px; overflow: auto; backgrou
 .dialog .actions button { min-height: 44px; padding: 0 16px; border-radius: 10px; background: none; border: 1px solid var(--line); font-weight: 600; }
 .dialog .danger { color: var(--fail); border-color: currentColor; }
 
+.dialog.plan { width: min(640px, calc(100vw - 32px)); max-width: none; }
+.dialog.plan table { margin: 14px 0; }
+.dialog.plan table.kv th { width: 110px; }
+.plan-notes { margin: 12px 0; padding: 12px 14px 12px 30px; border-radius: 8px; overflow-wrap: anywhere; font-size: 15px; }
+.plan-notes.failed { background: var(--fail-bg); } .plan-notes.warning { background: var(--warn-bg); }
+.rent { display: flex; gap: 12px; align-items: flex-start; margin: 16px 0 20px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; font-weight: 600; cursor: pointer; }
+.rent input { flex: none; width: 20px; height: 20px; margin: 2px 0 0; accent-color: light-dark(#0d4a63, #ffc629); }
+.rent .sub { display: block; font-weight: 400; }
+.dialog .actions .primary { border: 0; background: var(--signal); }
+.doing { margin-top: 10px; min-height: 24px; font-size: 15px; overflow-wrap: anywhere; }
+
 @media (max-width: 1080px) {
   .run { grid-template-columns: minmax(0, 1fr); }
   .decision { position: static; max-height: none; order: -1; }
   .sign { position: static; }
   .fleet a, .fleet .row-flat { grid-template-columns: 124px minmax(0, 1fr) 84px; }
   .fleet .legs, .fleet .why { grid-column: 2 / 4; }
+  .fleet .when { grid-row: 1; grid-column: 3; }
 }
 @media (max-width: 760px) {
   .hero .facts { max-width: 400px; }

@@ -1,11 +1,12 @@
 """Diagnostic safety and rotation independent of the CLI."""
 
 import gzip
+import time
 from pathlib import Path
 
 import pytest
 
-from lazaret_ml import run_log
+from lazaret_ml import notes, run_log
 from lazaret_ml.config import Secrets
 
 
@@ -60,6 +61,28 @@ def test_detail_batches_redact_and_bound_debug_output(
     assert "synthetic-unknown" not in log and "synthetic-signed" not in log
     assert "omitted content" not in log
     assert ("DEBUG sample:" in stderr) is (verbose == 2)
+
+
+def test_a_running_step_says_what_it_is_doing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_log, "NOTE_SECONDS", 0.01)
+    heard: list[notes.Note] = []
+    secret = "hf_" + "a" * 30
+    with (
+        run_log.capture(tmp_path, 0, Secrets(), "request"),
+        notes.listening(heard.append),
+        run_log.phase("scan"),
+    ):
+        notes.note(lambda: f"scanner 2 of 5 {secret}")
+        for _ in range(500):
+            text = (tmp_path / run_log.ACTIVITY_NAME).read_text(encoding="utf-8")
+            if "scanner 2 of 5" in text:
+                break
+            time.sleep(0.01)
+    assert "scanner 2 of 5" in text
+    assert secret not in text
+    assert len(heard) == 1  # the terminal still hears it
 
 
 @pytest.mark.parametrize("terminal", [True, False])

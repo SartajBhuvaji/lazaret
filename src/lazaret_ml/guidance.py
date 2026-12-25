@@ -264,3 +264,23 @@ def setup_warnings(config: Config) -> list[str]:
             "code review"
         )
     return found
+
+
+def missing_keys(settings: Settings) -> list[str]:
+    """Keys this config needs that are not set, and what fails without them."""
+    config, secrets = settings.config, settings.secrets
+    found: list[str] = []
+    droplets = "digitalocean" in (config.sandbox.provider, config.gpu_test.provider)
+    if droplets and not secrets.is_set("DIGITALOCEAN_TOKEN"):
+        found.append("DIGITALOCEAN_TOKEN is not set, so no Droplet can be rented")
+    storage = config.storage
+    if storage.provider == "digitalocean" and storage.trusted_bucket.startswith("s3://"):
+        names = ("SPACES_ACCESS_KEY_ID", "SPACES_SECRET_ACCESS_KEY")
+        absent = [name for name in names if not secrets.is_set(name)]
+        if absent:
+            verb = "is" if len(absent) == 1 else "are"
+            found.append(
+                f"{' and '.join(absent)} {verb} not set, so the model cannot be stored in "
+                f"{storage.trusted_bucket} and promotion will fail"
+            )
+    return found

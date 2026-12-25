@@ -26,3 +26,17 @@ def listening(sink: Callable[[Note], None]) -> Iterator[None]:
         yield
     finally:
         _sink.reset(token)
+
+
+@contextmanager
+def also(sink: Callable[[Note], None]) -> Iterator[None]:
+    """Listen as well as whoever listens already."""
+    outer = _sink.get()
+
+    def both(text: Note) -> None:
+        sink(text)
+        if outer is not None:
+            outer(text)
+
+    with listening(both):
+        yield

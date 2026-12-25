@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 import pytest
 
+from fakes import FakeHub
 from lazaret_ml.config import SECRET_NAMES, load_settings
 from lazaret_ml.runs import Check, Mode, Status, TemplateRecord
 from lazaret_ml.steps.template_check import BASE_DIR
@@ -18,6 +19,7 @@ from lazaret_ml.ui.server import (
     OUTPUT_SUFFIX,
     TOKEN_HEADER,
     UiApp,
+    UiError,
     loopback,
     make_server,
     side_by_side,
@@ -344,8 +346,34 @@ def test_request_starts_the_cli_with_a_fixed_command(config: Path, served: Serve
     assert response.json()["running"] is True
     [command] = served.app.commands  # type: ignore[attr-defined]
     assert command[1:3] == ["-m", "lazaret_ml"]
-    assert command[-6:] == ["request", "org/model", "--revision", "v1", "--json", "--yes"]
+    assert command[-5:] == ["request", "org/model", "--revision", "v1", "--json"]
     assert served.client.get("/api/runs").json()["requests"][0]["model"] == "org/model"
+
+
+@pytest.mark.parametrize("rent", [True, False, "yes", None])
+def test_a_gpu_machine_is_rented_only_on_a_yes(served: Served, rent: object) -> None:
+    assert served.post("/api/requests", {"model": "org/model", "rent_gpu": rent}).status_code == 202
+    [command] = served.app.commands  # type: ignore[attr-defined]
+    assert ("--yes" in command) is (rent is True)
+
+
+def test_plan_shows_the_run_and_starts_nothing(served: Served) -> None:
+    served.app.hub = lambda settings: FakeHub()
+    response = served.post("/api/plan", {"model": "org/model"})
+    assert response.status_code == 200, response.text
+    plan = response.json()
+    assert plan["model"] == "org/model"
+    assert plan["checks_on"] == "this machine (Docker and gVisor)"
+    assert plan["destination"].startswith("s3://bucket/models/org/model/")
+    assert served.app.commands == []  # type: ignore[attr-defined]
+    assert served.client.get("/api/runs").json()["runs"] == []
+
+
+def test_plan_needs_an_approver_and_a_model(config: Path, served: Served) -> None:
+    assert served.post("/api/plan", {"model": "--testing"}).status_code == 400
+    app = make_app(config, approver=None)
+    with pytest.raises(UiError, match="read only"):
+        app.plan({"model": "org/model"})
 
 
 @pytest.mark.parametrize("model", ["", "--testing", "org/model; rm -rf /", "../etc/passwd"])
