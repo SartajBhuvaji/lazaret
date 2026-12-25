@@ -102,6 +102,13 @@ def test_page_script_never_writes_html() -> None:
         assert sink not in script
 
 
+def test_page_script_flattens_nested_elements() -> None:
+    # A list of [name, detail] pairs is two levels deep. Left nested, it shows as
+    # "[object HTMLElement]".
+    script = (Path(__file__).parents[1] / "src/lazaret_ml/ui/static/app.js").read_text("utf-8")
+    assert "of children.flat(Infinity)" in script
+
+
 def test_lists_runs_and_shows_one(config: Path, served: Served) -> None:
     run = saved(config)
     listing = served.client.get("/api/runs").json()
