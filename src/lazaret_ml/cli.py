@@ -15,6 +15,7 @@ import tempfile
 import textwrap
 import webbrowser
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from functools import partial
@@ -24,7 +25,7 @@ from typing import Annotated, Any, Literal, NoReturn, cast
 
 import typer
 
-from lazaret_ml import __version__, decisions, guidance, overview, run_log
+from lazaret_ml import __version__, cancel, decisions, guidance, overview, run_log
 from lazaret_ml import findings as identities
 from lazaret_ml.checkpoints import Checkpoints
 from lazaret_ml.config import (
@@ -372,6 +373,7 @@ def request(
                 store.path(run.run_id).parent, ctx.obj.verbose, settings.secrets, "request"
             )
         )
+        watch = ctx.with_resource(cancel.watch(store.path(run.run_id).parent))
         store.save(run)
     except (SourceError, RunStateError, ValueError) as exc:
         _fail(str(exc), json_out)
@@ -393,19 +395,25 @@ def request(
     run_dir = store.path(run.run_id).parent
     quarantine = run_dir / "quarantine"
     try:
-        with progress.step("resolve", lambda: run.step("resolve")), run_log.phase("resolve"):
+        with (
+            progress.step("resolve", lambda: run.step("resolve")),
+            run_log.phase("resolve"),
+            cancel.allowed(),
+        ):
             run_resolve(run, settings.config, settings.secrets, hub)
         _log_step(run, "resolve")
         identities.assign_all(run, quarantine, settings.config)
         store.save(run)
         if run.stopped is None and run.source.commit is not None and not json_out:
-            gpu = _show_overview(run, settings, hub)
-            if asks and not yes and not typer.confirm("Start this run?", default=False, err=True):
+            with cancel.allowed():
+                gpu = _show_overview(run, settings, hub)
+                start = not asks or yes or typer.confirm("Start this run?", default=False, err=True)
+                if start and gpu.quote is not None:
+                    renter.ask(gpu.quote)
+            if not start:
                 run.stopped = "not started: the answer to the plan was no"
                 typer.echo("Not started. Nothing was downloaded or rented.", err=True)
                 raise typer.Exit(EXIT_REFUSED)
-            if gpu.quote is not None:
-                renter.ask(gpu.quote)
         sandbox = _sandbox(settings)
         checkpoints = (
             Checkpoints(store.root / ".checkpoints", checkpoint_mib * 1024**2)
@@ -456,17 +464,28 @@ def request(
         for name, step in zip(names, steps, strict=True):
             if run.rejected is not None:  # a reviewer rejected it while it ran: stop
                 break
+            watch.check(last=name == "promote")
             if name == "sandbox-close":
                 with run_log.phase(name):
                     step()
             else:
                 if run.stopped is not None:
                     progress.shown = False  # the steps left return at once; the report says why
-                with progress.step(name, partial(run.step, name)), run_log.phase(name):
+                # Signing and storing is not cut short: half a promotion helps nobody.
+                stoppable = nullcontext() if name == "promote" else cancel.allowed()
+                with progress.step(name, partial(run.step, name)), run_log.phase(name), stoppable:
                     step()
                 _log_step(run, name)
             identities.assign_all(run, quarantine, settings.config)
             store.save(run)
+    except BaseException:
+        # A prompt turns the interruption into its own exception, so ask who cancelled.
+        if watch.by is None:
+            raise
+        run.stopped = f"{cancel.PREFIX}{watch.by}"
+        for item in run.steps:
+            if item.status is Status.RUNNING:
+                item.status = Status.PENDING
     finally:
         store.save(run)
         close = getattr(hub, "close", None)
@@ -474,6 +493,9 @@ def request(
             close()
         _close_sandbox(sandbox)
 
+    if cancel.was_cancelled(run):
+        _clear_cancelled(run, quarantine)
+        store.save(run)
     renter.explain()
     if not json_out:
         typer.echo(f"Took {progress.elapsed()}\n", err=True)
@@ -481,6 +503,18 @@ def request(
     if not json_out and settings.config.sandbox.provider == "local":
         typer.echo(LOCAL_SANDBOX_NOTE, err=True)
     _exit_for(found, strict)
+
+
+def _clear_cancelled(run: RunState, quarantine: Path) -> None:
+    """Delete a cancelled run's downloaded files, and say what could not be cleaned up."""
+    left = cancel.leftovers()
+    try:
+        if quarantine.exists():
+            shutil.rmtree(quarantine)
+    except OSError as exc:
+        left.append(f"cannot delete {quarantine}: {type(exc).__name__}")
+    if left:
+        run.stopped = f"{run.stopped}, but not all of it was cleaned up: {'; '.join(left)}"
 
 
 def _interactive() -> bool:
@@ -1129,6 +1163,31 @@ def reject(
     except (DecisionError, RunStateError) as exc:
         _fail(str(exc), json_out)
     _report(ctx, run, settings, json_out)
+
+
+@app.command("cancel", rich_help_panel=FOLLOW)
+def cancel_run(
+    ctx: typer.Context, run_id: RunArgument, by: ByOption = None, json_out: JsonOption = False
+) -> None:
+    """Cancel a run that is still working, from another terminal.
+
+    The run stops, deletes the machines it rented and the files it downloaded, and keeps its
+    record. A cancelled run cannot be resumed or promoted."""
+    settings = _settings(ctx, json_out)
+    who = by or os.environ.get(APPROVER_VARIABLE)
+    if not (who or "").strip():
+        _fail(f"say who you are with --by or {APPROVER_VARIABLE}", json_out)
+    try:
+        store = _store(settings)
+        run = cancel.request(store, guidance.find_run(store, run_id), who)
+    except (cancel.CancelError, RunStateError) as exc:
+        _fail(str(exc), json_out)
+    if json_out:
+        _print_json({"run_id": run.run_id, "cancelling": True})
+        return
+    typer.echo(f"Cancelling {run.run_id}. Rented machines and downloaded files are deleted now.")
+    ref = guidance.short_id(run.run_id)
+    typer.echo(f"See when it is done: {ctx.obj.program} status {ref}")
 
 
 @app.command("rehearse-vsa", rich_help_panel=CONSUME)

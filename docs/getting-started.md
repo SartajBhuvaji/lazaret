@@ -185,6 +185,10 @@ environment it was started in.
 Naming a model shows its plan first: the machines, their price and where the result goes.
 Nothing starts until you press **Start run**, and a GPU machine is rented only if you tick it.
 
+**Cancel run** stops a run that is still working and deletes the machines it rented and the
+files it downloaded. Its record stays, but it can't be resumed. `lazaret cancel <run>` does the
+same from a terminal. A run that is already being signed and stored can't be cancelled.
+
 - It listens on a loopback address only and checks the Host header. Anyone who can open
   the page acts as the `--by` person, so do not forward the port.
 - Each change needs a token the server makes at start, so other sites cannot act through

@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, Protocol
 
-from lazaret_ml import run_log
+from lazaret_ml import cancel, run_log
 from lazaret_ml.gpu import device_evidence
 from lazaret_ml.gpu.provisioning import GpuCapacityUnavailable
 from lazaret_ml.notes import note
@@ -415,6 +415,9 @@ class RemoteHost:
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 proc.kill()
                 raise GpuSetupError(f"upload failed: {type(exc).__name__}") from None
+            except BaseException:  # cancelled
+                proc.kill()
+                raise
             if proc.returncode != 0:
                 errors.seek(0)
                 tail = errors.read().decode(errors="replace")[-300:]
@@ -1302,7 +1305,10 @@ def rented(
     after_boot: Callable[[str], None] | None = None,
     isolated_ssh: bool = False,
 ) -> Iterator[RemoteHost]:
-    """A fresh machine, destroyed on the way out whatever happens inside."""
+    """A fresh machine, destroyed on the way out whatever happens inside.
+
+    Enter and leave it inside ``cancel.held()``: a cancel must not land between asking for
+    the machine and knowing its id, or while it is deleted. Only the waits allow one."""
     started = time.monotonic()
     session.teardown = "no machine was created"
     with tempfile.TemporaryDirectory(prefix="lazaret-ssh-") as folder:
@@ -1324,9 +1330,10 @@ def rented(
                 raise GpuSetupError(f"cannot create the machine: {_reason(exc)}") from None
             session.teardown = f"machine {machine_id}"
             note("waiting for the machine to start")
-            address = _wait_address(machines, machine_id, 900, sleep)
-            host = RemoteHost(address, machines.ssh_user, keys, run, isolated_ssh=isolated_ssh)
-            host.wait_ready(1200, sleep)
+            with cancel.allowed():
+                address = _wait_address(machines, machine_id, 900, sleep)
+                host = RemoteHost(address, machines.ssh_user, keys, run, isolated_ssh=isolated_ssh)
+                host.wait_ready(1200, sleep)
             if after_boot is not None:
                 after_boot(machine_id)
             yield host
@@ -1343,6 +1350,7 @@ def rented(
                         f"machine {machine_id} may still be running: {_reason(exc)}; "
                         "destroy it by hand"
                     )
+                    cancel.leftover(session.teardown)
 
 
 def _wait_address(

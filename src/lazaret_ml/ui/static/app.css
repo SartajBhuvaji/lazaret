@@ -57,6 +57,8 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .hero .crumb { font-size: 15px; margin-bottom: 10px; }
 .hero .crumb a { color: inherit; }
 .hero .says { margin-top: 12px; font-size: 19px; }
+#cancel-run { margin-top: 14px; color: inherit; border-color: currentColor; }
+#cancel-run:disabled { opacity: .6; }
 .hero .facts { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 10px; font-size: 14px; }
 .land { position: absolute; right: 0; bottom: -1px; width: min(62%, 860px); height: 92%; }
 .sun { fill: light-dark(#ffdc7c, #dfeaf0); }

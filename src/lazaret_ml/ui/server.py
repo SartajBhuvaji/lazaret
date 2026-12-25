@@ -40,7 +40,7 @@ from importlib.resources import files as package_files
 from pathlib import Path
 from typing import Any
 
-from lazaret_ml import decisions, guidance, run_log, run_report
+from lazaret_ml import cancel, decisions, guidance, run_log, run_report
 from lazaret_ml.approver_keys import KEY_ENV
 from lazaret_ml.config import ConfigError, Settings, load_settings
 from lazaret_ml.gpu import agent_probe, device_evidence
@@ -265,6 +265,12 @@ class UiApp:
         busy = run_log.activity(folder)
         problem = guidance.decision_problem(store, run_id)
         kind, headline = state(run, report["blockers"], busy)
+        can_cancel = cancel.problem(folder) is None
+        report["cancelling"] = can_cancel and cancel.requested(folder) is not None
+        report["can_cancel"] = can_cancel and not report["cancelling"]
+        report["cancelled"] = cancel.was_cancelled(run)
+        if report["cancelling"]:
+            headline = "Cancelling: deleting rented machines and downloaded files"
         for shown, step in zip(report["steps"], run.steps, strict=True):
             shown["status"] = shown_status(step, busy)
             for row, check in zip(shown["checks"], step.checks, strict=True):
@@ -366,6 +372,18 @@ class UiApp:
             self.requests.append(item)
         return item.summary()
 
+    def cancel(self, run_id: str) -> dict[str, Any]:
+        if not self.approver:
+            raise UiError(
+                HTTPStatus.FORBIDDEN,
+                "read only: start `lazaret ui` with --by or LAZARET_APPROVER to cancel runs",
+            )
+        try:
+            cancel.request(self.store(), run_id, self.approver)
+        except cancel.CancelError as exc:
+            raise UiError(HTTPStatus.CONFLICT, str(exc)) from exc
+        return self.run(run_id)
+
     def decide(self, run_id: str, action: str, body: dict[str, Any]) -> dict[str, Any]:
         if not self.approver:
             raise UiError(
@@ -431,6 +449,8 @@ def state(
     running = [s for s in run.steps if s.status is Status.RUNNING]
     if running:
         return "running", f"Running: {STEP_NAMES[running[0].id].lower()}"
+    if cancel.was_cancelled(run):
+        return "cancelled", f"C{(run.stopped or '')[1:]}"
     if run.stopped is not None:
         return "failed", f"Stopped: {run.stopped}"
     failed = any(
@@ -647,11 +667,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = self._checked_body()
             path = self.path.split("?", 1)[0]
-            match = re.fullmatch(r"/api/runs/([^/]+)/(approve|reject)", path)
+            match = re.fullmatch(r"/api/runs/([^/]+)/(approve|reject|cancel)", path)
             if path == "/api/plan":
                 self._json(HTTPStatus.OK, self.app.plan(body))
             elif path == "/api/requests":
                 self._json(HTTPStatus.ACCEPTED, self.app.request(body))
+            elif match and match[2] == "cancel":
+                self._json(HTTPStatus.ACCEPTED, self.app.cancel(match[1]))
             elif match:
                 self._json(HTTPStatus.OK, self.app.decide(match[1], match[2], body))
             else:

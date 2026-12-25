@@ -425,6 +425,10 @@ class DockerSandbox:
             except subprocess.TimeoutExpired:
                 self._run([self._docker, "kill", name], DOCKER_TIMEOUT)
                 done = None
+            except BaseException:
+                # Cancelled: the container outlives the docker command that started it.
+                self._run([self._docker, "rm", "-f", name], DOCKER_TIMEOUT)
+                raise
             finally:
                 report = monitor.stop()
                 monitor = None

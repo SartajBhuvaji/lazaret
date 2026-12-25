@@ -63,6 +63,7 @@ from secrets import randbelow
 from typing import Any
 from urllib.parse import quote
 
+from lazaret_ml import cancel
 from lazaret_ml.config import AUTO, Config, GpuTestConfig, Secrets
 from lazaret_ml.formats import headers
 from lazaret_ml.formats.architecture import MAX_CONFIG
@@ -389,15 +390,19 @@ def run_gpu_test(
                 if job.restrict_node_egress
                 else None
             )
-            with rented(
-                provider,
-                name,
-                gpu.max_minutes,
-                session,
-                script=script,
-                after_boot=after_boot,
-                isolated_ssh=True,
-            ) as host:
+            with (
+                cancel.held(),
+                rented(
+                    provider,
+                    name,
+                    gpu.max_minutes,
+                    session,
+                    script=script,
+                    after_boot=after_boot,
+                    isolated_ssh=True,
+                ) as host,
+                cancel.allowed(),
+            ):
                 run_session(host, files, job, session)
     except GpuCapacityUnavailable as exc:
         detail = str(exc)

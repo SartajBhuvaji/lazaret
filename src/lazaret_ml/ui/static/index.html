@@ -70,6 +70,11 @@
   <div id="plan-body"></div>
   <div class="actions"><button type="button" id="plan-cancel">Cancel</button><button type="button" id="plan-start" class="primary">Start run</button></div>
 </dialog>
+<dialog id="cancel-dialog" class="dialog" aria-labelledby="cancel-title">
+  <h2 id="cancel-title">Cancel this run?</h2>
+  <p>It stops now. The machines it rented and the files it downloaded are deleted, and its record is kept. It can't be resumed.</p>
+  <div class="actions"><button type="button" id="cancel-keep">Keep running</button><button type="button" id="cancel-confirm" class="danger">Cancel run</button></div>
+</dialog>
 <dialog id="reject-dialog" class="dialog" aria-labelledby="reject-title">
   <h2 id="reject-title">Reject this model?</h2>
   <p>This run can never be promoted afterwards, and a rejection can't be undone.</p>

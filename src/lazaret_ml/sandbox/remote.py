@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import IO, Any
 
 import lazaret_ml
+from lazaret_ml import cancel
 from lazaret_ml.config import SandboxConfig, Secrets
 from lazaret_ml.gpu.machine import (
     GpuSetupError,
@@ -186,21 +187,23 @@ class RemoteSandbox:
                 factory = sandbox_machines
             machines = factory(self.config, self.secrets)
             trace = (package_files("lazaret_ml") / "data" / TRACE_CONFIG).read_text("utf-8")
-            if self.log_path is not None:
-                machines, name = self._stack.enter_context(
-                    recovery.track(self.log_path.parent / recovery.DIRECTORY, machines, self.config)
+            with cancel.held():
+                if self.log_path is not None:
+                    folder = self.log_path.parent / recovery.DIRECTORY
+                    machines, name = self._stack.enter_context(
+                        recovery.track(folder, machines, self.config)
+                    )
+                else:
+                    name = f"lazaret-sandbox-{secrets.token_hex(16)}"
+                host = self._stack.enter_context(
+                    self._renter(
+                        machines,
+                        name,
+                        self.config.max_minutes,
+                        self.session,
+                        script=boot_script(self.config.max_minutes, trace),
+                    )
                 )
-            else:
-                name = f"lazaret-sandbox-{secrets.token_hex(16)}"
-            host = self._stack.enter_context(
-                self._renter(
-                    machines,
-                    name,
-                    self.config.max_minutes,
-                    self.session,
-                    script=boot_script(self.config.max_minutes, trace),
-                )
-            )
             self._install(host)
             self._host = host
             note("pulling the sandbox image")
@@ -209,7 +212,8 @@ class RemoteSandbox:
         except (GpuSetupError, SandboxSetupError) as exc:
             self._failed = f"remote sandbox: {exc}"
             self._host = None
-            self._stack.close()
+            with cancel.held():
+                self._stack.close()
             raise SandboxSetupError(self._failed) from None
 
     def _install(self, host: RemoteHost) -> None:
@@ -271,9 +275,10 @@ class RemoteSandbox:
         """Destroy the machine. Returns a warning when it may still be running."""
         if self._closed:
             return None
-        self._closed = True
-        self._host = None
-        self._stack.close()
+        with cancel.held():
+            self._closed = True
+            self._host = None
+            self._stack.close()
         if self.session.teardown in (None, "no machine was created"):
             return None
         self._log()
