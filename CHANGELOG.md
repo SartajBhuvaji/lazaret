@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.119.0] - 2026-12-25
+
 ### Added
 
 - **Cancel run** in the web UI, and `lazaret cancel <run>`. The run stops within seconds, deletes the machines it rented and the files it downloaded, and keeps its record. A cancel waits while a machine is being created or deleted, and is refused once signing has started.
