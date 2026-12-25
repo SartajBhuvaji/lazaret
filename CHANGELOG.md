@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.114.14] - 2026-12-25
+
 ### Changed
 
 - `docs/evaluation.md` shows the 0.114.12 benchmark results without the comparison to 0.114.0.
