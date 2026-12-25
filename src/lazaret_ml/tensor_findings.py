@@ -38,6 +38,13 @@ SCALE_PRODUCT_LIMIT = 1e6
 # See worker/divergence.py for what real copies measure.
 WINDOW = 256
 COPY_COSINE = 0.3
+# Text in place of float weights. A short tensor counts when all of it is printable ASCII
+# (past trailing zero bytes), a long one when it has a printable run of TEXT_RUN bytes. In
+# random bytes these have odds of about 1 in 10^7 a tensor and 1 in 10^27 a position. A
+# ramp or a repeated value can be printable too, but its high bytes hardly change, while
+# text varies at every byte of a value (see _varied in worker/anomalies.py).
+MIN_TEXT = 16
+TEXT_RUN = 64
 WHOLE_BLOCKS = "one scale for each complete block"
 SEAMS = ("rows are not complete blocks", "one scale per block is missing", "no global scale")
 
@@ -56,6 +63,7 @@ Code = Literal[
     "scale_product",
     "quant_twin",
     "divergence",
+    "readable_text",
 ]
 # Bytes that no reader decodes, or that decode to no number. Everything else is a warning.
 FAILS = frozenset({"nonfinite", "zero_scale", "block_seam"})
@@ -137,6 +145,8 @@ class TensorFinding(Location):
                 and self.threshold == COPY_COSINE
                 and self.peer != Location(path=self.path, tensor=self.tensor)
             )
+        elif self.code == "readable_text":
+            valid = numeric and float(value) >= MIN_TEXT and self.threshold == MIN_TEXT
         elif self.code == "quant_twin":
             valid = (
                 value == "full precision"
@@ -186,6 +196,8 @@ class TensorFinding(Location):
                 f"differs from its copy {self.peer.label()}: {WINDOW} values in a row have a "
                 f"cosine similarity of {float(value):.2f} (at least {COPY_COSINE} expected)"
             )
+        elif self.code == "readable_text":
+            text = f"{float(value):.0f} bytes in a row are readable text, not weights"
         elif self.code == "quant_twin" and self.peer:
             text = f"full precision copy beside the quantized {self.peer.label()}"
         elif self.peer:

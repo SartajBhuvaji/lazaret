@@ -144,7 +144,7 @@ def test_a_full_precision_copy_is_a_warning(tmp_path: Path, name: str, found: bo
         W: ("U8", [4, 8], bytes(32)),
         W + "_scale": ("F8_E4M3", [4, 1], bytes([ONE]) * 4),
         W + "_scale_2": f32(1),
-        name: ("BF16", [4, 16], MARKER.ljust(128, b"\0")),
+        name: ("BF16", [4, 16], b"".join(bytes([4 * i, 0x3C]) for i in range(64))),
     }
     result = scan(tmp_path, tensors)
     assert codes(result) == ([("quant_twin", "warning", name)] if found else [])
@@ -153,7 +153,10 @@ def test_a_full_precision_copy_is_a_warning(tmp_path: Path, name: str, found: bo
 def test_a_bare_weight_and_its_original(tmp_path: Path) -> None:
     tensors = nvfp4(bytes(32), bytes([ONE]) * 4, 4, 1)
     tensors["w_orig.weight"] = ("BF16", [4, 16], (MARKER * 6).ljust(128, b"\0"))
-    assert codes(scan(tmp_path, tensors)) == [("quant_twin", "warning", "w_orig.weight")]
+    assert codes(scan(tmp_path, tensors)) == [
+        ("quant_twin", "warning", "w_orig.weight"),
+        ("readable_text", "warning", "w_orig.weight"),
+    ]
 
 
 def test_compressed_tensors_names_divide_by_the_global_scale(tmp_path: Path) -> None:
