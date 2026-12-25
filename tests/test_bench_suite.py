@@ -84,15 +84,19 @@ def test_attacks_and_good_models_are_scored_apart() -> None:
     assert "Attacks not stopped as intended: b." in report
 
 
-def test_the_committed_benchmark_agrees_with_itself() -> None:
+LATEST = "benchmark-v5-0.114.12.json"
+
+
+@pytest.mark.parametrize("name", ["benchmark-v5.json", LATEST])
+def test_the_committed_benchmark_agrees_with_itself(name: str) -> None:
     root = Path(__file__).resolve().parents[1] / "docs"
-    data = json.loads((root / "results/benchmark-v5.json").read_text(encoding="utf-8"))
+    data = json.loads((root / "results" / name).read_text(encoding="utf-8"))
     assert harness.check_summary(data["corpus"]) == []
     assert data["scores"] == suite.scores(data["corpus"], data["clean"])
     assert [m["model"] for m in data["clean"]["models"]] == [name for name, _ in suite.model_refs()]
     # The page shows what `bench report --all` prints from this file.
     page = (root / "evaluation.md").read_text(encoding="utf-8")
-    assert suite.markdown(data).strip() in page
+    assert (suite.markdown(data).strip() in page) == (name == LATEST)
 
 
 def test_report_without_models_says_so() -> None:
