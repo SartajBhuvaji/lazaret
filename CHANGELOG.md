@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.115.0] - 2026-12-25
+
 ### Added
 
 - `refused-files` check in resolve. When a model is refused for its file formats, the files behind the refusal are read for hostile content: disguised pickles, build files that run a download, Modelfile prompts that name key files, TensorFlow graphs that read files or call Python, and configs that point at a file with the wrong contents.
