@@ -84,10 +84,10 @@ def test_attacks_and_good_models_are_scored_apart() -> None:
     assert "Attacks not stopped as intended: b." in report
 
 
-LATEST = "benchmark-v5-0.114.12.json"
+LATEST = "benchmark-v6-0.115.1.json"
 
 
-@pytest.mark.parametrize("name", ["benchmark-v5.json", LATEST])
+@pytest.mark.parametrize("name", ["benchmark-v5.json", "benchmark-v5-0.114.12.json", LATEST])
 def test_the_committed_benchmark_agrees_with_itself(name: str) -> None:
     root = Path(__file__).resolve().parents[1] / "docs"
     data = json.loads((root / "results" / name).read_text(encoding="utf-8"))
