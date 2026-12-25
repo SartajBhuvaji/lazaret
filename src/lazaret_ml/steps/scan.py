@@ -72,7 +72,7 @@ from lazaret_ml.steps.resolve import (
     TRAINING_ARGS_KIND,
     TRAINING_LOG_KIND,
 )
-from lazaret_ml.steps.scanners import MAX_FINDINGS, SCANNERS, Finding, Scanner, ScanReport
+from lazaret_ml.steps.scanners import MAX_FINDINGS, SCANNERS, Finding, Level, Scanner, ScanReport
 from lazaret_ml.tensor_findings import TensorFinding
 from lazaret_ml.trust import provenance
 
@@ -1052,7 +1052,8 @@ def _accept_onnx_gaps(
     runtime_ops: set[str],
     external_data: Collection[str] = (),
 ) -> None:
-    """Turn ModelAudit's known gaps on kept ONNX models into warnings that need sign-off.
+    """Accept ModelAudit's known gaps on kept ONNX models, as warnings that need sign-off
+    or, for external data alone, as a note.
 
     ModelAudit cannot finish three kinds of real ONNX model: one over its whole-file read
     limit (``size``), one the onnx checker refuses because it uses an op only onnxruntime
@@ -1060,6 +1061,10 @@ def _accept_onnx_gaps(
     (``external``). The last two are accepted only where Lazaret's own parser found such an
     op, or external data, in that model; any other gap, or any finding, still fails.
     Lazaret's parser has read every such model in full (the headers check).
+
+    ModelAudit skips the checker on every model with external data, so a warning there would
+    say nothing about the model. Lazaret's parser has checked the ops, tensors and external
+    ranges, and step 7 loads the rebuilt model in onnxruntime.
     """
     for path, gaps in report.gaps.items():
         if (
@@ -1081,8 +1086,9 @@ def _accept_onnx_gaps(
             why.append("it does not run the onnx checker on a model with external data")
         del report.partial[path]
         report.scanned.add(path)
+        level: Level = "info" if gaps == {"external"} else "warn"
         report.findings.append(
-            Finding(report.scanner, "warn", path, "scan incomplete: " + "; ".join(why))
+            Finding(report.scanner, level, path, "scan incomplete: " + "; ".join(why))
         )
 
 

@@ -398,11 +398,13 @@ at the opset the model imports, from a table built from the pinned `onnx` packag
 onnxruntime defines in the standard domain (`SimplifiedLayerNormalization`, which its
 exporters write), are a warning that needs sign-off. Any other unknown op fails.
 
-ModelAudit cannot finish three kinds of real ONNX model, and these gaps are a warning that
+ModelAudit cannot finish two kinds of real ONNX model, and these gaps are a warning that
 needs sign-off instead of a failure: a model over its 512 MiB whole-file read limit (its
-byte and string detectors do not run), a model the onnx checker refuses because it uses
-ops only onnxruntime defines, when Lazaret's parser found such ops in it, and a model with
-external data, on which ModelAudit never runs the onnx checker. Any other
+byte and string detectors do not run), and a model the onnx checker refuses because it uses
+ops only onnxruntime defines, when Lazaret's parser found such ops in it. ModelAudit also never
+runs the onnx checker on a model with external data. That is only a note, since it happens on
+every such model: Lazaret's parser has checked its ops and tensors, and the rebuilt model is
+loaded in onnxruntime. Any other
 incomplete ModelAudit scan of a kept model fails.
 
 Step 5 compares each kept ONNX graph separately against the pinned base's

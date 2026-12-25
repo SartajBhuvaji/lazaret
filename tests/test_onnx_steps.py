@@ -631,12 +631,19 @@ EXTERNAL_CHECKS = [
 ]
 
 
-def test_modelaudit_external_data_gap_is_a_warning(tmp_path: Path) -> None:
+def test_modelaudit_external_data_gap_is_a_note(tmp_path: Path) -> None:
     output = audit(EXTERNAL_CHECKS, ["onnx_schema_validation_failed"])
     checks = scanned(scan_onnx(tmp_path, output, external=True))
-    assert checks["modelaudit"][0] is Status.WARNING, checks
-    assert "does not run the onnx checker on a model with external" in checks["modelaudit"][1]
+    assert checks["modelaudit"][0] is Status.PASSED, checks
+    assert "nothing found; 1 note(s)" in checks["modelaudit"][1]
     assert checks["coverage"][0] is Status.PASSED, checks
+
+
+def test_modelaudit_size_gap_with_external_data_is_still_a_warning(tmp_path: Path) -> None:
+    reasons = ["onnx_raw_detection_analysis_incomplete", "onnx_schema_validation_failed"]
+    output = audit([SIZE_CHECKS[0], *EXTERNAL_CHECKS], reasons)
+    checks = scanned(scan_onnx(tmp_path, output, external=True))
+    assert checks["modelaudit"][0] is Status.WARNING, checks
 
 
 def test_modelaudit_external_data_gap_needs_external_data(tmp_path: Path) -> None:
