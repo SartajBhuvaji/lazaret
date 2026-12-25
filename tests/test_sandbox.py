@@ -6,7 +6,7 @@ import stat
 import subprocess
 import sys
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import ClassVar
 
@@ -81,7 +81,7 @@ PROXY_LOG = (
 
 
 class FakeDocker:
-    def __init__(self, overrides: dict[str, Completed | Exception] | None = None) -> None:
+    def __init__(self, overrides: Mapping[str, Completed | BaseException] | None = None) -> None:
         self.calls: list[list[str]] = []
         self.overrides = overrides or {}
 
@@ -91,7 +91,7 @@ class FakeDocker:
         key = argv[1]
         if key in self.overrides:
             override = self.overrides[key]
-            if isinstance(override, Exception):
+            if isinstance(override, BaseException):
                 raise override
             return override
         if key == "info":
@@ -649,3 +649,11 @@ def test_clear_exec_bits_failure_is_a_setup_error(
     monkeypatch.setattr(stat, "S_IMODE", lambda mode: 0o755)
     with pytest.raises(SandboxSetupError, match="exec bits"):
         clear_exec_bits(tmp_path)
+
+
+def test_an_interrupted_run_removes_its_container(tmp_path: Path) -> None:
+    docker = FakeDocker({"run": KeyboardInterrupt()})
+    with pytest.raises(KeyboardInterrupt):
+        sandbox(docker).run_task({"task": "x"}, tmp_path, False)
+    name = next(a for a in docker.find("run") if a.startswith("--name=")).removeprefix("--name=")
+    assert ["rm", "-f", name] in [c[1:] for c in docker.calls]

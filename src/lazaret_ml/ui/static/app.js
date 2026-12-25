@@ -11,11 +11,11 @@ const STATES = {
   review: ["Needs review", "warning"], running: ["Running", "running"], waiting: ["Waiting", ""],
   ready: ["Ready to promote", "passed"], promoted: ["Promoted", "passed"], failed: ["Failed", "failed"],
   rejected: ["Rejected", "failed"], testing: ["Testing", ""], blocked: ["Blocked", "failed"],
-  interrupted: ["Interrupted", "failed"],
+  interrupted: ["Interrupted", "failed"], cancelled: ["Cancelled", ""],
 };
 const FILTERS = [
   ["All", null], ["Needs review", ["review"]], ["In progress", ["running", "waiting"]],
-  ["Ready", ["ready", "promoted"]], ["Not promotable", ["failed", "rejected", "testing", "blocked", "interrupted"]],
+  ["Ready", ["ready", "promoted"]], ["Not promotable", ["failed", "rejected", "testing", "blocked", "interrupted", "cancelled"]],
 ];
 const ABOUT = {
   resolve: "Pins the exact commit, then checks its author, license, formats and any Python code. Nothing is downloaded yet.",
@@ -368,7 +368,8 @@ function renderHero(data) {
       el("span", {}, "Commit ", el("span", { class: "mono", title: data.source.commit, text: short(data.source.commit) })),
       el("span", {}, "Run ", el("span", { class: "mono", text: data.run_id.slice(-8), title: data.run_id })),
       el("span", { text: `Started ${ago(data.created_at)}` }), times),
-    data.activity?.alive ? el("p", { id: "doing", class: "doing", "aria-live": "off" }) : "");
+    data.activity?.alive ? el("p", { id: "doing", class: "doing", "aria-live": "off" }) : "",
+    data.approver && (data.can_cancel || data.cancelling) ? el("button", { type: "button", id: "cancel-run", class: "plain", disabled: data.cancelling, text: data.cancelling ? "Cancelling..." : "Cancel run", onclick: () => askCancel(data) }) : "");
   tick();
 }
 
@@ -706,20 +707,24 @@ function decisionView(data) {
     card.append(el("h2", { text: "In the trusted bucket" }), el("p", { class: "mono", text: data.promoted.location }), next);
     return card;
   }
-  const title = data.activity?.alive ? "Checks are still running" : data.state === "interrupted" ? "This run was interrupted"
+  const title = data.cancelling ? "Cancelling this run" : data.cancelled ? "This run was cancelled" : data.activity?.alive ? "Checks are still running" : data.state === "interrupted" ? "This run was interrupted"
     : failed.length || data.stopped ? "This model can't be promoted" : data.mode === "testing" ? "Testing runs are never promoted" : data.promotable ? "Ready to promote"
       : data.warnings.length && !signedOff ? `${many(data.review.warnings - data.review.signed_off, "warning")} to review` : "Not ready yet";
   card.append(el("h2", { text: title }));
   if (failed.length) {
     card.append(el("ul", { class: "blockers" }, failed.map(([step, c]) => el("li", {},
       el("button", { type: "button", class: "link", onclick: () => openStep(step, c.name), text: `${step}/${c.name}` }), ` ${c.detail.length > 140 ? `${c.detail.slice(0, 140)}...` : c.detail}`))));
-  } else if (data.stopped) card.append(el("p", { text: data.stopped }));
+  } else if (data.stopped && data.stopped.slice(1) !== data.headline.slice(1)) card.append(el("p", { text: data.stopped }));
 
   // Nobody can decide on a run whose state can't be authenticated: say it before they try.
   if (data.decision_problem) {
     if (!failed.length && !data.stopped) card.append(warningList(data, true));
     card.append(next);
-    if (failed.length || data.stopped) card.append(el("p", { class: "sub", text: `It can't be approved or rejected either: ${data.decision_problem}.` }));
+    if (!data.cancelled && (failed.length || data.stopped)) card.append(el("p", { class: "sub", text: `It can't be approved or rejected either: ${data.decision_problem}.` }));
+    return card;
+  }
+  if (data.cancelling || data.cancelled) {
+    card.append(next);
     return card;
   }
   // The checks that were cut off never ran, so signing off the others leads nowhere.
@@ -784,6 +789,22 @@ function askReject(data) {
   $("reject-reason").textContent = view.reason;
   $("reject-cancel").onclick = () => dialog.close();
   $("reject-confirm").onclick = () => { dialog.close(); decide(data, "reject"); };
+  dialog.showModal();
+}
+
+function askCancel(data) {
+  const dialog = $("cancel-dialog");
+  $("cancel-keep").onclick = () => dialog.close();
+  $("cancel-confirm").onclick = async () => {
+    dialog.close();
+    try {
+      await api(`/api/runs/${encodeURIComponent(data.run_id)}/cancel`, {});
+      view.seen = null;
+      refresh();
+    } catch (error) {
+      flash(error.message);
+    }
+  };
   dialog.showModal();
 }
 

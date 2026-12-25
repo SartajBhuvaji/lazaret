@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from lazaret_ml import decisions, run_log
+from lazaret_ml import cancel, decisions, run_log
 from lazaret_ml.config import Config, Settings
 from lazaret_ml.runs import (
     STATE_KEY_NAME,
@@ -216,6 +216,8 @@ def next_steps(
             )
             return [NextStep(first, f"{program} gpu-test {ref}")]
         return []
+    if cancel.was_cancelled(run):
+        return [NextStep("A cancelled run cannot be resumed. Start again", again)]
     # Failed or stopped: a setup problem can be fixed and run again, a finding cannot.
     failed = [check for _, check in failures(run)]
     steps = [NextStep("Read what failed", f"{program} checks {ref} --status failed")]
