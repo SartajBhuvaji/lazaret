@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- On DigitalOcean Spaces, retrying a promotion whose last upload landed without a reply now finishes, and a second promotion of the same commit says it is already promoted. Both stopped on a missing SHA-256 checksum, which Spaces does not return.
+
 ## [0.118.0] - 2026-12-25
 
 ### Added

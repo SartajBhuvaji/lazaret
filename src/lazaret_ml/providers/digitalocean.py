@@ -172,6 +172,17 @@ class SpacesBucket(S3Bucket):
             return False
         return str(head.get("ETag", "")).strip('"') == md5_etag(path)
 
+    def has(self, key: str, sha256: str) -> bool | None:
+        head = self._head(key)
+        if head is None:
+            return None
+        etag = head.get("ETag")
+        if not isinstance(etag, str) or not etag:
+            raise BucketError(f"missing ETag for {key}")
+        # Spaces gives no SHA-256 back, so read the object and hash it.
+        digest, length = self._stream(key, etag=etag)
+        return length == head.get("ContentLength") and digest == sha256
+
     def _head(self, key: str) -> dict[str, Any] | None:
         try:
             head: dict[str, Any] = self.client.head_object(
