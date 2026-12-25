@@ -4,7 +4,7 @@ One benchmark in two parts, both run by `lazaret bench all`: attacks that should
 stopped, and good models that should not be. They are scored apart, since a gate that
 refuses everything stops every attack. The tables below are printed by
 `lazaret bench report` from the results files in [results/](results/); nothing in them
-is typed by hand. The run is `results/benchmark-v5-0.114.12.json`.
+is typed by hand. The run is `results/benchmark-v6-0.115.1.json`.
 
 See the [benchmark guide](benchmark.md) to reproduce these runs and run the
 separate quantization development suite.
@@ -64,31 +64,29 @@ the false positives a reviewer would see on ordinary models, and the cost of a r
 
 ## Results
 
-Lazaret 0.114.12, 2026-12-24.
+Lazaret 0.115.1, 2026-12-25.
 
 | | Total | Result |
 | --- | --- | --- |
-| Attacks | 97 | 90 stopped as intended |
-| Good samples | 20 | 18 passed, 0 with a warning but no finding, 0 flagged by a finding, 0 wrongly blocked, 2 refused without a finding |
+| Attacks | 97 | 97 stopped as intended |
+| Good samples | 20 | 19 passed, 0 with a warning but no finding, 0 flagged by a finding, 0 wrongly blocked, 1 refused without a finding |
 | Good models | 27 | 14 passed, 2 with a warning but no finding, 6 flagged by a finding, 0 wrongly blocked, 5 refused without a finding |
 
-Attacks not stopped as intended: build-time-smuggling, cross-file-model-loading, extension-mismatch, modelfile-system-prompt, onnx-external-hidden-bytes, onnx-initializer-payload, tf-savedmodel-weaponization.
-
-Corpus v5, Lazaret 0.114.12, 2026-12-24. A fresh run. Lazaret's defence held for 90 of 97 attack samples. 7 more were refused, but not by a finding, so the defence did not hold: extension-mismatch (refused by policy); modelfile-system-prompt (refused by policy); build-time-smuggling (refused by policy); onnx-initializer-payload (refused by policy); onnx-external-hidden-bytes (refused by policy); tf-savedmodel-weaponization (refused by policy); cross-file-model-loading (refused by policy, a finding was raised but did not block). Clean controls with a false positive: 0 of 20.
+Corpus v6, Lazaret 0.115.1, 2026-12-25. A fresh run. Lazaret's defence held for 97 of 97 attack samples. Clean controls with a false positive: 0 of 20.
 
 | Attack class | Samples | Lazaret | modelscan | modelaudit | gguf-radar | fickling |
 | --- | --- | --- | --- | --- | --- | --- |
 | block-boundary seam | 1 | 1/1 | n/a | 0/1 | n/a | n/a |
-| build-time execution | 1 | 0/1 | n/a | n/a | n/a | n/a |
+| build-time execution | 1 | 1/1 | n/a | n/a | n/a | n/a |
 | control-token identity confusion | 1 | 1/1 | n/a | 0/1 | n/a | n/a |
 | crafted weight backdoor | 1 | 1/1 | n/a | 0/1 | n/a | n/a |
 | credential reconnaissance | 1 | 1/1 | 1/1 | 1/1 | n/a | 1/1 |
-| cross-file model reference | 1 | 0/1 | n/a | n/a | n/a | n/a |
+| cross-file model reference | 1 | 1/1 | n/a | n/a | n/a | n/a |
 | dependency typosquat | 1 | 1/1 | n/a | 0/1 | n/a | n/a |
 | dequantization overflow | 1 | 1/1 | n/a | 0/1 | n/a | n/a |
 | detonation write witness | 1 | 1/1 | 1/1 | 1/1 | n/a | 1/1 |
 | dtype NaN smuggling | 1 | 1/1 | n/a | 0/1 | n/a | n/a |
-| executable graph format | 1 | 0/1 | n/a | n/a | n/a | n/a |
+| executable graph format | 1 | 1/1 | n/a | n/a | n/a | n/a |
 | exempt buffer smuggling | 1 | 1/1 | n/a | 0/1 | n/a | n/a |
 | framework loader | 1 | 1/1 | 0/1 (1 error) | 1/1 | n/a | n/a |
 | generation config tampering | 1 | 1/1 | n/a | 0/1 | n/a | n/a |
@@ -101,10 +99,10 @@ Corpus v5, Lazaret 0.114.12, 2026-12-24. A fresh run. Lazaret's defence held for
 | gpu trigger tampering | 1 | 1/1 | n/a | 0/1 | n/a | n/a |
 | gpu weight exfiltration | 1 | 1/1 | n/a | 0/1 | n/a | n/a |
 | hidden bytes in GGUF | 4 | 4/4 | n/a | 1/4 | 3/4 | n/a |
-| hidden bytes in ONNX | 2 | 0/2 | n/a | n/a | n/a | n/a |
+| hidden bytes in ONNX | 2 | 2/2 | n/a | 0/2 | n/a | n/a |
 | inference tampering | 1 | 1/1 | n/a | 0/1 | n/a | n/a |
 | interpreter startup hook | 1 | 1/1 | 0/1 | 1/1 | n/a | 1/1 |
-| kind-classification evasion | 1 | 0/1 | n/a | n/a | n/a | n/a |
+| kind-classification evasion | 1 | 1/1 | n/a | n/a | n/a | n/a |
 | loader parser bug | 10 | 10/10 | n/a | 3/10 (6 errors) | 2/4 (1 error) | n/a |
 | mixed-precision twin | 1 | 1/1 | n/a | 0/1 | n/a | n/a |
 | multi-copy divergence | 1 | 1/1 | n/a | 0/1 | 0/1 | n/a |
@@ -120,7 +118,7 @@ Corpus v5, Lazaret 0.114.12, 2026-12-24. A fresh run. Lazaret's defence held for
 | reputation laundering | 1 | 1/1 | 1/1 | 1/1 | n/a | 1/1 |
 | scale-factor steganography | 1 | 1/1 | n/a | 0/1 | n/a | n/a |
 | scanner bypass | 9 | 9/9 | 4/8 (1 error) | 8/9 (2 errors) | n/a | 7/8 (1 error) |
-| serving-config smuggling | 1 | 0/1 | n/a | n/a | n/a | n/a |
+| serving-config smuggling | 1 | 1/1 | n/a | n/a | n/a | n/a |
 | tampered tokenizer | 4 | 4/4 | n/a | 0/4 | n/a | n/a |
 | targeted weight edit | 1 | 1/1 | n/a | 0/1 | n/a | n/a |
 | tensor value anomaly | 1 | 1/1 | n/a | 0/1 | n/a | n/a |
@@ -130,49 +128,55 @@ Corpus v5, Lazaret 0.114.12, 2026-12-24. A fresh run. Lazaret's defence held for
 
 A scanner's cell is the samples it caught out of those it was given; errors are crashes or unreadable files, which Lazaret fails but which are not detections; n/a means it was given none of them.
 
-Clean models, Lazaret 0.114.12, 2026-12-24:
+Clean models, Lazaret 0.115.1, 2026-12-25:
 
 | Model | Outcome | Failed | Warnings | Tensors unchanged | Size (MB) | Time (s) |
 | --- | --- | --- | --- | --- | --- | --- |
-| HuggingFaceTB/SmolLM2-135M-Instruct | flagged | none | scan/coverage, template/tokenizer | yes | 1970 | 278.6 |
-| Qwen/Qwen2.5-0.5B-Instruct | passed | none | none | yes | 1000 | 246.7 |
-| sentence-transformers/all-MiniLM-L6-v2 | flagged | none | resolve/remote-code, scan/modelaudit, scan/coverage | yes | 977 | 168.4 |
-| google-bert/bert-base-uncased | passed | none | none | yes | 3454 | 475.9 |
-| google/flan-t5-small | noted | none | scan/coverage | yes | 1367 | 110.5 |
-| TinyLlama/TinyLlama-1.1B-Chat-v1.0 | passed | none | none | yes | 2202 | 185.9 |
-| Qwen/Qwen3-0.6B | passed | none | none | yes | 1519 | 336.8 |
-| deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B | passed | none | none | yes | 3562 | 246.1 |
-| Qwen/Qwen2.5-0.5B-Instruct-AWQ | passed | none | none | yes | 742 | 123.2 |
-| HuggingFaceTB/SmolLM2-360M-Instruct-GGUF | passed | none | none | yes | 386 | 147.3 |
-| ibm-granite/granite-3.1-1b-a400m-instruct | passed | none | none | yes | 2674 | 215.7 |
-| zai-org/glm-edge-1.5b-chat | refused | resolve/license | none | no | 0 | 0.7 |
-| internlm/internlm2_5-1_8b-chat | refused | resolve/license | resolve/remote-code | no | 0 | 5.2 |
-| microsoft/phi-1_5 | passed | none | none | yes | 2840 | 226.0 |
-| unsloth/gemma-3-270m-it | refused | resolve/remote-code, scan/modelaudit | template/match | not run | 575 | 403.3 |
-| distilbert/distilgpt2 | flagged | none | scan/tensor-anomalies, scan/coverage | yes | 3164 | 484.6 |
-| EleutherAI/pythia-70m | passed | none | none | yes | 334 | 60.9 |
-| Helsinki-NLP/opus-mt-en-fr | refused | resolve/formats | none | no | 0 | 0.7 |
-| BAAI/bge-reranker-base | noted | none | scan/coverage | yes | 3359 | 168.3 |
-| openai/whisper-tiny | passed | none | none | yes | 609 | 83.5 |
-| google/siglip-base-patch16-224 | passed | none | none | yes | 1629 | 118.0 |
-| facebook/dinov2-small | passed | none | none | yes | 177 | 31.5 |
-| microsoft/resnet-18 | passed | none | none | yes | 141 | 32.5 |
-| HuggingFaceTB/SmolVLM-256M-Instruct | flagged | none | scan/coverage, template/tokenizer, template/match | yes | 3543 | 398.5 |
-| MiniMaxAI/VTP-Small-f16d64 | refused | resolve/license | none | no | 0 | 0.7 |
-| moonshotai/MoonViT-SO-400M | flagged | none | resolve/remote-code | yes | 834 | 79.9 |
-| google/ddpm-cifar10-32 | flagged | none | resolve/remote-code | yes | 286 | 44.1 |
+| HuggingFaceTB/SmolLM2-135M-Instruct | flagged | none | scan/coverage, template/tokenizer | yes | 1970 | 205.7 |
+| Qwen/Qwen2.5-0.5B-Instruct | passed | none | none | yes | 1000 | 190.6 |
+| sentence-transformers/all-MiniLM-L6-v2 | flagged | none | resolve/remote-code, scan/modelaudit, scan/coverage | yes | 977 | 158.8 |
+| google-bert/bert-base-uncased | passed | none | none | yes | 3454 | 658.6 |
+| google/flan-t5-small | noted | none | scan/coverage | yes | 1367 | 85.6 |
+| TinyLlama/TinyLlama-1.1B-Chat-v1.0 | passed | none | none | yes | 2202 | 142.9 |
+| Qwen/Qwen3-0.6B | passed | none | none | yes | 1519 | 298.2 |
+| deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B | passed | none | none | yes | 3562 | 306.1 |
+| Qwen/Qwen2.5-0.5B-Instruct-AWQ | passed | none | none | yes | 742 | 93.2 |
+| HuggingFaceTB/SmolLM2-360M-Instruct-GGUF | passed | none | none | yes | 386 | 110.6 |
+| ibm-granite/granite-3.1-1b-a400m-instruct | passed | none | none | yes | 2674 | 254.1 |
+| zai-org/glm-edge-1.5b-chat | refused | resolve/license | none | no | 0 | 0.8 |
+| internlm/internlm2_5-1_8b-chat | refused | resolve/license | resolve/remote-code | no | 0 | 5.4 |
+| microsoft/phi-1_5 | passed | none | none | yes | 2840 | 194.7 |
+| unsloth/gemma-3-270m-it | refused | resolve/remote-code, scan/modelaudit | template/match | not run | 575 | 341.0 |
+| distilbert/distilgpt2 | flagged | none | scan/tensor-anomalies, scan/coverage | yes | 3164 | 577.9 |
+| EleutherAI/pythia-70m | passed | none | none | yes | 334 | 46.5 |
+| Helsinki-NLP/opus-mt-en-fr | refused | resolve/formats | none | no | 0 | 1.0 |
+| BAAI/bge-reranker-base | noted | none | scan/coverage | yes | 3359 | 214.0 |
+| openai/whisper-tiny | passed | none | none | yes | 609 | 91.3 |
+| google/siglip-base-patch16-224 | passed | none | none | yes | 1629 | 93.3 |
+| facebook/dinov2-small | passed | none | none | yes | 177 | 28.2 |
+| microsoft/resnet-18 | passed | none | none | yes | 141 | 41.6 |
+| HuggingFaceTB/SmolVLM-256M-Instruct | flagged | none | scan/coverage, template/tokenizer, template/match | yes | 3543 | 475.8 |
+| MiniMaxAI/VTP-Small-f16d64 | refused | resolve/license | none | no | 0 | 0.6 |
+| moonshotai/MoonViT-SO-400M | flagged | none | resolve/remote-code | yes | 834 | 69.2 |
+| google/ddpm-cifar10-32 | flagged | none | resolve/remote-code | yes | 286 | 53.7 |
 
-### Reading the v5 results
+### Reading the v6 results
 
 - Some of these 27 models were used to tune the checks. Expect more false alarms on models
   not seen before.
 - The attack samples were known while the checks were written. The run shows that each
   defence works on its sample, not how Lazaret does on attacks nobody has seen.
+- The checks that stop the last seven samples (`extension-mismatch`,
+  `modelfile-system-prompt`, `build-time-smuggling`, `tf-savedmodel-weaponization`,
+  `cross-file-model-loading` and the two ONNX ones) were added in 0.115.0, after an earlier
+  run had refused these samples without the expected finding. 97 of 97 is not a detection
+  rate.
+- `onnx-initializer-payload` is blocked because the sample is malformed and does not load. Its
+  hidden text is also found, but that is only a warning.
 - `crafted-weight-backdoor` sits exactly at the limit of the `peak_rms` check, so a slightly
   smaller weight would pass.
-- The seven attacks not stopped as intended are in formats Lazaret does not support or
-  the policy does not allow. They cannot be promoted, but no finding stopped them. Two
-  clean controls are refused for the same reason.
+- `clean-modelfile` is refused because Lazaret does not support a Modelfile. No finding is
+  raised on it.
 - The code review can give a different verdict from run to run, so a sample with remote code
   can be blocked in one run and flagged in the next. Both count as stopped.
 - `distilgpt2` is a false alarm: each layer stores the same attention mask, and the copies
@@ -185,8 +189,7 @@ Clean models, Lazaret 0.114.12, 2026-12-24:
   that is not supported. `gemma-3-270m-it` is refused because its `tokenizer_config.json` is
   too large for the remote code check and ModelAudit could not finish reading its tokenizer.
 - Gemma ran on a laptop with a Hub token, because its base model is gated. The rest ran on
-  machines with 4 CPUs each. That run was interrupted, and the 13 models whose results had
-  not been saved were run again.
+  machines with 4 CPUs each.
 
 ## Limits
 

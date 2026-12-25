@@ -13,5 +13,5 @@ be read without building. Rebuild it before committing a change to the report.
 
 Every number in the report comes from a committed file in `docs/results/`:
 
-- `benchmark-v5-0.114.12.json`: the attack corpus and the 27 real models
+- `benchmark-v6-0.115.1.json`: the attack corpus and the 27 real models
 - `gpu-test.json`: the GPU test

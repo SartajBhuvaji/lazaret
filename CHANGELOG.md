@@ -5,6 +5,14 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `docs/results/benchmark-v6-0.115.1.json` holds a full benchmark run of 0.115.1 on corpus v6 and the 27 pinned models.
+
+### Changed
+
+- `docs/evaluation.md` and the technical report show the 0.115.1 results.
+
 ## [0.115.1] - 2026-12-25
 
 ### Fixed

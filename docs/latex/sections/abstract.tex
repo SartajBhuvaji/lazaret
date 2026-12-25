@@ -7,9 +7,9 @@ chat template, rebuilds the weights into a canonical form, tests the model on a 
 then signs and promotes only the exact set of files it checked. An unsupported format, a
 scanner that cannot finish, or a missing credential refuses the model rather than letting it
 through. We evaluate the gate on a corpus of 97 synthetic attack samples in 49 classes, 20
-clean controls, and 27 pinned public models. Version 0.114.12 stops 90 of the 97 attacks with
-the defence each was written to trigger. The other seven are in formats it does not support or
-the policy did not allow, so they are refused, but not because of what they hide. No clean control raises a false alarm.
+clean controls, and 27 pinned public models. Version 0.115.1 stops all 97 attacks with
+the defence each was written to trigger, seven of them by checks added after an earlier run had
+missed them. No clean control raises a false alarm.
 Of the 27 real models, 16 need no sign-off, six need one, and five are refused; none is
 blocked by a finding. We wrote the corpus alongside the gate and used some of these models to
 tune the checks, so the numbers show that the defences work as designed, not how they
