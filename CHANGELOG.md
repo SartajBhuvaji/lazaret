@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.114.15] - 2026-12-25
+
 ### Changed
 
 - `docs/evaluation.md` no longer includes the corpus v1 results from 0.27.
