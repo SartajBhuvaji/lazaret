@@ -169,7 +169,8 @@ Clean models, Lazaret 0.115.1, 2026-12-25:
 - The checks that stop the last seven samples (`extension-mismatch`,
   `modelfile-system-prompt`, `build-time-smuggling`, `tf-savedmodel-weaponization`,
   `cross-file-model-loading` and the two ONNX ones) were added in 0.115.0, after an earlier
-  run had refused these samples without a finding. 97 of 97 is not a detection rate.
+  run had refused these samples without the expected finding. 97 of 97 is not a detection
+  rate.
 - `onnx-initializer-payload` is blocked because the sample is malformed and does not load. Its
   hidden text is also found, but that is only a warning.
 - `crafted-weight-backdoor` sits exactly at the limit of the `peak_rms` check, so a slightly

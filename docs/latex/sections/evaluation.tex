@@ -15,7 +15,7 @@ crashed, still keeps the model out, but we do not count it.
 
 Lazaret held all 97 attacks (\cref{tab:corpus}): 57 were blocked by a finding and 40 were flagged
 for sign-off. This is not a detection rate. An earlier run refused seven of these samples without
-a finding, and we then wrote checks for them: two ONNX models, two TensorFlow models, a Modelfile,
+the finding they were written for, and we then wrote checks for them: two ONNX models, two TensorFlow models, a Modelfile,
 weights in a \texttt{.dat} file, and a repository with its own build files. One of the ONNX samples
 is blocked only because it is malformed and does not load. The text hidden in its weights is found
 too, but that is a warning.
