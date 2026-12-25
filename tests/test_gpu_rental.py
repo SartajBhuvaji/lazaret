@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from fakes import FakeHub
+from fakes import FakeHub, FakeSandbox
 from lazaret_ml import cli, notes, overview
 from lazaret_ml.config import DigitalOceanGpu, GpuTestConfig, Secrets, load_config
 from lazaret_ml.gpu.machine import GpuSetupError
@@ -381,8 +381,9 @@ def run_cli(config: Path, *args: str, stdin: str = "") -> Any:
 @pytest.mark.parametrize(
     ("person", "flags", "stdin", "rents"),
     [
-        (True, [], "y\n", True),
-        (True, [], "\n", False),
+        (True, [], "y\ny\n", True),
+        (True, ["--yes"], "", True),
+        (True, [], "y\n\n", False),
         (False, [], "", False),
         (False, ["--yes"], "", True),
         (False, ["--json"], "", False),
@@ -409,7 +410,7 @@ def test_request_shows_the_plan_and_asks_once(
     monkeypatch.setattr(cli, "run_gpu_test", step)
     result = run_cli(config, "request", "org/model", *flags, stdin=stdin)
     assert answers == [rents], result.output
-    assert result.stderr.count("Rent gpu-6000adax1-48gb") == (1 if person else 0)
+    assert result.stderr.count("Rent gpu-6000adax1-48gb") == (1 if stdin else 0)
     assert ("The GPU test is waiting" in result.stderr) is not rents
     if "--json" in flags:
         json.loads(result.stdout)
@@ -420,6 +421,26 @@ def test_request_shows_the_plan_and_asks_once(
     assert "this machine (Docker and gVisor)" in result.stderr
     if not person and not rents:
         assert "add --yes" in result.stderr
+
+
+@pytest.mark.parametrize("answer", ["n\n", "\n", ""])
+def test_nothing_starts_without_a_yes(
+    config: Path,
+    fake_hub: FakeHub,
+    fake_sandbox: FakeSandbox,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: str,
+) -> None:
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr(cli, "run_gpu_test", lambda *_, **__: pytest.fail("ran the GPU test"))
+    result = run_cli(config, "request", "org/model", stdin=answer)
+    assert result.exit_code == 1 and "Start this run? [y/N]" in result.stderr
+    assert "Rent " not in result.stderr
+    assert fake_sandbox.jobs == []
+    if answer:
+        assert "Nothing was downloaded or rented" in result.stderr
+        report = json.loads(run_cli(config, "status", "latest", "--json").stdout)
+        assert report["decision"] == "stopped"
 
 
 def test_request_asks_for_a_model(

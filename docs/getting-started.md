@@ -83,8 +83,9 @@ one run. `status`, `checks` and `report` use the latest run when you name none. 
 decide or publish always need an ID.
 
 `request` first shows the model, the machines it will use and their price, and the bucket
-path for the result. If the GPU test needs a rented machine, it asks. In a script, pass
-`--yes` to rent without asking (see [choosing the machine](runtime.md#choosing-the-machine)).
+path for the result, then waits for a `y` before it downloads or rents anything. If the GPU
+test needs a rented machine, it asks about that too. `--yes` answers both. Without a terminal,
+as in a script, the run starts by itself, but needs `--yes` to rent the GPU machine (see [choosing the machine](runtime.md#choosing-the-machine)).
 
 `request`, `gpu-test` and `promote` print each step to stderr as it starts and ends. On a
 terminal the running step also shows its time, the total time and what it is doing. The

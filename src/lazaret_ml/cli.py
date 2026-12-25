@@ -124,7 +124,7 @@ YesOption = Annotated[
     typer.Option(
         "--yes",
         "-y",
-        help="Rent the GPU machine without asking. gpu_test.max_cost_usd still applies.",
+        help="Start, and rent the GPU machine, without asking. gpu_test.max_cost_usd still applies.",
     ),
 ]
 
@@ -303,8 +303,9 @@ def request(
 ) -> None:
     """Start a run for a model.
 
-    Shows what the run will use and where the result goes, and asks before it rents a GPU
-    machine. Without a terminal to ask on, the GPU test waits unless --yes is given.
+    Shows what the run will use and where the result goes, and starts on a "y". It asks again
+    before it rents a GPU machine. Without a terminal to ask on, the run starts by itself, but
+    the GPU test waits unless --yes is given.
 
     Exits 1 if the run failed, stopped or was rejected, 0 otherwise; with --strict, 0
     only if it is promotable or promoted."""
@@ -353,7 +354,13 @@ def request(
         identities.assign_all(run, quarantine, settings.config)
         store.save(run)
         if run.stopped is None and run.source.commit is not None and not json_out:
-            _show_overview(run, settings, hub, renter)
+            gpu = _show_overview(run, settings, hub)
+            if asks and not yes and not typer.confirm("Start this run?", default=False, err=True):
+                run.stopped = "not started: the answer to the plan was no"
+                typer.echo("Not started. Nothing was downloaded or rented.", err=True)
+                raise typer.Exit(EXIT_REFUSED)
+            if gpu.quote is not None:
+                renter.ask(gpu.quote)
         sandbox = _sandbox(settings)
         checkpoints = (
             Checkpoints(store.root / ".checkpoints", checkpoint_mib * 1024**2)
@@ -492,16 +499,15 @@ class _Renter:
             typer.secho(line, fg=typer.colors.YELLOW, err=True)
 
 
-def _show_overview(run: RunState, settings: Settings, hub: HubClient, renter: _Renter) -> None:
-    """The model, the machines, their price and the destination, then the one question."""
+def _show_overview(run: RunState, settings: Settings, hub: HubClient) -> overview.GpuPlan:
+    """Show the model, the machines, their price and the destination."""
     offers = overview.machine_sizes(settings)
     gpu = overview.gpu_plan(run, settings, hub, overview.reuse(offers))
     typer.echo("", err=True)
     for label, value in overview.rows(run, settings, gpu, offers):
         typer.echo(f"  {label:<12} {_printable(value)}", err=True)
     typer.echo("", err=True)
-    if gpu.quote is not None:
-        renter.ask(gpu.quote)
+    return gpu
 
 
 def _log_step(run: RunState, name: StepId) -> None:
