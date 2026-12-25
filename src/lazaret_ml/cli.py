@@ -384,7 +384,8 @@ def request(
         typer.echo(f"Follow it elsewhere with `{ctx.obj.program} status {ref_id}`", err=True)
         if not store.keyed and run.mode is Mode.NORMAL:
             typer.secho(f"Warning: {guidance.NO_STATE_KEY}", fg=typer.colors.YELLOW, err=True)
-        for line in guidance.setup_warnings(settings.config):
+        warnings = guidance.setup_warnings(settings.config) + guidance.missing_keys(settings)
+        for line in warnings:
             typer.secho(f"Warning: {line}", fg=typer.colors.YELLOW, err=True)
 
     hub = _hub(settings)

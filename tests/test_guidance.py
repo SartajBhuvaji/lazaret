@@ -12,7 +12,14 @@ from typer.testing import CliRunner, Result
 from fakes import CONFIG
 from lazaret_ml import guidance, run_log
 from lazaret_ml.cli import EXAMPLE_KEY_FILE, app
-from lazaret_ml.config import Secrets, WeightDiffConfig, load_secrets, load_settings
+from lazaret_ml.config import (
+    Secrets,
+    Settings,
+    WeightDiffConfig,
+    load_config,
+    load_secrets,
+    load_settings,
+)
 from lazaret_ml.progress import Progress
 from lazaret_ml.runs import STATE_KEY_NAME, Check, RunState, RunStateError, RunStore, Status, Step
 from lazaret_ml.ui.server import state
@@ -329,3 +336,13 @@ def test_the_base_disk_check(tmp_path: Path) -> None:
     found = base_disk(1000, huge, tmp_path / "not-yet")
     assert found["status"] == "warning"
     assert "weight_diff.max_base_gb" in found["detail"]
+
+
+def test_missing_keys_are_named_before_a_run() -> None:
+    config = load_config(ROOT / "do_lazaret.example.yaml")
+    none = Settings(config, Secrets(), ROOT / "lazaret.yaml")
+    assert ["DIGITALOCEAN_TOKEN" in line for line in guidance.missing_keys(none)] == [True, False]
+    assert "SPACES_ACCESS_KEY_ID and SPACES_SECRET_ACCESS_KEY are" in guidance.missing_keys(none)[1]
+    names = ("DIGITALOCEAN_TOKEN", "SPACES_ACCESS_KEY_ID", "SPACES_SECRET_ACCESS_KEY")
+    every = Settings(config, Secrets(dict.fromkeys(names, "x")), ROOT / "lazaret.yaml")
+    assert guidance.missing_keys(every) == []
