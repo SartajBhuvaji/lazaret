@@ -1,60 +1,20 @@
 \section{Rebuild, Sign and Promote}
 \label{sec:rebuild}
 
-\subsection{Rebuild}
+\paragraph{Rebuild.} Every weight file is written again in canonical form. Three containers are used
+so that the one writing the files never vouches for them: one hashes the source tensors, one writes
+the new files, and one reads them back and hashes them. All must agree.
 
-Every weight file is written again in the sandbox: pickles become safetensors, safetensors
-and GGUF are rewritten in canonical form, and ONNX external data is repacked
-(\cref{sec:formats}). The rebuild uses three containers so that the one writing the files
-never vouches for them. The first, with quarantine read-only, hashes each source tensor
-(name, dtype, shape and SHA-256) as the rebuild should write it. The second writes
-\texttt{rebuilt/}, with every other folder read-only. The third parses the rebuilt files
-strictly and hashes them. The first and third must agree, and the rebuild must have
-reported the same hashes. For GGUF both sides are hashed in canonical form, so the check
-shows the values are unchanged; what canonical form cleared is reported separately, and
-hidden bytes found that way are a warning.
+\paragraph{Manifest and signature.} Lazaret writes a CycloneDX bill of materials~\cite{cyclonedx}
+with the source commit, every file and hash, the files left out, all check results, and every
+warning with who approved it. It also writes an SLSA provenance statement of what each step ran. The
+folder is then signed with OpenSSF model signing~\cite{modelsigning}.
 
-\subsection{Manifest and provenance}
+\paragraph{Promotion.} This is the only step with credentials for the trusted bucket. It refuses a
+run with a failure, a skip, testing mode, a missing sign-off, out-of-date evidence, or a GPU test
+that loaded other files. Objects are written once and checked by hash, and a marker is written last,
+so an interrupted upload is never taken for a finished one.
 
-The promote step writes a CycloneDX 1.6 ML-BOM~\cite{cyclonedx}: the source and commit,
-every promoted file with its SHA-256 and role (and the original's hash for rebuilt
-weights), files left out or dropped, scanner versions, every check result, template
-verdicts, and every warning with its finding identities and approvals. Rebuilt files list
-every input they were made from. It also writes an in-toto statement with an SLSA v1
-provenance predicate whose subjects are the promoted files, and whose parameters record
-what each step actually ran: worker images and digests, tool versions, the reviewer that
-answered and the files read. A setting in the configuration is never shown as something
-that was done. The GPU test's record says only that it was local or rented.
-
-\subsection{Signing and upload}
-
-The model folder, including the manifest and provenance, is signed with OpenSSF model
-signing~\cite{modelsigning} by key or Sigstore identity, and the signature is checked before
-anything is uploaded. Every object is written once with a conditional write and the hash
-taken when it was staged, so the bucket refuses bytes that changed after staging. Model
-files go first, then the manifest, provenance and signature, and a marker last; a folder
-without the marker is an unfinished promotion.
-
-Promotion is built to be interrupted. Before the first write it fixes an upload plan (every
-key, hash and order) in run state under the MAC. A retry uploads exactly that plan, keeps
-objects already present when their hashes match, and fails if any differs. A promotion
-takes a reservation under the run's lock after re-reading the decisions, which is the one
-moment after which approvals and rejections are refused, so a rejection either stops the
-promotion or is refused, never silently ignored.
-
-This is the only step with credentials for the trusted bucket or the signing key, and it
-refuses any run with a failure, a skip, testing mode, missing sign-off, out-of-date
-evidence, or a GPU test that loaded other files than the ones about to be uploaded.
-
-\subsection{Verify and rescan}
-
-A consumer runs \texttt{verify} on a promoted folder: the marker names the commit, the
-folder holds exactly the listed objects, the signature covers every file, and the signed
-manifest and provenance describe a normal-mode run in which every step passed or warned.
-This proves the files are the ones the gate signed, not that they are safe; in SLSA terms
-the provenance is Lazaret's own account (Build Level 1).
-
-Scanners learn about new attacks, so \texttt{rescan} verifies a promoted model, puts its
-files in a fresh quarantine and runs the scan step again. A finding whose identity no
-approval covered at promotion, including the same text from a newer scanner version, goes
-back for review. Promoted files are never replaced.
+\paragraph{Afterwards.} A consumer runs \texttt{verify} to check that a folder is what the gate
+signed. That does not prove the files are safe. \texttt{rescan} runs newer scanners over a promoted
+model and sends new findings back for review.

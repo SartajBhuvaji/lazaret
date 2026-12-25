@@ -1,99 +1,31 @@
-\section{Existing Tools and Related Work}
+\section{Related Work}
 \label{sec:related}
 
-Before building Lazaret we looked at what a team can use today to take in an open model
-safely, and at what studies of the Hub have found. Measurements of Hugging Face found
-malicious models and dataset scripts in the wild~\cite{zhao2024malhug} and many model
-files that use unsafe serialization without being flagged~\cite{casey2024exploit}. The tools are good at what they do, and Lazaret runs several of them. What is
-missing is the path around them: something that decides which tools apply to which file,
-treats a tool that breaks as a failure, checks the parts of a model no file scanner reads,
-and ends in a signed record of what was accepted. Table~\ref{tab:tools} summarises the
-landscape; the rest of this section goes through it.
-
-\begin{table*}[t]
-\caption{What existing tools cover, and what Lazaret adds around them.}
-\label{tab:tools}
-\centering
-\footnotesize
-\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.18\linewidth}>{\raggedright\arraybackslash}p{0.38\linewidth}>{\raggedright\arraybackslash}p{0.38\linewidth}@{}}
-\toprule
-Tool & What it does & What it leaves to the user \\
-\midrule
-ModelScan & Reads pickles and some framework files for dangerous imports & Other formats, templates, remote code; what to do when it errors \\
-ModelAudit & Scans many formats (pickle, Keras, ONNX, archives, GGUF metadata) & Same; an incomplete scan has to be noticed and handled \\
-Fickling & Decompiles pickles and flags unsafe calls & Pickles only \\
-picklescan & The scanner behind the Hub's pickle check & Pickles only; has had bypasses \\
-gguf-radar & Checks GGUF structure and templates & GGUF only \\
-Hub scanning & Scans uploads and shows a warning on the model page & It warns; nothing stops a download \\
-safetensors & A format with no code in it & Converting other formats safely; the rest of the repository \\
-Loader safeguards & \texttt{weights\_only} in PyTorch, \texttt{safe\_mode} in Keras & Run in the serving process; bypasses have been found \\
-model-signing & Signs a set of model files & Deciding whether the files should be signed \\
-CycloneDX ML-BOM & Describes a model and its files & Producing an accurate one \\
-\midrule
-Lazaret & Pins a commit, runs the scanners in sandboxes and fails closed, checks templates, tokenizers and remote code, diffs weights against a base, rebuilds into canonical files, loads them on a GPU under watch, then signs and records the result & Trained backdoors; behaviour beyond a smoke test \\
-\bottomrule
-\end{tabular}
-\end{table*}
+Studies of the Hub have found malicious models~\cite{zhao2024malhug} and many files that use unsafe
+serialisation without being flagged~\cite{casey2024exploit}.
 
 \paragraph{File scanners.} ModelScan~\cite{modelscan}, ModelAudit~\cite{modelaudit},
-Fickling~\cite{fickling} and picklescan~\cite{picklescan} look inside pickles for imports
-that run code, and ModelAudit also covers many other formats. gguf-radar~\cite{ggufradar}
-checks GGUF structure and embedded templates. Each answers one question about one kind of
-file well. Their shared weakness is what happens at the edges: a file the scanner cannot
-parse often produces an error or an empty report, while the loader still runs it. Three
-picklescan bypasses~\cite{jfrogpicklescan} and the nullifAI models on the
-Hub~\cite{nullifai}, which hid a payload in a deliberately broken pickle, used exactly that
-gap, and later work showed further ways to hide a pickle payload from
-scanners~\cite{hideseek2025}. Safer unpicklers such as PickleBall~\cite{kellas2025pickleball}
-narrow what a load can do, but they still run where the model is served. Lazaret runs all four scanners that apply, counts an error, a timeout or an incomplete
-scan as a failure, and checks that every file was read by at least one scanner.
+Fickling~\cite{fickling} and picklescan~\cite{picklescan} look inside pickles for imports that run
+code, and gguf-radar~\cite{ggufradar} checks GGUF. Their shared weakness is a file they cannot parse,
+which a loader may still run. Picklescan bypasses~\cite{jfrogpicklescan}, the nullifAI
+models~\cite{nullifai} and later work~\cite{hideseek2025} used that gap. Hugging Face also scans
+uploads~\cite{hfpickle}, but a script that downloads by name gets the files anyway.
 
-\paragraph{Hub-side scanning.} Hugging Face scans uploads for pickle imports and
-malware~\cite{hfpickle} and marks unsafe files on the model page. That helps someone browsing, but it is
-advice: a script that downloads by name gets the files anyway, and a repository can change
-after it was scanned. Lazaret pins the commit, so the commit it checks is the one it
-promotes, and nothing reaches the trusted bucket without passing.
+\paragraph{Safer loading.} Safetensors~\cite{safetensors} removes code from the weights. Restricted
+loaders such as \texttt{weights\_only} and PickleBall~\cite{kellas2025pickleball} limit what a load can
+do, but they run in the serving process, where a bypass~\cite{jfrogkeras} is a compromise.
 
-\paragraph{Safe formats and loader safeguards.} Safetensors~\cite{safetensors} removes code
-from the weights, and \texttt{weights\_only} loading in PyTorch and \texttt{safe\_mode} in
-Keras restrict what a load can do. Both are good defaults, and Lazaret promotes only
-safetensors, canonical GGUF and, where the policy allows it, ONNX. But a safe weight format says nothing about the chat
-template, the tokenizer or the Python in the repository, and loader safeguards run in the
-same process that serves the model, where a bypass~\cite{jfrogkeras} is a compromise.
-Lazaret does the conversion in a sandbox, checks the bytes before and after, and never
-deserialises a model file on the host.
+\paragraph{Beyond the weights.} Chat templates can carry hidden instructions or
+triggers~\cite{fogel2026templates,badtemplate2026}, and one campaign paired a template with a program
+hidden in a GGUF file~\cite{malspark}. GGUF parsers have had memory bugs~\cite{databricksgguf}. A deleted
+account's name can be registered again~\cite{unit42namespace}, and model hosts treat remote code
+unevenly~\cite{siddiq2026rce}.
 
-\paragraph{Templates, tokenizers and GGUF payloads.} Recent attacks moved out of the
-weights. Chat templates can carry hidden instructions or triggers without any change to the
-weights~\cite{fogel2026templates,badtemplate2026},
-and a 2026 campaign shipped GGUF files with a program hidden after the last tensor and a
-template that later told agents to run it~\cite{malspark}. GGUF parsers have also had memory
-bugs~\cite{databricksgguf}. Lazaret checks templates against known families with test
-renders, compares tokenizers with the base, validates GGUF headers strictly and rebuilds
-GGUF into canonical form so hidden bytes do not survive.
+\paragraph{Backdoors.} Trained backdoors~\cite{gu2017badnets} can survive safety
+training~\cite{hubinger2024sleeper}, and detecting them at scale is open research~\cite{msbackdoor}.
+Lazaret targets only the narrower case of an edit made after training.
 
-\paragraph{Namespace and supply chain.} A deleted account's name can be re-registered and a
-malicious model uploaded under it~\cite{unit42namespace}, and a clean repository can be armed
-by a later commit. Code loaded through \texttt{trust\_remote\_code} is a related risk that model hosts handle
-unevenly~\cite{siddiq2026rce}. Lazaret checks the publisher at intake, pins every run to a
-commit, and treats any repository Python as needing sign-off.
-
-\paragraph{Signing and provenance.} Sigstore's model signing~\cite{modelsigning} attests to
-a set of model files, and CycloneDX~\cite{cyclonedx} describes them. A signature proves who
-signed the bytes, not that they were safe to sign. Lazaret produces both, but only after its
-own checks, so the signature means that this gate accepted these bytes at this commit, and
-the manifest lists every warning and who approved it.
-
-\paragraph{Backdoors and model editing.} Trained backdoors~\cite{gu2017badnets} can persist
-through safety training~\cite{hubinger2024sleeper}, and model editing can write a fact or
-trigger into one layer~\cite{meng2022rome}. Detecting trained backdoors at scale is an active
-research area~\cite{msbackdoor}. Lazaret does not detect trained backdoors. Its weight diff
-targets the narrower, cheaper case of an edit made after training, against a base the policy
-trusts.
-
-\paragraph{Where Lazaret fits.} Lazaret is not a better scanner; it uses the existing ones.
-Its value is in the parts no single tool owns: choosing checks by file, failing closed when a
-tool breaks, covering templates, tokenizers, remote code and weight edits, loading the exact
-files on a GPU under observation, and refusing to promote anything that has not passed or
-been signed off by people. The cost is time and a GPU per model, and a gate that blocks more
-often than a warning does.
+\paragraph{Where Lazaret fits.} Lazaret is not a better scanner; it runs the existing ones. It adds what
+no single tool owns: choosing checks by file, failing when a tool breaks, covering templates,
+tokenizers, remote code and weight edits, and refusing to promote anything that has not passed or been
+signed off. The cost is time, a GPU per model, and a gate that blocks more often than a warning does.

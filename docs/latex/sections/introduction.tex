@@ -36,8 +36,7 @@ model file. Sandboxes have no secrets and no network beyond what a step needs, a
 promote step holds credentials for the trusted bucket.
 \end{itemize}
 
-This report describes the threat model (\cref{sec:threat}), how a run is structured
-(\cref{sec:overview}), each step in detail (\cref{sec:resolve,sec:scan,sec:template,sec:weightdiff,sec:gputest,sec:rebuild}),
-and the format-specific problems behind most of the code (\cref{sec:formats}). \Cref{sec:eval} reports a
-synthetic attack corpus, 27 public models, and a GPU load test, and \cref{sec:related} compares
-Lazaret with the tools teams use today.
+The report covers the threat model (\cref{sec:threat}), the steps of a run
+(\cref{sec:overview,sec:resolve,sec:scan,sec:formats,sec:template,sec:weightdiff,sec:gputest,sec:rebuild}),
+and results on a synthetic attack corpus and 27 public models (\cref{sec:eval}). The repository's
+documentation has the full rules and thresholds.

@@ -1,34 +1,20 @@
 \section{Limitations}
 \label{sec:limits}
 
-The attack corpus is synthetic and small, and we wrote it alongside the gate, so it
-measures whether each defence works as designed rather than how Lazaret fares against an
-adaptive attacker. We also used some of the 27 real models to tune the checks. A fair
-estimate needs attacks written by someone else and models we have not looked at. The real models
-are small; large mixture of experts models were not run end to end. The GPU test was run on one
-small model in two formats, on an older version. The 15 run-time samples were scored
-without running them on a GPU. The weight diff needs a trusted base and finds edits, not trained
-backdoors. The GPU test loads a model and asks it a few questions; it is
-evidence that the promoted files serve, not of what the model will do. Warnings rely on
-people to read them, and every warning turned into a note is a judgment that it was not
-worth their time.
-
-\paragraph{Weights that stay under the limits.} The tensor checks use fixed thresholds, and anyone
-can read them. The sample \texttt{crafted-weight-backdoor} is caught at exactly 64.0 times the
-RMS, so a slightly smaller value would pass that check. A value hidden behind a series of smaller
-ones, or planted in a channel where the model already has large weights, is not found either.
-Data hidden in the low bits of ordinary trained weights is not found.
-
-\paragraph{Unsupported formats.} Lazaret refuses what it cannot read. That is safe, but it is not
-detection, and it means honest models in those formats are refused too. ONNX is supported only
-when the policy allows it.
-
-\paragraph{Code that stays inside the serving process.} The GPU test sees programs that
-start, connections to the canary and changes to GPU settings. Code that runs inside the
-Python serving process and does none of those, for example by reading files in the container
-and keeping quiet, would not be flagged. Hooks inside Python would not close the gap, since
-code in the same process can turn them off or fake their output. Tracing file access from
-the host could, but the serving engine opens many files itself and its accesses are hard to
-tell apart from the model's, so we left it out. What limits the harm is the isolation: the
-container holds no credentials, has no route out, mounts the model read-only and is destroyed
-with its machine.
+\begin{itemize}
+\item \textbf{The evaluation is our own.} We wrote the attacks alongside the gate, most classes have
+one sample, and we used some of the 27 models to tune the checks. A fair estimate needs attacks written
+by someone else and models we have not looked at.
+\item \textbf{Scale.} The real models are small. The GPU test was run on one small model in two
+formats, on an older version, and the 15 run-time samples were scored without a GPU.
+\item \textbf{Backdoors.} The weight diff needs a trusted base and finds edits, not trained backdoors.
+\item \textbf{Fixed thresholds.} Anyone can read them. The sample \texttt{crafted-weight-backdoor} is
+caught at exactly 64.0 times the RMS, so a slightly smaller value would pass. A value hidden behind a
+series of smaller ones, or data in the low bits of trained weights, is not found.
+\item \textbf{Unsupported formats.} Refusing them is safe, but it is not detection, and honest models in
+those formats are refused too.
+\item \textbf{Quiet code.} Code that stays inside the serving process, starts nothing and connects
+nowhere would not be flagged by the GPU test. Isolation limits the harm.
+\item \textbf{People.} Warnings rely on someone reading them, and every warning turned into a note is a
+judgment that it was not worth their time.
+\end{itemize}

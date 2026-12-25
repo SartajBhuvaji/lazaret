@@ -1,99 +1,39 @@
 \section{Resolve and Download}
 \label{sec:resolve}
 
-\subsection{Resolve and pin}
-
-Resolve uses the Hub API and nothing that runs. It pins the requested revision to a commit
-hash and every file to its hash, so the commit that is checked is the commit that is
-promoted. It then checks:
+Resolve uses only the Hub API and small text files. It pins the revision to a commit and every file
+to a hash, then checks:
 
 \begin{itemize}
-\item \textbf{License} against the policy's allow list. A model with no declared license is
-refused.
-\item \textbf{Author} against a list of organisations worth impersonating. A close but
-inexact match (an extra character, a swapped letter) is a warning.
-\item \textbf{Age} of the account and repository. Ones younger than a configured number of
-days are a warning.
-\item \textbf{Formats}. Every file is classified. Weights in a supported format are kept.
-Known copies of the weights in other runtimes' formats (ONNX unless allowed, TF Lite,
-Keras, Core ML) are \emph{left out}: listed, never promoted, but still downloaded and
-scanned when they fit a size cap. Training logs are left out and not fetched; the
-Trainer's \texttt{training\_args.bin} is left out but, being a pickle, scanned like any
-other. Anything unrecognised fails.
-\item \textbf{Remote code}. Any \texttt{.py} file, and any \texttt{auto\_map},
-\texttt{custom\_pipelines} or custom sentence-transformers module in any config file, is a
-warning. These are read from the files, not the API's summary, which leaves keys out. A
-class reference into another repository (\texttt{org/repo--module.Class}) fails, because
-transformers loads that code from the other repository's default branch, unpinned. Resolve
-reads each \texttt{.py} file as text and names code that loads native kernels (Hub kernel
-repositories, compiled extensions, Triton, ctypes); a \texttt{get\_kernel} call without a
-pinned revision fails, and compiled kernel files fail outright. A \texttt{.py} file that
-\texttt{auto\_map} does not name is labelled as one transformers does not import on its
-own, such as a serving engine's tool-call parser. The same check reports classes that
-sentence-transformers would import by a dotted path in a config, such as an activation
-function, a tokenizer class or a routed module, unless they are common PyTorch activations or
-the library's own classes. Some versions of the library load such a path without
-\texttt{trust\_remote\_code}.
-\item \textbf{Promoted text}. The configs and the model card are promoted as they are, so text
-hidden in them reaches whoever uses the model. An unknown key in \texttt{config.json} that
-holds free text, any very long config text, and a model card command that downloads a script
-and runs it are warnings.
-\item \textbf{Base models}. Each base the card names is pinned to a commit and trusted only
-if the policy lists its owner or the repository itself, judged on the repository the Hub
-returns so a redirect does not count. An untrusted base is recorded and never compared
-with, so it can only leave a later check as strict as having no base at all. Where a
-card leaves the base out, the configuration may name it.
+\item \textbf{Licence, author and age.} A licence must be on the allow list. A name close to a
+known organisation, or a very new account or repository, is a warning.
+\item \textbf{Formats.} Weights in a supported format are kept. Known copies in other runtimes'
+formats are \emph{left out}: listed and scanned where size allows, but never promoted. Anything
+unrecognised fails.
+\item \textbf{Remote code.} Any Python file, and any class a config asks a library to import, is a
+warning. This includes classes named by a dotted path for sentence-transformers, which some
+versions load without \texttt{trust\_remote\_code}. A reference into another repository fails, because that code is not
+pinned.
+\item \textbf{Promoted text.} Configs and the model card reach whoever uses the model. Free text
+under an unknown config key, very long config text, and a command in the card that downloads and
+runs a script are warnings.
+\item \textbf{Base models.} The base a card names is pinned, and compared with only if the policy
+trusts it.
 \end{itemize}
 
-\paragraph{Code review.} When a repository has Python, resolve sends its text at the pinned
-commit, with the model card when both fit, to a configured language model for a security review that must answer with a JSON
-verdict matching a fixed schema. The review can only make things worse: a malicious verdict
-fails the run and a suspicious one is a warning, while a benign verdict changes nothing and
-the code still needs a person's sign-off. The code under review may address the reviewer;
-the prompt treats it as data, and such text counts as suspicious. A review that cannot run
-(no model or key, an API error, a refusal, unparseable output) fails the check. The source
-of a private or gated model is not sent unless the configuration allows it. The verdict is
-not fully repeatable: the same sample can be judged suspicious in one run and malicious in the
-next. Both verdicts hold the model, and a person has to
-approve the code either way.
-
-Figure~\ref{fig:codereview} shows why the review is worth having. The attack sample names
-\texttt{modeling\_bench.py} in \texttt{auto\_map}, so \texttt{transformers} would import it
-when told to trust remote code. The class it defines is harmless. The damage is one line
-above it, which posts every environment variable, tokens included, to an outside address as
-soon as the file is imported, before any weight is read. There is no pickle for a scanner to
-find. The remote-code check asks for sign-off on any such file, but it does not say what the
-code does. The review does, and its verdict fails the run. With no review model configured,
-the same sample is still refused, but only because the check could not run.
+\paragraph{Code review.} When a repository has Python, a configured language model reviews its text
+and answers in a fixed schema. The review can only make things worse: a malicious verdict fails the
+run, a suspicious one is a warning, and a benign one changes nothing, since a person still has to
+approve the code. A review that cannot run is a failure. The verdict can differ between runs of the
+same sample. \Cref{fig:codereview} shows a case the scanners cannot see: the class is harmless, but
+the line above it posts every environment variable to an outside address on import.
 
 \input{figures/codereview}
 
-\subsection{Download into quarantine}
-
-Files are fetched inside the sandbox, through a proxy that reaches only the Hub. Gated
-files are fetched through signed links, so the Hub token never enters the sandbox. Each
-file's hash is checked against the pinned one. Before download, the total size is checked
-against a cap and against free disk, with a factor for the copies later steps make.
-Every other sandboxed step has no network at all.
-
-\subsection{The sandbox}
-
-The CPU worker runs in a container under gVisor~\cite{gvisor}: non-root, read-only root
-filesystem, no capabilities, no secrets, and write access to the run's quarantine folder
-only. Before each container starts, Lazaret clears the exec bits on every file in
-quarantine, because gVisor does not apply \texttt{noexec} to a bind mount.
-
-gVisor reports what happens inside each container: programs started, processes created,
-network connections, file opens, and attempts to change user, chroot or ptrace. Starting
-any program, connecting anywhere but the proxy, writing outside quarantine or reading
-secrets fails the run. The one program a scanner may start is the image's own
-\texttt{uname -p}, checked by path, hash and command line. Each sandboxed step begins with
-a self-test whose probes must appear in that report, so a monitor that sees nothing fails
-too. If Docker or gVisor is missing the check fails; nothing falls back to the host.
-
-The sandbox can run on the local machine or on a fresh cloud machine per command. gVisor
-keeps a model's system calls away from the host kernel but still runs on it, so for models
-not yet trusted a throwaway machine is preferred: an escape then lands on a machine with
-no secrets that is destroyed when the command ends. Lazaret requires a gVisor release that
-postdates a published escape chain and runs it with DirectFS off, which routes file opens
-through gVisor's separate gofer process and removes one link of that chain.
+\paragraph{Download and sandbox.} Files are fetched through a proxy that reaches only the Hub, and
+their hashes are checked against the pinned ones. Every other sandboxed step has no network. The
+worker runs under gVisor~\cite{gvisor} as an unprivileged user, with a read-only root, no
+capabilities, no secrets and write access to the run's quarantine folder only. gVisor reports what
+happens inside: starting a program, connecting anywhere else, or writing outside quarantine fails
+the run. Each step begins with a self-test that must appear in that report, so a monitor that sees
+nothing fails too.

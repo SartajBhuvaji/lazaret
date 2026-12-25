@@ -1,22 +1,16 @@
 \section{Threat Model}
 \label{sec:threat}
 
-The attacker controls the contents of a model repository: its files, its model card and the
-metadata the Hub derives from them. The attacker may also control the account, so may
-register a name close to a well-known organisation or upload a ``base'' model of their own
-that carries the same changes as the fine-tune they want accepted. The attacker cannot
-change a commit once Lazaret has pinned it, and does not control the Hub's API, the worker
-image, or the machines Lazaret rents.
+The attacker controls a model repository: its files, its model card and the metadata the Hub
+derives from them. They may also register a name close to a well-known organisation, or upload a
+``base'' model that carries the same changes as the fine-tune they want accepted. They cannot
+change a commit once Lazaret has pinned it, and do not control the Hub's API, the worker image or
+the machines Lazaret rents.
 
 \input{figures/attacks}
 
-The goals Lazaret defends against are code execution when a model is loaded (pickle
-payloads, remote code, native kernels), changed behaviour without changed code (chat
-templates that inject instructions or triggers, tokenizers that remap tokens, edited
-weights), and substitution between the time a model is checked and the time it is served.
-\Cref{fig:attacks} shows one example of each kind of change and the check that stops it.
-
-Lazaret does not claim to detect a backdoor trained into the weights from scratch, or a
-model that is simply bad at its job. It narrows what such a model can be: pinned, signed,
-compared with a trusted base where one exists, and loaded once on a real GPU under
-observation before anyone serves it.
+Lazaret defends against three things: code that runs when a model is loaded, changed behaviour
+without changed code (templates, tokenizers, edited weights), and files swapped between the check
+and the serving. \Cref{fig:attacks} shows an example of each kind of change and the check that
+stops it. Lazaret does not claim to detect a backdoor trained into the weights, or a model that is
+simply bad at its job.

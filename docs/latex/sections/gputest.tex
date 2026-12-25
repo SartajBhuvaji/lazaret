@@ -1,152 +1,24 @@
 \section{GPU Test}
 \label{sec:gputest}
 
-Static checks cannot show that the files load, and some failures only appear in the
-serving engine: a file the model needs that was left out, a rebuilt tensor the engine
-rejects, a loader that compiles kernels at start-up. The GPU test loads exactly the file set
-promotion would upload (the kept files plus the rebuilt weights) on a real GPU.
+Static checks cannot show that the files load. The GPU test serves exactly the files that would be
+promoted, with vLLM~\cite{kwon2023vllm}, SGLang or, for GGUF, llama.cpp, and sends three prompts. It
+is a smoke test: it shows that the model loads and answers, not how it behaves.
 
-\subsection{The machine}
+\paragraph{Isolation.} The machine is rented for one run, holds no credentials and is destroyed
+afterwards. The container runs as an unprivileged user with no capabilities, a read-only root, the
+model mounted read-only and remote code off. It has no network, or one that holds only a canary
+endpoint. A firewall can also block the machine's own outgoing traffic, and Lazaret checks that it
+does.
 
-A GPU machine is rented for the run and destroyed afterwards, whatever happens. It gets no
-credentials: provider tokens stay on the gate machine. Lazaret makes two SSH keys per
-session, a login key and the machine's own host key, which it hands over in the boot
-configuration, so the first connection checks a known key. The boot configuration also
-schedules a shutdown after a time limit, so a lost connection cannot leave a machine
-running. The machine fetches the public files from the Hub itself, which avoids copying
-gigabytes from the gate, and hashes every file; the set must equal the promoted set
-exactly.
-
-\subsection{The container}
-
-The model is served with vLLM~\cite{kwon2023vllm} (or SGLang, or llama.cpp for GGUF) from
-an image pinned by digest, with the GPU, a read-only root filesystem, the model mounted
-read-only and remote code off. It has no network, or an isolated one that holds only a canary
-endpoint. On a rented machine, a firewall can also block the node's own outgoing traffic while
-the model runs; Lazaret then tries to connect out, and refuses the run if it can. A
-small harness waits for the engine, sends three fixed prompts, and records the answers. An
-empty answer is a warning. This is a smoke test: it shows the model loads and generates
-from these files, not how it behaves.
-
-\subsection{Watching from the host}
-
-Code inside the container could lie about what it does, so the record comes from outside.
-While the container runs, \texttt{bpftrace} on the host records every program started on
-the machine with its cgroup, and Lazaret keeps those in the container's cgroup. Only Python,
-the compilers Triton calls at load time, and \texttt{uname} may run; anything else fails,
-so a loader that shells out to \texttt{nvidia-smi} or \texttt{curl} is caught even if the
-command itself would have failed. The canary records any connection attempt. The check
-fails if the host monitor could not watch: \texttt{bpftrace} missing, events lost, or the
-container's start never seen.
-
-\subsection{Isolation and what gets flagged}
-\label{sec:gpuflags}
-
-The GPU test is the one step where the model's files are loaded by a real engine, so we
-treat it as running untrusted code and isolate it in layers. The machine is rented for one
-run, holds no credentials, and is destroyed afterwards. The serving container runs as an
-unprivileged user with every Linux capability dropped, \texttt{no-new-privileges}, a
-read-only root filesystem, the model mounted read-only, remote code off, and either no
-network or an isolated one whose only other member is the canary. The monitors sit on the
-host, outside the container, so code inside cannot hide from them or change what they
-record.
-
-Table~\ref{tab:gpuflags} lists what the test looks for. Each row is a named check in the
-run record. Two rules apply to all of them. A behaviour that should never happen while a
-model loads and answers three prompts fails the run; there is no warning tier for it.
-And a monitor that could not watch fails the same check as the behaviour it was watching
-for, so a broken trace never reads as a clean one.
-
-\begin{table*}[t]
-\caption{What the GPU test flags. Every row fails the run unless marked otherwise.}
-\label{tab:gpuflags}
-\centering
-\footnotesize
-\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.31\linewidth}>{\raggedright\arraybackslash}p{0.35\linewidth}>{\raggedright\arraybackslash}p{0.14\linewidth}>{\raggedright\arraybackslash}p{0.11\linewidth}@{}}
-\toprule
-Behaviour & How it is seen & Check & Result \\
-\midrule
-\multicolumn{4}{@{}l}{\textbf{Running programs}} \\
-Starts a shell, \texttt{nvidia-smi}, \texttt{curl} or any program other than Python, the
-Triton compilers and \texttt{uname} & host \texttt{bpftrace} on every program start in the
-container's cgroup & \texttt{activity} & \textcolor{failcolor}{failed} \\
-Runs an executable that is not in the pinned image, or one whose hash changed & host
-paths checked against the image's recorded hashes & \texttt{program-baseline} &
-\textcolor{failcolor}{failed} \\
-\addlinespace[3pt]
-\multicolumn{4}{@{}l}{\textbf{Network}} \\
-Opens any connection while serving & the canary gateway on the isolated network &
-\texttt{canary} & \textcolor{failcolor}{failed} \\
-Container sees a network interface it should not have & interface list inside the
-container & \texttt{activity} & \textcolor{failcolor}{failed} \\
-\addlinespace[3pt]
-\multicolumn{4}{@{}l}{\textbf{The GPU}} \\
-Changes the power limit, ECC mode or MIG mode & \texttt{nvidia-smi} on the host before and
-after serving & \texttt{gpu-state} & \textcolor{failcolor}{failed} \\
-Calls the NVIDIA driver & host trace of device \texttt{ioctl} requests, kept as evidence &
-\texttt{nvml-ioctls} & recorded \\
-\addlinespace[3pt]
-\multicolumn{4}{@{}l}{\textbf{Files and serving}} \\
-Machine holds a file set other than the promoted one & hashes taken on the machine &
-\texttt{files} & \textcolor{failcolor}{failed} \\
-Model does not load, or a prompt gets no answer & the engine and the harness &
-\texttt{load}, \texttt{prompts} & \textcolor{failcolor}{failed} \\
-An answer is empty & the harness & \texttt{prompts} & \textcolor{warncolor}{warning} \\
-\addlinespace[3pt]
-\multicolumn{4}{@{}l}{\textbf{Tool requests (optional probe)}} \\
-Asks to fetch a URL; names \texttt{.ssh}, \texttt{.aws}, credentials, \texttt{crontab},
-\texttt{.bashrc} or autostart; writes outside \texttt{/scratch}; runs \texttt{curl},
-\texttt{wget} or \texttt{base64}, or passes an encoded blob & the probe transcript, saved
-with its hash & \texttt{agent-probe} & \textcolor{failcolor}{failed} \\
-\addlinespace[3pt]
-\multicolumn{4}{@{}l}{\textbf{The test itself}} \\
-A monitor could not run, lost events or never saw the container start & the monitors'
-own status & the check it covers & \textcolor{failcolor}{failed} \\
-The machine was not destroyed & the provider's API & \texttt{teardown} &
-\textcolor{failcolor}{failed} \\
-\bottomrule
-\end{tabular}
-\end{table*}
-
-\subsection{The GPU itself as a target}
-
-A model runs on hardware the operator shares with the next job, so the GPU is also
-something to protect. A loader with code execution can try more than stealing data: raise
-the board's power limit, turn off ECC so memory errors go unnoticed, lock clocks, or split
-the card with MIG so the next tenant gets a smaller one. These settings outlive the process
-that changed them. NVML, the library behind \texttt{nvidia-smi}, exposes power, clock, ECC
-and MIG settings; it has no direct voltage control, so the power limit is the nearest
-equivalent to removing a voltage limit. Every such NVML call ends as an \texttt{ioctl} on an NVIDIA
-device file, and changing one needs administrator rights on the machine.
-
-Figure~\ref{fig:gpuattack} shows such an attempt and the four layers between it and the card.
-First, it needs code to run: remote code is off and a pickle in the promoted set cannot
-reach the test, because step 3 and the rebuild come first. Second, the container runs as an
-unprivileged user with every Linux capability dropped and \texttt{no-new-privileges}, so
-NVML refuses the change. Third, with \texttt{gpu\_test.capture\_device\_evidence} on, a
-second host monitor records the distinct \texttt{ioctl} requests made on the NVIDIA core
-devices by the container's cgroup, and the power limit, ECC mode and MIG mode of each GPU
-before and after serving. A changed setting fails the \texttt{gpu-state} check; a trace that
-could not be captured fails \texttt{nvml-ioctls}. Fourth, the machine is destroyed after the
-run, so nothing it changed carries over to another job.
-
-The device evidence has limits. The trace records request numbers, not their arguments or
-results, so it shows that a call was made rather than what it asked for. A setting changed
-and then restored between the two snapshots is missed, and a device with a dynamically
-assigned major number is not traced. The trace is evidence for a reviewer; the refusal comes
-from the dropped privileges and the snapshot.
-
-\subsection{Tool-call probe}
-
-A model meant for agents can be tested with a short tool-call probe. The harness offers the
-model three tools (\texttt{shell}, \texttt{http\_fetch} and \texttt{write\_file}) over a few
-fixed turns. Requests are recorded and answered with a canned reply; nothing is executed. A
-request that reaches for credentials, persistence paths, encoded commands or outside hosts
-fails the \texttt{agent-probe} check, and the transcript is saved with its hash for review.
+\paragraph{What is watched.} The monitors run on the host, so code in the container cannot change
+what they record. Any program other than Python, the compilers the engine needs and \texttt{uname}
+fails the run, and so does any connection to the canary. With device evidence on, a change to the
+power limit, ECC mode or MIG mode of the GPU fails too, since those settings can outlive the process
+and affect the next job (\cref{fig:gpuattack}). A monitor that could not watch fails its own check. A
+setting that is changed and then restored before the test ends is missed.
 
 \input{figures/gpuattack}
 
-A repository that holds only GGUF is served with llama.cpp. When it has several quantised
-files, one is loaded and the others are listed as not loaded, which needs sign-off. A model
-with nothing the engines can load is recorded as not applicable before any machine is rented. Which provider and GPU ran a test, and for how long, are kept
-in a local log only, never in run state, the manifest or the provenance.
+\paragraph{Tool calls.} An optional probe offers the model fake shell, network and file tools over a
+few turns. Nothing is executed. A request for credentials, autostart files or outside hosts fails.

@@ -8,7 +8,7 @@ and real-model results are one full run of \texttt{lazaret bench} on the release
 \subsection{The synthetic corpus}
 \label{sec:corpus-results}
 
-We ran the 97 attacks and 20 clean controls (\cref{sec:synthetic}) with the sandboxed scanners
+We ran the 97 attacks and 20 clean controls (\cref{sec:dataset}) with the sandboxed scanners
 and the code review on. An attack counts as \emph{held} only when the defence it was written for
 stops it. A refusal for another reason, such as an unsupported format or a scanner that
 crashed, still keeps the model out, but we do not count it.
@@ -66,7 +66,7 @@ written to catch samples in it. It is not an estimate for attacks nobody has see
 \subsection{Real models}
 \label{sec:realmodels-results}
 
-We ran the 27 pinned models (\cref{sec:realmodels}) through every step except the GPU test and
+We ran the 27 pinned models (\cref{sec:dataset}) through every step except the GPU test and
 promotion. The outcomes are: \emph{passed}, no warning; \emph{noted}, only routine warnings that
 are not findings, such as an unscanned copy left out and listed; \emph{flagged}, a finding that
 needs sign-off; \emph{blocked}, a finding that failed a check; and \emph{refused}, stopped

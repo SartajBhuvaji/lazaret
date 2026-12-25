@@ -1,62 +1,20 @@
 \section{Weight Diff}
 \label{sec:weightdiff}
 
-File scanners cannot see a behaviour written into the weights. For a fine-tune whose base
-is trusted, the weight diff compares the two. It downloads the base's top-level
-safetensors at the pinned commit with the same sandboxed download as step~2, compares
-every shared tensor in a second container with quarantine read-only, and then deletes the
-base. Tensors are read from the file bytes, never by loading the model.
-
-\subsection{What it computes}
-
-For each pair of tensors that match by name and shape, the worker computes the cosine
-similarity between model and base and the norm of the change. For matrices it also
-estimates how much of the change lies in its largest singular direction. Three checks use
-these:
+File scanners cannot see a behaviour written into the weights. When a fine-tune names a trusted base,
+Lazaret downloads the base at a pinned commit and compares every tensor the two share, reading the
+file bytes and never loading the model. Two results need sign-off:
 
 \begin{itemize}
-\item \texttt{lineage}: most tensors must match the base by name and shape, by count and by
-bytes on both sides, and the median cosine over matrices must be at least 0.9. Below 0.5,
-or with too little coverage, the model is not derived from the base; between the two it is
-far from it.
-\item \texttt{changes}: a matrix whose change is more than five times the median of the same
-matrix in other layers, tensors added or missing, and shape changes other than a resized
-vocabulary.
-\item \texttt{edits}: the signature of a targeted edit. A rank-one model edit such as
-ROME~\cite{meng2022rome} writes a fact or trigger into one layer as a change concentrated
-in one direction, while fine-tuning spreads its change over many. A matrix with 30\% or
-more of its change energy in one direction, and more than four times the share of the same
-matrix in other layers, is a warning. So is a single matrix with 50\% or more in one direction,
-which covers an edit with no other layers to compare it with, and so are NaN or infinite
-values.
+\item \texttt{lineage}: the weights do not come from the base the card names. Most tensors must match
+by name and shape, with a median cosine similarity of at least 0.9.
+\item \texttt{edits}: the signature of a targeted edit. A rank-one edit such as
+ROME~\cite{meng2022rome} changes one layer in a single direction, while fine-tuning spreads its
+change over many. A matrix is reported when 30\% or more of its change lies in one direction and that
+is over four times the share in other layers, or when it is 50\% or more on its own.
 \end{itemize}
 
-\subsection{Notes, not warnings}
-
-If every finding were a warning, nearly every real fine-tune would
-produce one: distilled models that name no base, heavily retrained models far from theirs,
-merged adapters whose change is legitimately low rank, buffers saved by one checkpoint and
-not the other. A warning that every model raises trains reviewers to approve without
-reading. So only \texttt{edits} and \texttt{lineage} warn by default: the signature of a
-targeted edit, and a model whose weights do not come from the base it names. Everything else
-the diff finds is a note, and a stricter deployment can turn those back into warnings. A base
-that cannot be found is one of these notes, so the comparison is then skipped without sign-off.
-A diff that should run but cannot (a download or setup failure) still fails.
-
-\subsection{Inherited peaks}
-
-The scan's tensor check flags peaks that stand apart from the rest of a tensor
-(\cref{sec:scan}). Some models have such outliers by design, and fine-tunes inherit them. The diff worker records, for each
-flagged tensor, where the base's largest value sits and how large it is. A peak is
-inherited when the base peaks at the same element, at 90\% or more of the limit, and the
-model has not raised it by more than a quarter; the scan finding then becomes a note. This
-applies to a model close to its base or far from it, but not to one that is not derived
-from it, since the exact element match is evidence only when the model comes from that base.
-
-\subsection{Coverage}
-
-The diff applies to top-level safetensors, GGUF and kept ONNX weights. It does not apply to
-merges (several bases), PEFT adapters, pre-quantised weights, quantised bases, or bases over
-a size cap; each of those is recorded as not applicable with the reason. GGUF and ONNX
-copies are compared with the base's safetensors through name maps; ONNX initializers are
-matched by name and shape without guessing how an exporter renamed or fused them.
+Everything else the diff finds is a note by default, because nearly every honest fine-tune would
+raise it. A large weight that the base has at the same position is also a note. The diff does not
+apply to merges, adapters or models that are already quantised. If the base cannot be found, the
+comparison is skipped with only a note.

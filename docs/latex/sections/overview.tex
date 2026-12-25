@@ -2,88 +2,25 @@
 \label{sec:overview}
 
 \input{figures/pipeline}
-\input{figures/statuses}
 
-\begin{table}[t]
-\caption{The eight steps of a run. Sandboxed steps run in a gVisor container with quarantine
-as the only writable mount (rebuild writes only to \texttt{rebuilt/}).}
-\label{tab:steps}
-\vskip 0.1in
-\begin{center}
-\begin{small}
-\begin{tabular}{@{}rlll@{}}
-\toprule
-& Step & Where & Reads \\
-\midrule
-1 & resolve & host & Hub API, small text \\
-2 & download & sandbox & pinned files \\
-3 & scan & sandbox & quarantine (ro) \\
-4 & template & sandbox & templates, tokenizer \\
-5 & weight-diff & sandbox & model and base \\
-6 & gpu-test & rented GPU & promoted set \\
-7 & rebuild & sandbox & quarantine \\
-8 & promote & host & rebuilt set \\
-\bottomrule
-\end{tabular}
-\end{small}
-\end{center}
-\vskip -0.1in
-\end{table}
+A \emph{run} takes one repository at one revision through eight steps (\cref{fig:pipeline}). Steps
+that read model files run in a sandbox, and only the last step can write to the trusted bucket.
 
-A \emph{run} takes one model repository and one requested revision through the eight steps
-of \cref{tab:steps}, shown in \cref{fig:pipeline}. The GPU test runs after the rebuild in practice, since it loads the
-rebuilt weights; the numbering follows the order in which the checks were designed.
+\paragraph{Statuses.} Every step records named checks. A check is \emph{passed}, \emph{warning}
+or \emph{failed}; \emph{skipped} exists only in a testing mode that the promote step refuses. A
+warning is suspicious but often legitimate, so the run goes on and people sign it off. A check that
+could not run, because a scanner crashed, a key was missing or a monitor saw nothing, is failed.
+The run continues after a failure where it safely can, so the report shows every problem and not
+only the first. Facts that nearly every model would raise are recorded as notes, which need no
+action.
 
-\subsection{Statuses and the gate}
+\paragraph{Approvals.} Each finding has an identity: the file and its hash, the evidence, the tool
+and its version, and a digest of the policy. An approval covers the identities it names, so a
+warning that changes later needs a new sign-off. Approvals and rejections live in an append-only
+log where each entry is chained to the one before. In team mode each approver signs with their own
+key. A rejection is final.
 
-Every step records a list of named checks, and each check has one of four statuses (\cref{fig:statuses}).
-\emph{Passed} needs no action. \emph{Warning} means the finding is suspicious but often
-legitimate; the run continues and the warning must be signed off. \emph{Failed} blocks
-promotion. \emph{Skipped} exists only in a testing mode that the promote step refuses.
-
-Two rules keep failures honest. First, a check that cannot run is failed, not skipped:
-a scanner that crashes or times out, an API key that is missing or rejected, a sandbox
-whose self-test does not show up in its monitor. Second, the run continues after a
-failure where it safely can, so the report shows every result and not only the first
-problem. Some failures stop the run outright (a commit that cannot be pinned, code
-loaded from an unpinned repository), because later steps would have nothing trustworthy
-to check.
-
-Warnings come in two kinds. A \emph{routine} warning is a check that could not apply to
-this model, such as no base to diff against; one command signs all of those off. A
-\emph{finding} must be named one by one. Each finding carries an identity: the file in the
-pinned commit it is about and that file's hash, the evidence, the tool and its version,
-and a digest of the scan and policy configuration. An approval covers the identities it
-names as they were when it was given, so a warning that changes later needs a new
-sign-off, and a rescan with a newer scanner that reports the same text on a different
-file goes back for review.
-
-Some findings are deliberately \emph{notes}: the check passes, and the detail starts with
-``note:''. These are facts a reviewer may want (a tensor peak inherited from the base, an
-end token repointed in the usual way for a chat model) that experience showed to be
-noise as warnings.
-
-\subsection{Run state and decisions}
-
-Run state is one JSON file per run. When a state key is configured, each save writes an
-HMAC into the same file, so the state and its MAC are replaced together and cannot
-disagree after a crash; the promote step refuses a run whose MAC is missing or wrong.
-Each save names the revision it read, so a process holding an older copy (a GPU retry
-beside a running request, say) is refused instead of overwriting newer results.
-
-Approvals and rejections live apart from the pipeline's state, in an append-only log where
-each entry names the hash of the one before and carries its own MAC. A pipeline process
-saving an older copy of the run therefore cannot erase a decision, and two people deciding
-at once are both kept. In team mode each approver signs with an Ed25519 key over the run,
-its commit, the warnings covered, the reason and the time, and the gate holds only public
-keys, so someone holding the state key still cannot forge another person's approval.
-A rejection is final.
-
-\subsection{Configuration and policy}
-
-A run is judged against a policy: allowed licenses and formats, trusted base organisations
-and repositories, the age below which an account or repository is suspicious, and which
-ONNX files to keep. Each step records a digest of the scan and policy configuration it ran
-under. Changing either later makes the evidence out of date, and promotion refuses the run
-until it is requested again. Changing where steps ran (the sandbox provider, the GPU
-engine, the review model) changes nothing that was checked and does not invalidate it.
+\paragraph{State and policy.} Run state is one file per run, with a MAC when a key is configured,
+and promotion refuses a run whose MAC is wrong. The policy sets the allowed licences and formats
+and the trusted base models. Changing it makes earlier evidence out of date, and the run has to be
+requested again.

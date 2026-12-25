@@ -1,125 +1,39 @@
 \section{Static Scanning}
 \label{sec:scan}
 
-\subsection{Scanners and coverage}
+\paragraph{Scanners and coverage.} Lazaret runs ModelScan, ModelAudit, Fickling and gguf-radar,
+each pinned by hash and with no network. A \texttt{coverage} check requires every weight file to be
+read to the end by every scanner its format needs, so a tool that quietly gives up cannot leave a
+file unexamined. Scanners also misread ordinary files: ModelAudit can take a Flax checkpoint, or the
+raw numbers of a weight, for a pickle. Lazaret turns such a finding into a note only after reading
+the file's structure and showing that it is not one.
 
-Each scanner runs as its own container's program, with no network and quarantine mounted
-read-only, pinned by hash in the worker image. Lazaret maps each scanner's severities to
-its own statuses (\cref{tab:scanners}) and parses its report; output that does not parse
-is a failure.
+\paragraph{Data files.} JSON, tokenizer models and safetensors headers are promoted as they are, so
+every reader must see the same thing. Duplicate keys, trailing bytes, overlapping tensors and
+headers that point past the file all fail. Text with no reason to be there, such as unusual
+safetensors metadata or a tool description that mentions credentials, is a warning.
 
-\begin{table}[t]
-\caption{Scanner results and how Lazaret maps them.}
-\label{tab:scanners}
-\vskip 0.1in
-\begin{center}
-\begin{small}
-\begin{tabular}{@{}lp{2.4cm}p{2.4cm}@{}}
-\toprule
-Scanner & Fails on & Warns on \\
-\midrule
-ModelScan & critical, high & medium \\
-ModelAudit & critical & warnings \\
-Fickling & unsafe or denied import & other ML imports, malformed pickle \\
-gguf-radar & malicious & suspicious, incomplete \\
-\bottomrule
-\end{tabular}
-\end{small}
-\end{center}
-\vskip -0.1in
-\end{table}
+\paragraph{Tensor values.} A worker decodes the weights in safetensors, GGUF and ONNX, including
+NVFP4 and FP8. NaN or infinity fails, except in a computed buffer such as an attention mask.
+Constant or nearly constant matrices, identical matrices in two layers, and layers whose scale or
+type differs from their siblings are warnings. For quantised weights, data packed under a zero
+scale fails.
 
-A \texttt{coverage} check makes the combination explicit. Every weight file must be read by
-every check its format needs: pickles by ModelScan, ModelAudit and Fickling; safetensors by
-Lazaret's header check and ModelAudit; GGUF by gguf-radar and ModelAudit; ONNX by Lazaret's
-parser and ModelAudit. A file one of them did not finish fails coverage, so a scanner that
-silently skips a file cannot leave it unexamined. A PyTorch pickle that is left out because it
-duplicates kept safetensors needs only ModelScan and Fickling to finish, since ModelAudit
-often stops part way through a large one. If its index lists tensors the safetensors do not
-hold, it is not a plain copy, and that is a warning.
+A single planted value is harder to separate from normal weights, which often reach 64 times the
+RMS of their matrix. Natural large weights fall off step by step, while a planted one usually has
+nothing near it. So a peak is a warning when it is at least 64 times the RMS and there is a gap of
+at least eight times among the 1{,}024 largest values. It is not reported when another layer has a
+similar peak in the same channel that does fall off, which is common in small embedding models. A
+value planted in that channel at a natural size is therefore missed.
 
-Scanners disagree about what normal PyTorch checkpoints contain. Every PyTorch pickle calls
-\texttt{torch.\_utils.\_rebuild\_tensor\_v2}, which ModelAudit cannot prove safe, and
-Fickling flags any module path on its unsafe list, which catches training libraries such as
-\texttt{accelerate}. Lazaret treats those specific cases as notes or warnings rather than
-failures, since the pickle is never run and is rebuilt into safetensors anyway (\cref{sec:rebuild}).
+\paragraph{Two copies.} When a repository has both safetensors and GGUF, each run of 256 values must
+point the same way in both. A cosine similarity below 0.3 is a warning.
 
-ModelAudit also takes some files for pickles that are not. A Flax checkpoint can start with a
-byte that is a pickle opcode, and so can the raw numbers of a weight inside a PyTorch archive.
-Lazaret does not trust the file's name in either case. For a left-out Flax file, a sandboxed
-worker must read the whole file as one msgpack map. For a PyTorch entry, the archive must use
-it only as the numbers of a tensor of that size, and Python's own pickle reader must stop
-before it looks up any name. Only then do the findings from that misreading become notes; any
-other finding in the file keeps its level.
+\paragraph{Architecture.} For common layouts, the tensors must match what the config describes:
+layer counts, widths, vocabulary size and tied matrices. A layout Lazaret does not know is recorded
+as \emph{not checked} and does not ask for sign-off, since that would make every new model release a
+warning no reviewer could act on.
 
-\subsection{Lazaret's own validators}
-
-Data files are promoted as they are, so Lazaret checks them strictly: every reader must see
-the same thing. JSON must be UTF-8 without a byte order mark, with no key twice in one
-object, no \texttt{NaN} or \texttt{Infinity}, no unpaired surrogates and no more than 128
-levels of nesting, because parsers disagree on each of those and a file that two readers
-read differently can show a reviewer one thing and the model another. A SentencePiece
-model must be well-formed protobuf to the last byte, with only known fields and exactly one
-unknown piece. Any other data file fails, since there is no check for it.
-
-A \texttt{promoted-data} check looks for text that has no reason to be there: unusual
-safetensors metadata, JSON files that no loader reads and no config names, and tool
-descriptions that mention credentials, downloads or encoded commands. Each is a warning.
-
-Safetensors headers must be sane: known dtypes, sizes that match shapes, tensors packed end
-to end with nothing after them, and a shard index that matches the shards. Trailing bytes,
-overlapping offsets and a header that claims to run past the file are each failures.
-
-\subsection{Tensor checks}
-
-A read-only worker decodes F16, BF16, F32 and F64 values in kept safetensors, GGUF and ONNX
-weights. NaN or infinity fails, even in a bias; the exception is a buffer computed from the
-config, such as an attention mask, and only when every value in it is zero or $-\infty$. For
-matrices of at least 1{,}024 values, a constant or nearly constant matrix is a warning, and so
-is a peak that stands apart. Matrices whose names differ only by a layer number are compared
-with each other: identical bytes in two layers is a warning, and with five or more comparable
-layers, an RMS more than 16 times above or below the group median or a dtype unlike the
-majority is a warning. Each finding records the exact measurement, so a rescan that sees 64.01
-where an approval covered 64.00 asks again even though both display as 64.0.
-
-\paragraph{Peaks that stand apart.} Trained models often have weights 64 times the RMS or
-more, but these fall off step by step, while a planted value usually has nothing near it. So a peak
-has to be at least 64 times the RMS and also show a gap of at least eight times somewhere among
-the 1{,}024 largest magnitudes. One natural pattern looks planted. Small BERT embedding models
-and some quantised models have one channel with a very large weight in several layers, and in
-some of those layers only that weight is left. The warning is dropped when everything that
-stands apart lies in one row or column and another layer has a peak in the same place that does
-fall off gradually and is at least half as large. The cost is a known blind spot: a value
-planted in that same channel at a natural size is not found.
-
-\paragraph{Quantised weights.} NVFP4 and FP8 weights are recognised without configuration and
-decoded with their scales. Packed data under a zero block scale, or scales that do not fit
-their weight, fail. Scales with at most two distinct values, scale products large enough to
-overflow, and a full-precision copy left beside a quantised weight are warnings.
-
-\paragraph{Copies in two formats.} When a repository keeps both safetensors and GGUF, the
-worker matches the tensors the two share and dequantises the GGUF side. Each run of 256 values
-must point the same way in both copies; a cosine similarity below 0.3 is a warning. Honest
-copies differ in scale, so an edit that keeps the direction of a run is not found.
-
-An \texttt{architecture} check compares the root \texttt{config.json} with the safetensors
-headers for the layouts it knows (Llama and Mistral, Qwen2 and Qwen3 with their
-mixture-of-experts variants, Gemma, BERT, GPT-2, ChatGLM, GLM and GLM4): layer counts, head
-widths, grouped-query projections, vocabulary size against embedding rows, and tokenizer ids
-that fit. For BERT it also checks the output layer of a classification or question answering
-model against the labels in the config. A tied output matrix and constants such as position ids
-are compared byte for byte with the one value they can have.
-
-A layout the check cannot express, such as a new vision or quantised variant, is reported as
-\emph{layout not checked}. Asking for sign-off here would make every new model release a
-warning no reviewer could act on. The result is recorded and does not count as evidence, and
-wrong, missing or unexpected tensors in a known layout still fail or warn. The trade-off is that
-an ordinary model which claims to be quantised skips this one check.
-
-\subsection{Pickle detonation}
-
-Optionally, Lazaret loads each pickle stream in its own container with no network and
-read-only files, using an unpickler that resolves standard-library globals and stubs
-third-party ones. An in-process audit hook and the gVisor monitor report what it does.
-A payload can wait or check where it is before acting, so a quiet detonation is evidence,
-not proof; the static scanners and the rebuild, which never runs a pickle, still apply.
+\paragraph{Detonation.} Optionally, each pickle is loaded in its own container with third-party
+imports stubbed, and its behaviour is recorded. A payload can wait, so a quiet result is evidence and
+not proof.
