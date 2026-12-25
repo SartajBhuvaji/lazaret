@@ -381,3 +381,29 @@ def test_fetch_small_refuses_the_cdn_without_a_sha256_or_another_host() -> None:
     evil = cdn_client(b"x", [], "https://evil.example/x")
     with pytest.raises(HubError, match="redirects away"):
         evil.fetch_small("org/model", COMMIT, "tokenizer.json", 100, lfs_sha256="0" * 64)
+
+
+def test_fetch_head_asks_for_and_keeps_only_the_start() -> None:
+    seen: list[httpx.Request] = []
+    whole = link_client(httpx.Response(200, content=b"x" * 100), seen)
+    assert whole.fetch_head("org/model", COMMIT, "a.dat", 8) == b"x" * 8  # Range ignored
+    assert seen[0].headers["range"] == "bytes=0-7"
+    part = link_client(httpx.Response(206, content=b"x" * 5), [])
+    assert part.fetch_head("org/model", COMMIT, "a.dat", 8) == b"x" * 5
+    empty = link_client(httpx.Response(416), [])
+    assert empty.fetch_head("org/model", COMMIT, "a.dat", 8) == b""
+
+
+def test_fetch_head_errors() -> None:
+    with pytest.raises(HubError, match="pinned commit"):
+        link_client(httpx.Response(200), []).fetch_head("org/model", "main", "a.dat", 8)
+    for status, message in ((403, "no access"), (500, "returned 500")):
+        with pytest.raises(HubError, match=message):
+            link_client(httpx.Response(status), []).fetch_head("org/model", COMMIT, "a.dat", 8)
+    with pytest.raises(HubError, match="redirects away"):
+        cdn_client(b"x", []).fetch_head("org/model", COMMIT, "a.dat", 8)
+    with pytest.raises(HubError, match="redirects away"):
+        cdn_client(b"x", [], "https://evil.example/x").fetch_head(
+            "org/model", COMMIT, "a.dat", 8, lfs_sha256="0" * 64
+        )
+    assert cdn_client(b"xy", []).fetch_head("o/m", COMMIT, "a.dat", 1, lfs_sha256="0" * 64) == b"x"

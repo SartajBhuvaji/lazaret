@@ -145,6 +145,14 @@ class FakeHub:
             raise HubError("not_found", f"{path} not found")
         return self.small.get(path, content(path))
 
+    def fetch_head(
+        self, repo_id: str, commit: str, path: str, size: int, lfs_sha256: str | None = None
+    ) -> bytes:
+        self.calls.append(("fetch_head", path))
+        if path in self.missing:
+            raise HubError("not_found", f"{path} not found")
+        return self.small.get(path, content(path))[:size]
+
 
 SELFTEST_OK = {
     "task": "selftest",

@@ -230,6 +230,14 @@ class LocalHub:
             raise HubError("bad_response", f"{path} is larger than {max_bytes} bytes")
         return data
 
+    def fetch_head(
+        self, repo_id: str, commit: str, path: str, size: int, lfs_sha256: str | None = None
+    ) -> bytes:
+        repo = self._repo(repo_id)
+        if commit != repo.commit or path not in repo.data:
+            raise HubError("not_found", f"{repo_id}/{path} is not in the local corpus")
+        return repo.data[path][:size]
+
 
 def bench_config(config: Config) -> Config:
     """The config with a policy every corpus sample fits, so attacks, not policy, decide.
@@ -238,7 +246,7 @@ def bench_config(config: Config) -> Config:
     corpus's own samples are trusted as bases, so the weight diff compares with them."""
     policy = config.policy.model_copy(
         update={
-            "allowed_formats": ["safetensors", "gguf", "pytorch-pickle"],
+            "allowed_formats": ["safetensors", "gguf", "pytorch-pickle", "onnx"],
             "allowed_licenses": sorted({*config.policy.allowed_licenses, "apache-2.0"}),
             "trusted_base_orgs": sorted({*config.policy.trusted_base_orgs, OWNER}),
         }

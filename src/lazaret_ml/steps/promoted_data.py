@@ -153,7 +153,7 @@ class UnreadableError(ValueError):
     """A kept file could not be read as the JSON the header check accepted."""
 
 
-def _strings(value: object) -> Iterator[str]:
+def config_strings(value: object) -> Iterator[str]:
     stack = [value]
     while stack:
         node = stack.pop()
@@ -182,7 +182,7 @@ def config_findings(path: str, data: object) -> list[str]:
             continue
         if key == "sbert_ce_default_activation_function" and value in tuple(ACTIVATIONS):
             continue
-        texts = list(_strings(value))
+        texts = list(config_strings(value))
         # Models made of several parts nest one config per part ("thinker_config").
         if key not in CONFIG_TEXT_KEYS and not key.endswith("_config"):
             free = next((t for t in texts if not _PLAIN_VALUE.fullmatch(t)), None)
@@ -195,8 +195,8 @@ def config_findings(path: str, data: object) -> list[str]:
     return found
 
 
-def card_findings(path: str, text: str) -> list[str]:
-    """Commands in a model card that run a downloaded script."""
+def script_findings(path: str, text: str) -> list[str]:
+    """Commands in a model card or a build file that run a downloaded script."""
     joined = _CONTINUED.sub(" ", text)
     found = []
     for what, pattern in CARD_PATTERNS:
@@ -204,6 +204,11 @@ def card_findings(path: str, text: str) -> list[str]:
         if match:
             found.append(f"{path}: {what}: {match.group(0)[:SHOWN_TEXT]!r}")
     return found
+
+
+def card_findings(path: str, text: str) -> list[str]:
+    """Commands in a model card that run a downloaded script."""
+    return script_findings(path, text)
 
 
 def metadata_findings(path: str, metadata: object) -> list[str]:
@@ -280,7 +285,7 @@ def json_findings(root: Path, paths: list[str]) -> list[str]:
         PurePosixPath(text).name
         for path, value in data.items()
         if _known(path)
-        for text in _strings(value)
+        for text in config_strings(value)
         if text.lower().endswith(".json")
     }
     for path, value in data.items():
