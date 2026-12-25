@@ -87,7 +87,7 @@ local_scheme = "no-local-version"
 packages = ["src/lazaret_ml"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/", "tests/", "README.md", "CHANGELOG.md", "LICENSE", "lazaret.example.yaml"]
+include = ["src/", "tests/", "README.md", "CHANGELOG.md", "LICENSE", "lazaret.example.yaml", "do_lazaret.example.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

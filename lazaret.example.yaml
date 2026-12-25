@@ -74,6 +74,9 @@ gpu_test:
   dedicated_gpu: false
   engine: vllm          # or sglang; the image is pinned by digest unless you set image
   max_minutes: 90       # the machine shuts itself down after this
+  # Never rent a machine that would cost more than this for max_minutes, in US dollars. Only
+  # digitalocean's prices are looked up; with a limit set, the others are never rented.
+  # max_cost_usd: 10
   # auto: probe feed-forward units one at a time (shard) for families whose serving
   # recipe needs several GPUs, serve the whole model (full) otherwise.
   detonation_tier: auto
@@ -102,8 +105,9 @@ gpu_test:
   #   programs:
   #     /usr/local/bin/python3: <executable-sha256>
   digitalocean:
-    region: tor1
-    size: gpu-h100x1-80gb
+    # auto: the cheapest NVIDIA size the model fits on, in any region that has one free.
+    # Or name both, for example size: gpu-h100x1-80gb and region: tor1.
+    size: auto
   lambda_cloud:
     region: us-east-1
     instance_type: gpu_1x_h100_pcie
