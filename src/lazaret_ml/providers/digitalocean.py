@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 
 from lazaret_ml.gpu.machine import GpuSetupError
 from lazaret_ml.gpu.provisioning import GpuCapacityUnavailable
+from lazaret_ml.gpu.rental import Offer
 from lazaret_ml.trust import bucket as store
 from lazaret_ml.trust.bucket import BucketError, S3Bucket, bucket_and_prefix, reason
 
@@ -193,6 +194,64 @@ def _gpu_count(size: str) -> int:
     return int(found[1]) if found else 1
 
 
+# The NVIDIA AI/ML-ready image for each GPU count; eight GPUs need the one with NVLink.
+GPU_IMAGES = {1: "gpu-h100x1-base", 8: "gpu-h100x8-base"}
+
+
+def _client(secrets: Secrets, purpose: str) -> Any:  # noqa: ANN401 - pydo is untyped
+    token = secrets.get("DIGITALOCEAN_TOKEN")
+    if not token:
+        raise GpuSetupError(f"{purpose} on DigitalOcean needs DIGITALOCEAN_TOKEN")
+    try:
+        from pydo import Client
+    except ImportError:
+        raise GpuSetupError("pydo is not installed; install lazaret-ml[digitalocean]") from None
+    return Client(token=token)
+
+
+def sizes(secrets: Secrets, client: Any = None) -> list[Offer]:  # noqa: ANN401
+    """Every Droplet size, with its price and the regions that have it now."""
+    client = client or _client(secrets, "a GPU rental")
+    found: list[Offer] = []
+    try:
+        for page in range(1, 11):
+            reply = client.sizes.list(per_page=200, page=page)
+            found += [_offer(row) for row in reply["sizes"]]
+            if not reply.get("links", {}).get("pages", {}).get("next"):
+                return found
+    except Exception as exc:
+        raise GpuSetupError(
+            f"cannot read DigitalOcean's machine sizes: {type(exc).__name__}"
+        ) from None
+    raise GpuSetupError("cannot read DigitalOcean's machine sizes: the list does not end")
+
+
+def _offer(row: dict[str, Any]) -> Offer:
+    gpu = row.get("gpu_info") or {}
+    vram = gpu.get("vram") or {}
+    if gpu and str(vram.get("unit")).lower() != "gib":
+        raise ValueError("GPU memory in an unknown unit")
+    return Offer(
+        size=str(row["slug"]),
+        regions=tuple(map(str, row["regions"])) if row["available"] else (),
+        hourly=float(row["price_hourly"]),
+        disk_gb=float(row["disk"]),
+        gpus=int(gpu.get("count") or 0),
+        memory_gib=float(vram.get("amount") or 0),
+        model=str(gpu.get("model") or ""),
+    )
+
+
+def serves(offer: Offer) -> bool:
+    """Whether the GPU test can use this size: NVIDIA, a GPU count with a known image, and
+    not a spot machine, which can be taken back during the test."""
+    return (
+        offer.model.startswith("nvidia")
+        and offer.gpus in GPU_IMAGES
+        and not offer.size.endswith("-spot")
+    )
+
+
 class Droplets:
     """Droplets for one job, tagged ``lazaret``. Only this host holds the token."""
 
@@ -207,16 +266,7 @@ class Droplets:
         self.purpose = purpose
         self.ssh_user = config.ssh_user
         if client is None:
-            token = secrets.get("DIGITALOCEAN_TOKEN")
-            if not token:
-                raise GpuSetupError(f"{purpose} on DigitalOcean needs DIGITALOCEAN_TOKEN")
-            try:
-                from pydo import Client
-            except ImportError:
-                raise GpuSetupError(
-                    "pydo is not installed; install lazaret-ml[digitalocean]"
-                ) from None
-            client = Client(token=token)
+            client = _client(secrets, purpose)
         self.client = client
         self.key_id: int | None = None  # this job's account SSH key, while it exists
 
