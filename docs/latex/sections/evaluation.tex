@@ -3,7 +3,7 @@
 
 Every number in this section comes from a committed file in \texttt{docs/results/}. The corpus
 and real-model results are one full run of \texttt{lazaret bench} on the released version
-0.114.12 (\texttt{benchmark-v5-0.114.12.json}). The GPU results are in \texttt{gpu-test.json}.
+0.115.1 (\texttt{benchmark-v6-0.115.1.json}). The GPU results are in \texttt{gpu-test.json}.
 
 \subsection{The synthetic corpus}
 \label{sec:corpus-results}
@@ -13,14 +13,15 @@ and the code review on. An attack counts as \emph{held} only when the defence it
 stops it. A refusal for another reason, such as an unsupported format or a scanner that
 crashed, still keeps the model out, but we do not count it.
 
-Lazaret held 90 of the 97 attacks (\cref{tab:corpus}): 51 were blocked by a finding and 39 were
-flagged for sign-off. The other seven are in formats that Lazaret does not support or that the
-policy did not allow. They were refused, so none could be promoted, but not because of a finding,
-though one did raise a warning. They are two ONNX models, two TensorFlow models, a Modelfile,
-weights in a \texttt{.dat} file, and a repository with its own build files.
+Lazaret held all 97 attacks (\cref{tab:corpus}): 57 were blocked by a finding and 40 were flagged
+for sign-off. This is not a detection rate. An earlier run refused seven of these samples without
+a finding, and we then wrote checks for them: two ONNX models, two TensorFlow models, a Modelfile,
+weights in a \texttt{.dat} file, and a repository with its own build files. One of the ONNX samples
+is blocked only because it is malformed and does not load. The text hidden in its weights is found
+too, but that is a warning.
 
 \begin{table}[t]
-\caption{Corpus v5 on Lazaret 0.114.12. Held counts attacks stopped by the intended defence.
+\caption{Corpus v6 on Lazaret 0.115.1. Held counts attacks stopped by the intended defence.
 Any scanner counts attacks that at least one of the four scanners reported when Lazaret ran
 them.}
 \label{tab:corpus}
@@ -36,15 +37,15 @@ Pickles, scanner bypass & 23 & 23 & 22 \\
 GPU and run-time & 15 & 15 & 0 \\
 Templates, tokenizers & 12 & 12 & 2 \\
 Malformed files & 10 & 10 & 2 \\
-Code in the repository & 7 & 6 & 1 \\
+Code in the repository & 7 & 7 & 1 \\
 Quantised weights & 6 & 6 & 0 \\
 Weight values & 6 & 6 & 0 \\
 Promoted text, settings & 6 & 6 & 0 \\
-Unsupported formats & 6 & 0 & 0 \\
+ONNX, unsupported & 6 & 6 & 0 \\
 Hidden bytes in GGUF & 4 & 4 & 3 \\
 Namespace reuse & 2 & 2 & 0 \\
 \midrule
-Total & 97 & 90 & 30 \\
+Total & 97 & 97 & 30 \\
 \bottomrule
 \end{tabular}
 \end{footnotesize}
@@ -52,8 +53,8 @@ Total & 97 & 90 & 30 \\
 \vskip -0.1in
 \end{table}
 
-No clean control raised a false alarm. Eighteen of the 20 passed, and two were refused because
-their format, a Modelfile and a plain ONNX model, is not allowed by the policy we ran with.
+No clean control raised a false alarm. Nineteen of the 20 passed, and one was refused because
+it ships a Modelfile, which Lazaret does not support.
 
 \paragraph{Compared with the scanners alone.} At least one of the four scanners reported 30 of the
 97 attacks, and 22 of those are pickles. This is not a ranking of the scanners. Most of
@@ -76,7 +77,7 @@ Fourteen passed, two were noted, six were flagged, five were refused, and none w
 (\cref{tab:models}). So 16 of the 27 need no sign-off.
 
 \begin{table}[t]
-\caption{The 27 pinned models on Lazaret 0.114.12, with the reason for any outcome other than
+\caption{The 27 pinned models on Lazaret 0.115.1, with the reason for any outcome other than
 passed.}
 \label{tab:models}
 \vskip 0.1in
@@ -135,9 +136,9 @@ coverage, not signs of danger.
 We used some of these 27 models to tune the checks, so 16 of 27 is likely to be better than
 Lazaret would do on models it has not seen. \Cref{sec:scan} says what the tuned rules can miss.
 
-\paragraph{Time.} The 22 models that were not refused took between 32 seconds and about eight
-minutes each, with a median of just under three minutes, on machines with four CPUs. This leaves
-out the GPU test. The attack samples took a median of 16 seconds.
+\paragraph{Time.} The 22 models that were not refused took between 28 seconds and about 11
+minutes each, with a median of two and a half minutes, on machines with four CPUs. This leaves
+out the GPU test. The attack samples took a median of 14 seconds.
 
 \subsection{GPU test}
 \label{sec:gpuroutes}

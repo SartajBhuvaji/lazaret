@@ -11,8 +11,8 @@ formats, on an older version, and the 15 run-time samples were scored without a 
 \item \textbf{Fixed thresholds.} Anyone can read them. The sample \texttt{crafted-weight-backdoor} is
 caught at exactly 64.0 times the RMS, so a slightly smaller value would pass. A value hidden behind a
 series of smaller ones, or data in the low bits of trained weights, is not found.
-\item \textbf{Unsupported formats.} Refusing them is safe, but it is not detection, and honest models in
-those formats are refused too.
+\item \textbf{Unsupported formats.} Refusing them is safe, but it is not detection: the refused files are
+read for a few known signs only, and honest models in those formats are refused too.
 \item \textbf{Quiet code.} Code that stays inside the serving process, starts nothing and connects
 nowhere would not be flagged by the GPU test. Isolation limits the harm.
 \item \textbf{People.} Warnings rely on someone reading them, and every warning turned into a note is a

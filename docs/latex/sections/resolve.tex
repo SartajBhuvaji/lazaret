@@ -9,7 +9,8 @@ to a hash, then checks:
 known organisation, or a very new account or repository, is a warning.
 \item \textbf{Formats.} Weights in a supported format are kept. Known copies in other runtimes'
 formats are \emph{left out}: listed and scanned where size allows, but never promoted. Anything
-unrecognised fails.
+unrecognised fails, and the files behind the refusal are read for a few known signs of an attack,
+such as a pickle under another name or a build file that pipes a download to a shell.
 \item \textbf{Remote code.} Any Python file, and any class a config asks a library to import, is a
 warning. This includes classes named by a dotted path for sentence-transformers, which some
 versions load without \texttt{trust\_remote\_code}. A reference into another repository fails, because that code is not
