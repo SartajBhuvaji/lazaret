@@ -185,7 +185,7 @@ it, and the other tabs cover the rest of the run. **What was tested** has:
 - **Every check**: every check of every step with its status, including routine
   not-applicable checks and their reasons, and steps that have no checks yet.
 - **Model family**: the family named by the architecture check and its tier (fully
-  checked or review tier), with the list of registered families. A family not on the
+  checked, layout not checked, or review tier), with the list of registered families. A family not on the
   list is unsupported.
 - **GGUF**, for runs with GGUF files: how the GPU test served them (engine and pinned
   images) or why it did not, the weight diff against the base, and the scan checks that

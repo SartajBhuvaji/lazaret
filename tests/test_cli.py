@@ -441,6 +441,24 @@ def test_sandbox_check_failures(config: Path, fake_sandbox: FakeSandbox) -> None
     assert "runsc" in json.loads(result.stdout)["error"]
 
 
+def test_bench_run_checks_the_sandbox_before_scoring(
+    config: Path, fake_sandbox: FakeSandbox, tmp_path: Path
+) -> None:
+    import benchsamples
+
+    corpus = tmp_path / "corpus"
+    benchsamples.write(corpus)
+    fake_sandbox.setup_error = "gVisor runtime runsc is registered without --directfs=false"
+    out = tmp_path / "results.json"
+    result = run(config, "bench", "run", str(corpus), "--out", str(out))
+    assert result.exit_code == 2, result.output
+    assert "sandbox is not ready" in result.output
+    assert "--directfs=false" in result.output
+    # It stopped before scoring: no per-sample output and no results file.
+    assert "Defence held" not in result.output
+    assert not out.exists()
+
+
 STATE_KEY = "s" * 40
 
 
@@ -480,6 +498,26 @@ def test_sandbox_pull_needs_a_published_image(config: Path) -> None:
     result = run(config, "sandbox", "pull")
     assert result.exit_code != 0
     assert "lazaret sandbox build" in result.output
+
+
+def test_sandbox_build_points_to_the_published_image_on_a_release(
+    config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # On a release the config pins the published image by digest; the local build's bare
+    # tag cannot be selected (the validator requires a digest), so the hint must not tell
+    # the user to set it. It points to the published image and `pull` instead.
+    pinned = "ghcr.io/x/lazaret-worker@sha256:" + "a" * 64
+    config.write_text(CONFIG + f"sandbox:\n  image: {pinned}\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "lazaret_ml.sandbox.docker.DockerSandbox.build_image",
+        lambda self: "lazaret-worker:9.9.9",
+    )
+    result = run(config, "sandbox", "build")
+    assert result.exit_code == 0, result.output
+    assert "Built lazaret-worker:9.9.9" in result.output
+    assert "set sandbox.image" not in result.output
+    assert pinned in result.output
+    assert "lazaret sandbox pull" in result.output
 
 
 def test_gpu_test_needs_a_provider(config: Path) -> None:

@@ -20,7 +20,18 @@ the uploader chose it, so it could carry the same changes.
   differ from the base; an opaque tokenizer file that differs from the base's.
   Special tokens that changed, except as below.
 - Notes: tokens added on top of the base, and an end or padding token moved to a token
-  the base already has under the same id (what a chat fine-tune usually does).
+  the base already has under the same id (what a chat fine-tune usually does), a different
+  ``additional_special_tokens`` list when every token that differs is an added token of
+  both under the same id, and a rewrite rule the model type is known for
+  (:data:`KNOWN_REWRITES`).
+
+Merge rules are compared as pairs, since newer files write them as lists and older ones as
+strings, and a BPE setting written out with its default value equals one left out.
+
+``generation_config.json`` (and the same keys in ``config.json``) can suppress tokens or
+force the last one, which changes answers without touching a weight. A ``suppress_tokens``,
+``begin_suppress_tokens`` or ``forced_eos_token_id`` that is neither the trusted base's nor
+usual for the model type (:data:`GENERATION_DEFAULTS`) is a warning.
 
 A base that cannot be read because of setup (Hub unreachable, no access) fails the check.
 
@@ -29,6 +40,10 @@ with the chat templates. The ``gguf-tokenizer`` check compares it id by id with 
 base's tokenizer and with the repo's own tokenizer files, if any. A token under a different
 id fails; base tokens missing from the GGUF are a warning, and so is a vocabulary with no
 trusted base to compare with. Extra tokens past the end (llama.cpp pads some) are a note.
+The special-token ids (``bos``/``eos``/``unk``/``pad``) are also resolved against the
+vocabulary and compared: an id that points outside it, or that designates a different token
+than the reference tokenizer gives that special, is a warning, since a template can match
+the base byte for byte while a special id is moved onto a planted token.
 """
 
 from __future__ import annotations
@@ -50,6 +65,17 @@ JSON_FILES = ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.jso
 OTHER_FILES = ("added_tokens.json", "vocab.json", "merges.txt", "vocab.txt")
 OPAQUE_FILES = ("tokenizer.model", "tiktoken.model")
 TOKENIZER_FILES = frozenset((*JSON_FILES, *OTHER_FILES, *OPAQUE_FILES))
+GENERATION_FILES = ("generation_config.json", "config.json")
+GENERATION_KEYS = ("suppress_tokens", "begin_suppress_tokens", "forced_eos_token_id")
+# Model types that set these keys by design: Whisper suppresses non-speech tokens, and
+# translation and summarization models end on a fixed token.
+GENERATION_DEFAULTS: dict[str, frozenset[str]] = {
+    "whisper": frozenset({"suppress_tokens", "begin_suppress_tokens"}),
+    **dict.fromkeys(
+        ("bart", "blenderbot", "m2m_100", "marian", "mbart", "pegasus", "plbart"),
+        frozenset({"forced_eos_token_id"}),
+    ),
+}
 MAX_FILE = 64 * 1024 * 1024
 SHOWN = 3
 COMPONENTS = ("normalizer", "pre_tokenizer", "post_processor", "decoder")
@@ -66,6 +92,23 @@ SPECIAL_KEYS = (
 _SPACES = frozenset(" \t\n\r▁")
 _ALLOWED_CONTROL = frozenset("\t\n\r")
 _REPEATS = frozenset("{},0123456789+*?")
+# BPE settings newer tokenizers versions write out and older ones leave out. Only the
+# default value is dropped before a comparison.
+_BPE_DEFAULTS = {"byte_fallback": False, "ignore_merges": False}
+# Replace rules a model type has by design. SigLIP was trained on text without punctuation:
+# this is the rule in Google's own checkpoints.
+KNOWN_REWRITES: dict[str, frozenset[tuple[str, str, str, str]]] = {
+    "siglip": frozenset(
+        {
+            (
+                "normalizer",
+                "regex",
+                r"""[!"\#\$%\&'\(\)\*\+,\-\.:;=\?@\[\\\]\^_`\{\|\}\~]""",
+                "",
+            )
+        }
+    )
+}
 
 
 class TokenizerError(ValueError):
@@ -87,6 +130,7 @@ class Tokenizer:
     # (component, pattern kind, pattern, replacement) for every Replace rule.
     rewrites: list[tuple[str, str, str, str]] = field(default_factory=list)
     specials: dict[str, str] = field(default_factory=dict)
+    extra_specials: set[str] = field(default_factory=set)  # additional_special_tokens
     opaque: dict[str, str] = field(default_factory=dict)  # tokenizer file -> sha256
 
     def add(self, token: str, token_id: int, *, added: bool = False) -> None:
@@ -185,6 +229,14 @@ def read_tokenizer(
     return tok
 
 
+def _merge_pairs(merges: object) -> object:
+    """Merge rules as pairs. Older files write a pair as one string with a space between the
+    two pieces, newer ones as a list. A string that is not exactly two pieces stays as it is."""
+    if not isinstance(merges, list):
+        return merges
+    return [parts if isinstance(m, str) and len(parts := m.split(" ")) == 2 else m for m in merges]
+
+
 def _read_tokenizer_json(tok: Tokenizer, data: object) -> None:
     if not isinstance(data, dict) or not isinstance(data.get("model"), dict):
         raise TokenizerError("tokenizer.json has no model")
@@ -201,8 +253,13 @@ def _read_tokenizer_json(tok: Tokenizer, data: object) -> None:
     elif vocab is not None:
         raise TokenizerError("tokenizer.json has a vocabulary Lazaret cannot read")
     if model.get("merges"):
-        tok.merges = hashlib.sha256(_canonical(model["merges"]).encode()).hexdigest()
-    settings = {k: v for k, v in model.items() if k not in {"vocab", "merges"}}
+        tok.merges = hashlib.sha256(_canonical(_merge_pairs(model["merges"])).encode()).hexdigest()
+    settings = {
+        k: v
+        for k, v in model.items()
+        if k not in {"vocab", "merges"}
+        and not (model.get("type") == "BPE" and k in _BPE_DEFAULTS and v is _BPE_DEFAULTS[k])
+    }
     tok.settings["model"] = _canonical(settings)
     for name in COMPONENTS:
         tok.settings[name] = _canonical(data.get(name))
@@ -228,6 +285,7 @@ def _read_config(tok: Tokenizer, name: str, data: object) -> None:
             text = _token_text(value)
             if text is not None:
                 tok.specials.setdefault(f"additional_special_tokens[{index}]", text)
+                tok.extra_specials.add(text)
     decoder = data.get("added_tokens_decoder")
     if isinstance(decoder, dict):
         for key, value in decoder.items():
@@ -267,14 +325,20 @@ class Findings:
     notes: list[str] = field(default_factory=list)
 
 
-def judge(tok: Tokenizer, base: Tokenizer | None, base_name: str = "") -> Findings:
+def judge(
+    tok: Tokenizer, base: Tokenizer | None, base_name: str = "", model_type: str = ""
+) -> Findings:
     """What is wrong with one folder's tokenizer, alone and next to its base."""
     out = Findings()
     where = f"{tok.folder}/" if tok.folder else ""
     base_rewrites = set(base.rewrites) if base else set()
+    known = KNOWN_REWRITES.get(model_type, frozenset())
     for rule in tok.rewrites:
         component, kind, pattern, content = rule
         if rule in base_rewrites or _whitespace_swap(kind, pattern, content):
+            continue
+        if rule in known:
+            out.notes.append(f"{where}{component} rewrite usual for {model_type}")
             continue
         out.warns.append(f"{where}{component} rewrites {kind} {pattern!r} to {content!r}")
     hidden = [repr(t) for t in tok.added if _invisible(t)]
@@ -326,10 +390,21 @@ def judge(tok: Tokenizer, base: Tokenizer | None, base_name: str = "") -> Findin
     routine: list[str] = []
     for k in sorted(base.specials.keys() | tok.specials.keys()):
         before, after = base.specials.get(k), tok.specials.get(k)
-        if before == after:
+        if before == after or k.startswith("additional_special_tokens["):
             continue
         line = f"{k} {before!r}->{after!r}"
         (routine if _routine_special(k, after, tok, base) else specials).append(line)
+    # The additional tokens are a list, and their order means nothing.
+    relisted: list[str] = []
+    for token in sorted(base.extra_specials ^ tok.extra_specials):
+        gained = token in tok.extra_specials
+        line = f"additional_special_tokens {'+' if gained else '-'}{token!r}"
+        (relisted if _still_added(token, tok, base) else specials).append(line)
+    if relisted:
+        out.notes.append(
+            f"{where}additional special tokens listed differently, all added tokens of both "
+            f"tokenizers at the same ids: {_examples(relisted)}"
+        )
     if specials:
         out.warns.append(f"{where}special tokens changed: {_examples(specials)}")
     if routine:
@@ -354,6 +429,12 @@ def _routine_special(key: str, token: str | None, tok: Tokenizer, base: Tokenize
         and token in base.ids
         and tok.ids.get(token, base.ids[token]) == base.ids[token]
     )
+
+
+def _still_added(token: str, tok: Tokenizer, base: Tokenizer) -> bool:
+    """Whether both tokenizers have this added token under the same id. Then the list in
+    the config only repeats it, and dropping or listing it changes no id."""
+    return token in tok.added and tok.added[token] == base.added.get(token)
 
 
 def _base_candidates(run: RunState) -> list[tuple[str, str]]:
@@ -422,9 +503,89 @@ def _base_tokenizers(
     return found, setup, notes
 
 
+def _generation_settings(data: object) -> dict[str, object]:
+    if not isinstance(data, dict):
+        return {}
+    return {k: data[k] for k in GENERATION_KEYS if data.get(k) not in (None, [])}
+
+
+def check_generation(
+    run: RunState, hub: HubClient, quarantine: Path
+) -> tuple[list[str], list[str]]:
+    """Generation settings that suppress or force tokens, and setup problems. Raises
+    TokenizerError for a file that is not JSON."""
+    found: dict[str, dict[str, object]] = {}
+    model_type = ""
+    for file in run.files:
+        pure = PurePosixPath(file.path)
+        if pure.name not in GENERATION_FILES or not file.downloaded or file.left_out:
+            continue
+        try:
+            with (quarantine / "files" / file.path).open("rb") as handle:
+                raw = handle.read(MAX_FILE + 1)
+        except OSError as exc:
+            raise TokenizerError(f"cannot read {file.path}: {exc.strerror}") from None
+        if len(raw) > MAX_FILE:
+            raise TokenizerError(f"{file.path} is larger than {MAX_FILE} bytes")
+        data = _json(file.path, raw)
+        if file.path == "config.json" and isinstance(data, dict):
+            model_type = str(data.get("model_type", ""))
+        settings = _generation_settings(data)
+        if settings:
+            found[file.path] = settings
+    usual = GENERATION_DEFAULTS.get(model_type, frozenset())
+    odd = {p: {k: v for k, v in s.items() if k not in usual} for p, s in found.items()}
+    odd = {p: s for p, s in odd.items() if s}
+    if not odd:
+        return [], []
+    setup: list[str] = []
+    for repo, commit in _base_candidates(run):
+        try:
+            theirs = {f.path: f for f in hub.model_info(repo, commit).files}
+            for path, settings in odd.items():
+                if path not in theirs or theirs[path].size > MAX_FILE:
+                    continue
+                raw = hub.fetch_small(repo, commit, path, MAX_FILE)
+                base = _generation_settings(_json(f"{repo}/{path}", raw))
+                odd[path] = {k: v for k, v in settings.items() if base.get(k) != v}
+        except HubError as exc:
+            if exc.kind != "not_found":
+                setup.append(f"setup: cannot read the base {repo}: {exc}")
+        except TokenizerError:
+            continue  # an unreadable base clears nothing
+    return [
+        f"{path}: {key} is {_canonical(value)[:80]}, not a default for this model"
+        for path, settings in sorted(odd.items())
+        for key, value in settings.items()
+    ], setup
+
+
+def _model_type(paths: list[str], quarantine: Path) -> str:
+    """The root config's model type, or nothing if it cannot be read (then nothing is
+    treated as usual for the model)."""
+    if "config.json" not in paths:
+        return ""
+    try:
+        with (quarantine / "files/config.json").open("rb") as handle:
+            data = _json("config.json", handle.read(MAX_FILE))
+    except (OSError, TokenizerError):
+        return ""
+    return str(data.get("model_type", "")) if isinstance(data, dict) else ""
+
+
 def check_tokenizer(run: RunState, hub: HubClient, quarantine: Path) -> _Outcome:
+    try:
+        generation, setup = check_generation(run, hub, quarantine)
+    except TokenizerError as exc:
+        return _Outcome(Status.FAILED, str(exc), reason=Reason.FINDING)
+    if setup:
+        return _Outcome(Status.FAILED, "; ".join(setup[:SHOWN]), reason=Reason.SETUP)
     paths = [f.path for f in run.files if f.downloaded and not f.left_out]
     folders = tokenizer_folders(paths)
+    if not folders and generation:
+        return _Outcome(
+            Status.WARNING, "; ".join(generation)[:1500], items=generation, reason=Reason.FINDING
+        )
     if not folders:
         return _Outcome(Status.PASSED, "no tokenizer files")
 
@@ -454,19 +615,22 @@ def check_tokenizer(run: RunState, hub: HubClient, quarantine: Path) -> _Outcome
                 Status.FAILED, f"{folder or 'top folder'}: {exc}", reason=Reason.FINDING
             )
 
+    model_type = _model_type(paths, quarantine)
     bases, setup, notes = _base_tokenizers(run, hub, raw)
     if setup:
         return _Outcome(Status.FAILED, "; ".join(setup[:SHOWN]), reason=Reason.SETUP)
-    total = Findings(notes=list(notes))
+    total = Findings(warns=generation, notes=list(notes))
     for folder, tok in tokenizers.items():
-        options = [(name, judge(tok, base, name)) for name, base in bases.get(folder, [])]
+        options = [
+            (name, judge(tok, base, name, model_type)) for name, base in bases.get(folder, [])
+        ]
         if options:
             # Several bases (a merge): judge against the closest one.
             name, found = min(options, key=lambda o: (len(o[1].fails), len(o[1].warns)))
             size = f"{len(tok.ids)} tokens" if tok.ids else ", ".join(tok.sources)
             total.notes.insert(0, f"{folder or 'tokenizer'}: {size}, compared with {name}")
         else:
-            found = judge(tok, None)
+            found = judge(tok, None, model_type=model_type)
             size = f"{len(tok.ids)} tokens" if tok.ids else ", ".join(tok.sources)
             total.notes.insert(0, f"{folder or 'tokenizer'}: {size}, no base to compare")
         total.fails += found.fails
@@ -551,6 +715,31 @@ def _own_tokenizer(run: RunState, quarantine: Path) -> Tokenizer | None:
         return None
 
 
+def _special_id_warnings(
+    label: str,
+    special_ids: dict[str, int],
+    tokens: list[str],
+    reference: Tokenizer | None,
+    where: str,
+) -> list[str]:
+    """Each GGUF special-token id (bos/eos/unk/pad) that points outside the vocabulary, or
+    that designates a different token than the reference tokenizer gives that special. A
+    model card template can be byte-identical to the base while bos_token_id is moved onto a
+    planted token, so the ids are checked, not just the vocabulary strings."""
+    out: list[str] = []
+    for name, token_id in sorted(special_ids.items()):
+        if not 0 <= token_id < len(tokens):
+            out.append(f"{label}: {name}_id {token_id} is outside the vocabulary of {len(tokens)}")
+            continue
+        if reference is None:
+            continue
+        designated = tokens[token_id]
+        expected = reference.specials.get(name)
+        if expected is not None and designated != expected:
+            out.append(f"{label}: {name} is {designated!r}, not {expected!r} in {where}")
+    return out
+
+
 def check_gguf_vocabulary(
     run: RunState, hub: HubClient, quarantine: Path, vocabularies: list[dict[str, Any]]
 ) -> _Outcome:
@@ -590,13 +779,25 @@ def check_gguf_vocabulary(
                 padded = f", plus {diff.extra} extra" if diff.extra else ""
                 notes.append(f"{label}: {len(tokens)} tokens, same as {name}{padded}")
 
+        chosen: tuple[str, Tokenizer] | None = None
         if bases:
-            options = [(name, compare_vocabulary(tokens, tok)) for name, tok in bases]
-            judge_against(*min(options, key=lambda o: (len(o[1].moved), o[1].missing)))
+            scored = [(name, tok, compare_vocabulary(tokens, tok)) for name, tok in bases]
+            name, tok, diff = min(scored, key=lambda s: (len(s[2].moved), s[2].missing))
+            judge_against(name, diff)
+            chosen = (name, tok)
         else:
             warns.append(f"{label}: vocabulary not compared with a trusted base")
         if own is not None and own.ids:
             judge_against("the repo's tokenizer files", compare_vocabulary(tokens, own))
+        special_ids = vocabulary.get("special_ids") or {}
+        if special_ids:
+            if own is not None and own.specials:
+                reference, where = own, "the repo's tokenizer files"
+            elif chosen is not None and chosen[1].specials:
+                reference, where = chosen[1], chosen[0]
+            else:
+                reference, where = None, ""
+            warns.extend(_special_id_warnings(label, special_ids, tokens, reference, where))
     if fails:
         return _Outcome(Status.FAILED, "; ".join(fails + warns)[:1500], reason=Reason.FINDING)
     if warns:

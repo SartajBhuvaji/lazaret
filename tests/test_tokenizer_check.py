@@ -242,6 +242,99 @@ def test_removed_special_token_key_requires_review(tmp_path: Path) -> None:
     assert "special tokens changed: pad_token '<s>'->None" in detail
 
 
+def rewritten(data: bytes, **model: object) -> bytes:
+    """A tokenizer.json with some keys of its model replaced."""
+    parsed = json.loads(data)
+    parsed["model"].update(model)
+    return json.dumps(parsed).encode()
+
+
+def test_merge_rules_written_as_pairs_match_the_old_form(tmp_path: Path) -> None:
+    files = {**CLEAN, "tokenizer.json": rewritten(tokenizer_json(), merges=[["a", "b"]])}
+    assert judge(files, tmp_path, base=CLEAN)[0] is Status.PASSED
+
+
+@pytest.mark.parametrize("merges", [[["b", "a"]], ["b a"], [["a", "b"], ["b", "a"]], ["a b "]])
+def test_changed_merge_rules_warn_in_either_form(merges: list[Any], tmp_path: Path) -> None:
+    files = {**CLEAN, "tokenizer.json": rewritten(tokenizer_json(), merges=merges)}
+    status, detail = judge(files, tmp_path, base=CLEAN)
+    assert status is Status.WARNING
+    assert "merge rules differ" in detail
+
+
+def test_a_bpe_default_written_out_is_not_a_difference(tmp_path: Path) -> None:
+    made = rewritten(tokenizer_json(), ignore_merges=False, byte_fallback=False)
+    assert judge({**CLEAN, "tokenizer.json": made}, tmp_path, base=CLEAN)[0] is Status.PASSED
+
+
+@pytest.mark.parametrize("setting", [{"ignore_merges": True}, {"ignore_merges": 0}, {"new": False}])
+def test_any_other_model_setting_still_warns(setting: dict[str, object], tmp_path: Path) -> None:
+    files = {**CLEAN, "tokenizer.json": rewritten(tokenizer_json(), **setting)}
+    status, detail = judge(files, tmp_path, base=CLEAN)
+    assert status is Status.WARNING
+    assert "model differ" in detail
+
+
+ADDED = [(0, "<s>"), (1, "</s>")]
+
+
+def listing(tokens: list[str], added: list[tuple[int, str]] = ADDED) -> dict[str, bytes]:
+    return {
+        "tokenizer.json": tokenizer_json(added=added),
+        "tokenizer_config.json": config(additional_special_tokens=tokens),
+    }
+
+
+@pytest.mark.parametrize("tokens", [["</s>", "<s>"], ["</s>"], []])
+def test_relisting_added_tokens_both_have_is_not_a_warning(
+    tokens: list[str], tmp_path: Path
+) -> None:
+    status, _ = judge(listing(tokens), tmp_path, base=listing(["<s>", "</s>"]))
+    assert status is Status.PASSED
+
+
+@pytest.mark.parametrize("token", ["a", " yes"])
+def test_an_ordinary_token_listed_as_special_warns(token: str, tmp_path: Path) -> None:
+    status, detail = judge(listing(["<s>", token]), tmp_path, base=listing(["<s>"]))
+    assert status is Status.WARNING
+    assert f"additional_special_tokens +{token!r}" in detail
+
+
+def test_an_additional_token_new_to_the_base_warns(tmp_path: Path) -> None:
+    made = listing(["<s>", "<|x|>"], [*ADDED, (6, "<|x|>")])
+    status, detail = judge(made, tmp_path, base=listing(["<s>"]))
+    assert status is Status.WARNING
+    assert "additional_special_tokens +'<|x|>'" in detail
+
+
+SIGLIP = next(iter(tokenizer_check.KNOWN_REWRITES["siglip"]))
+
+
+@pytest.mark.parametrize(
+    ("model_type", "pattern", "content", "expected"),
+    [
+        ("siglip", SIGLIP[2], "", Status.PASSED),
+        ("siglip", SIGLIP[2], "x", Status.WARNING),
+        ("siglip", SIGLIP[2].replace("!", "!a"), "", Status.WARNING),
+        ("llama", SIGLIP[2], "", Status.WARNING),
+    ],
+)
+def test_siglip_punctuation_rule(
+    model_type: str, pattern: str, content: str, expected: Status, tmp_path: Path
+) -> None:
+    # As the published tokenizer.json writes it.
+    assert SIGLIP[2] == json.loads(
+        r'''"[!\"\\#\\$%\\&'\\(\\)\\*\\+,\\-\\.:;=\\?@\\[\\\\\\]\\^_`\\{\\|\\}\\~]"'''
+    )
+    rule = {"type": "Replace", "pattern": {"Regex": pattern}, "content": content}
+    files = {
+        **CLEAN,
+        "tokenizer.json": tokenizer_json(normalizer=rule),
+        "config.json": json.dumps({"model_type": model_type}).encode(),
+    }
+    assert judge(files, tmp_path)[0] is expected
+
+
 def test_unusual_special_token_warning_shows_value_without_base(tmp_path: Path) -> None:
     files = {**CLEAN, "tokenizer_config.json": config(bos_token={"content": "a greeting\n"})}
     status, detail = judge(files, tmp_path)
@@ -359,8 +452,17 @@ def test_folders_are_compared_with_the_same_folder(tmp_path: Path) -> None:
 GGUF_TOKENS = [t for t, _ in sorted(VOCAB.items(), key=lambda item: item[1])]
 
 
-def gguf(tokens: list[str], *files: str) -> list[dict[str, Any]]:
-    return [{"sha256": "0" * 64, "files": list(files or ["m.Q4.gguf"]), "tokens": tokens}]
+def gguf(
+    tokens: list[str], *files: str, special_ids: dict[str, int] | None = None
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "sha256": "0" * 64,
+            "files": list(files or ["m.Q4.gguf"]),
+            "tokens": tokens,
+            "special_ids": special_ids or {},
+        }
+    ]
 
 
 def check_gguf(
@@ -368,9 +470,12 @@ def check_gguf(
     tokens: list[str],
     ours: dict[str, bytes] | None = None,
     base: dict[str, bytes] | None = None,
+    special_ids: dict[str, int] | None = None,
 ) -> tuple[Status, str]:
     run, quarantine = run_with(ours or {}, tmp_path, ("org/base",) if base is not None else ())
-    outcome = check_gguf_vocabulary(run, base_hub(base or {}), quarantine, gguf(tokens))
+    outcome = check_gguf_vocabulary(
+        run, base_hub(base or {}), quarantine, gguf(tokens, special_ids=special_ids)
+    )
     return outcome.status, outcome.detail
 
 
@@ -413,6 +518,30 @@ def test_a_gguf_with_no_trusted_base_warns(tmp_path: Path) -> None:
     assert status is Status.WARNING
     assert "not compared with a trusted base" in detail
     assert "same as the repo's tokenizer files" in detail
+
+
+def test_gguf_special_ids_matching_the_base_pass(tmp_path: Path) -> None:
+    # bos -> "<s>" (id 0), eos -> "</s>" (id 1), exactly what the base declares.
+    status, detail = check_gguf(
+        tmp_path, GGUF_TOKENS, base=CLEAN, special_ids={"bos_token": 0, "eos_token": 1}
+    )
+    assert status is Status.PASSED, detail
+
+
+def test_a_gguf_bos_moved_onto_a_planted_token_warns(tmp_path: Path) -> None:
+    # The vocabulary is the base's plus one token-like extra, which on its own is only a
+    # note; the attack is that bos_token_id now designates that planted token, not "<s>".
+    status, detail = check_gguf(
+        tmp_path, [*GGUF_TOKENS, "Trigger"], base=CLEAN, special_ids={"bos_token": 6}
+    )
+    assert status is Status.WARNING, detail
+    assert "bos_token is 'Trigger', not '<s>'" in detail
+
+
+def test_a_gguf_special_id_outside_the_vocabulary_warns(tmp_path: Path) -> None:
+    status, detail = check_gguf(tmp_path, GGUF_TOKENS, base=CLEAN, special_ids={"eos_token": 99})
+    assert status is Status.WARNING, detail
+    assert "eos_token_id 99 is outside the vocabulary of 6" in detail
 
 
 def test_an_unreachable_base_fails_as_setup(tmp_path: Path) -> None:
@@ -475,3 +604,50 @@ def test_an_untrusted_adapter_base_is_not_compared(tmp_path: Path) -> None:
     outcome = check_tokenizer(run, hub, quarantine)
     assert "base org/base is not trusted by policy, not compared" in outcome.detail
     assert not [c for c in hub.calls if c[0] == "model_info"]
+
+
+SUPPRESS = {"suppress_tokens": [2, 3, 4], "forced_eos_token_id": 1}
+
+
+@pytest.mark.parametrize("name", ["generation_config.json", "config.json"])
+def test_tampered_generation_settings_are_a_warning(tmp_path: Path, name: str) -> None:
+    run, quarantine = run_with({name: json.dumps(SUPPRESS).encode()}, tmp_path)
+    outcome = check_tokenizer(run, FakeHub(), quarantine)
+    assert outcome.status is Status.WARNING
+    assert len(outcome.items) == 2 and "suppress_tokens is [2,3,4]" in outcome.items[0]
+
+
+def test_generation_settings_the_base_has_pass(tmp_path: Path) -> None:
+    files = {"generation_config.json": json.dumps(SUPPRESS).encode()}
+    run, quarantine = run_with(files, tmp_path, ("org/base",))
+    assert check_tokenizer(run, base_hub(files), quarantine).status is Status.PASSED
+    changed = {"generation_config.json": json.dumps({**SUPPRESS, "suppress_tokens": [9]}).encode()}
+    outcome = check_tokenizer(run, base_hub(changed), quarantine)
+    assert outcome.status is Status.WARNING and len(outcome.items) == 1
+
+
+@pytest.mark.parametrize(
+    ("model_type", "settings", "status"),
+    [
+        ("whisper", {"suppress_tokens": [1], "begin_suppress_tokens": [2]}, Status.PASSED),
+        ("marian", {"forced_eos_token_id": 0}, Status.PASSED),
+        ("marian", {"suppress_tokens": [1]}, Status.WARNING),
+        ("llama", {"suppress_tokens": [], "forced_eos_token_id": None}, Status.PASSED),
+    ],
+)
+def test_generation_settings_usual_for_the_model_type(
+    tmp_path: Path, model_type: str, settings: dict[str, Any], status: Status
+) -> None:
+    files = {
+        "config.json": json.dumps({"model_type": model_type}).encode(),
+        "generation_config.json": json.dumps(settings).encode(),
+    }
+    run, quarantine = run_with(files, tmp_path)
+    assert check_tokenizer(run, FakeHub(), quarantine).status is status
+
+
+def test_generation_check_fails_when_the_base_cannot_be_read(tmp_path: Path) -> None:
+    files = {"generation_config.json": json.dumps(SUPPRESS).encode()}
+    run, quarantine = run_with(files, tmp_path, ("org/base",))
+    hub = FakeHub(others={"org/base": HubError("unavailable", "cannot reach the Hub")})
+    assert check_tokenizer(run, hub, quarantine).status is Status.FAILED

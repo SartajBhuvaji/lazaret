@@ -162,8 +162,11 @@ def model_refs() -> list[tuple[str, str]]:
 
 def _good(rows: list[tuple[str, str]]) -> dict[str, Any]:
     """Good files by outcome. ``refused`` is a stop for a reason other than a finding; the
-    model still cannot be promoted, but nothing was held against it."""
-    names: dict[str, list[str]] = {"passed": [], "flagged": [], "blocked": [], "refused": []}
+    model still cannot be promoted, but nothing was held against it. ``noted`` is a warning
+    that is not a finding, such as a left-out file no scanner read."""
+    names: dict[str, list[str]] = {
+        outcome: [] for outcome in ("passed", "noted", "flagged", "blocked", "refused")
+    }
     for name, outcome in rows:
         names[outcome].append(name)
     return {"total": len(rows), **names}
@@ -225,7 +228,9 @@ def markdown(results: dict[str, Any]) -> str:
             continue
         lines.append(
             f"| {label} | {good['total']} | {len(good['passed'])} passed, "
-            f"{len(good['flagged'])} need sign-off, {len(good['blocked'])} wrongly blocked, "
+            f"{len(good['noted'])} with a warning but no finding, "
+            f"{len(good['flagged'])} flagged by a finding, "
+            f"{len(good['blocked'])} wrongly blocked, "
             f"{len(good['refused'])} refused without a finding |"
         )
     lines.append("")

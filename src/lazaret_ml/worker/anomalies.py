@@ -17,15 +17,26 @@ import numpy as np
 from lazaret_ml.formats import gguf_file, headers, modelopt, onnx_file
 from lazaret_ml.formats.tensors import TensorError
 from lazaret_ml.tensor_findings import (
+    COPY_COSINE,
+    FAILS,
     MIN_ELEMENTS,
     MIN_LAYERS,
+    MIN_SCALES,
+    MIN_WIDTH,
+    PEAK_GAP,
+    PEAK_KIN,
     PEAK_LIMIT,
+    PEAK_TOP,
     RMS_LIMIT,
+    SCALE_ALPHABET,
+    SCALE_PRODUCT_LIMIT,
+    SPREAD_LIMIT,
+    WHOLE_BLOCKS,
     Code,
     Location,
     TensorFinding,
 )
-from lazaret_ml.worker import gguf_values, modelopt_values, weightdiff
+from lazaret_ml.worker import divergence, gguf_values, modelopt_values, weightdiff
 
 MAX_EXAMPLES = 200
 MAX_MATRICES = 100_000
@@ -38,11 +49,25 @@ BUFFER = re.compile(r"(^|\.)(inv_freq|rotary_emb\.[^.]+|rotary_pos_emb\.[^.]+|ma
 
 
 @dataclass(frozen=True)
+class Peak:
+    """The largest weights of a matrix whose peak is at least PEAK_LIMIT times its RMS."""
+
+    # The peak divided by the smallest of the PEAK_TOP largest weights. Unlike the RMS, a
+    # few planted values cannot move that one, however large they are.
+    size: float
+    apart: bool
+    # (axis, index) pairs that every value standing apart shares, or the peak alone when
+    # none does. Only axes wide enough to be a model's channels.
+    channels: frozenset[tuple[int, int]]
+
+
+@dataclass(frozen=True)
 class Matrix:
     location: Location
     dtype: str
     digest: bytes
     log_rms: float
+    peak: Peak | None = None
 
 
 def _add(
@@ -60,12 +85,59 @@ def _add(
             path=location.path,
             tensor=location.tensor,
             code=code,
-            severity="failed" if code == "nonfinite" else "warning",
+            severity="failed" if code in FAILS else "warning",
             observed=observed,
             threshold=threshold,
             peer=peer,
         )
     )
+
+
+def _is_mask(chunk: np.ndarray[Any, Any]) -> bool:
+    """Whether every value is 0 or -inf, the shape of a config-derived attention mask. A
+    non-zero finite value, a NaN, or a +inf all make it not mask-like."""
+    return bool(np.all((chunk == 0) | np.isneginf(chunk)))
+
+
+@dataclass
+class _Largest:
+    """The PEAK_TOP largest magnitudes so far, in ascending order, and where they are."""
+
+    values: np.ndarray[Any, Any]
+    places: np.ndarray[Any, Any]
+    seen: int = 0
+
+    def add(self, chunk: np.ndarray[Any, Any]) -> None:
+        values = np.abs(chunk).ravel()
+        start, self.seen = self.seen, self.seen + values.size
+        if self.values.size == PEAK_TOP:
+            places = np.flatnonzero(values > self.values[0])
+        elif values.size > PEAK_TOP:
+            places = np.argpartition(values, values.size - PEAK_TOP)[-PEAK_TOP:]
+        else:
+            places = np.arange(values.size)
+        if not places.size:
+            return
+        merged = np.concatenate([self.values, values[places].astype(np.float64)])
+        where = np.concatenate([self.places, places + start])
+        order = np.argsort(merged, kind="stable")[-PEAK_TOP:]
+        self.values, self.places = merged[order], where[order]
+
+    def peak(self, shape: tuple[int, ...]) -> Peak:
+        """Whether a few values are far above all the others, not the top of a long tail,
+        and the channels those few share."""
+        gaps = np.flatnonzero(self.values[1:] / PEAK_GAP >= self.values[:-1])
+        first = int(gaps[0]) + 1 if gaps.size else self.values.size - 1
+        axes = np.unravel_index(self.places[first:], shape)
+        shared = frozenset(
+            (axis, int(index[0]))
+            for axis, index in enumerate(axes)
+            if shape[axis] >= MIN_WIDTH and np.all(index == index[0])
+        )
+        low, high = float(self.values[0]), float(self.values[-1])
+        with np.errstate(over="ignore"):
+            size = float(np.float64(high) / low) if low else math.inf
+        return Peak(size, bool(gaps.size), shared)
 
 
 def _inspect(
@@ -80,26 +152,44 @@ def _inspect(
     digest = hashlib.sha256()
     low, high = math.inf, -math.inf
     peak = squares = 0.0
+    largest = _Largest(np.empty(0, dtype=np.float64), np.empty(0, dtype=np.int64))
     update = digest.update if compare and matrix else None
     if layer is not None:
+        _scales(layer, location, rows)
         chunks = modelopt_values.chunks(layer, update)
+    elif entry.dtype in modelopt_values.F8:
+        chunks = modelopt_values.raw_chunks(entry, update)
     elif entry.dtype in gguf_values.QUANTS:
         chunks = gguf_values.chunks(entry, update)
     else:
         chunks = weightdiff.float_chunks(entry, update=update)
+    buffer = bool(location.tensor and BUFFER.search(location.tensor))
+    mask_so_far = True  # every value of this buffer seen so far is 0 or -inf
     for chunk in chunks:
         finite = np.isfinite(chunk)
         if not finite.all():
-            if location.tensor and BUFFER.search(location.tensor):
+            # A config-derived mask buffer (GPT-NeoX stores its attention mask as 0 and
+            # -inf under a `masked_bias` name) is exempt only when every value really is 0
+            # or -inf. Reading the rest means a payload cannot hide behind a leading -inf:
+            # any other value leaves it a non-finite tensor that fails, not a silent skip.
+            if (
+                buffer
+                and mask_so_far
+                and _is_mask(chunk)
+                and all(_is_mask(rest) for rest in chunks)
+            ):
                 return None
             bad = float(chunk[int(np.argmin(finite))])
             value = "NaN" if math.isnan(bad) else ("+infinity" if bad > 0 else "-infinity")
             _add(rows, location, "nonfinite", value, "finite")
             return None
+        if buffer and mask_so_far:
+            mask_so_far = bool(np.all(chunk == 0))
         if not matrix:
             continue
         lo, hi = float(np.min(chunk)), float(np.max(chunk))
         low, high = min(low, lo), max(high, hi)
+        largest.add(chunk)
         # Scale before squaring, including when the largest value arrives late.
         scale = max(abs(lo), abs(hi))
         if scale > peak:
@@ -113,12 +203,78 @@ def _inspect(
     if low == high:
         _add(rows, location, "all_zero" if high == 0 else "constant", high, MIN_ELEMENTS)
         return None
+    # Divide first: the difference of two large values of opposite sign may overflow.
+    spread = high / peak - low / peak
+    if 0 < spread < SPREAD_LIMIT:
+        _add(rows, location, "near_constant", spread, SPREAD_LIMIT)
     ratio = math.sqrt(count / squares)
+    top = None
     if ratio >= PEAK_LIMIT:
-        _add(rows, location, "peak_rms", ratio, PEAK_LIMIT)
+        # GGUF lists the dimension that varies fastest first.
+        shape = entry.shape[::-1] if location.path.endswith(".gguf") else entry.shape
+        top = largest.peak(shape)
+        if top.apart:  # _channel_peaks may take it back
+            _add(rows, location, "peak_rms", ratio, PEAK_LIMIT)
     if not compare:
         return None
-    return Matrix(location, entry.dtype, digest.digest(), math.log(peak) - math.log(ratio))
+    log_rms = math.log(peak) - math.log(ratio)
+    return Matrix(location, entry.dtype, digest.digest(), log_rms, top)
+
+
+def _scales(layer: modelopt.Linear, location: Location, rows: list[TensorFinding]) -> None:
+    """What a quantized weight's scales hide or do, whatever its values look like."""
+    facts = modelopt_values.scale_facts(layer)
+    if facts.hidden:
+        _add(rows, location, "zero_scale", float(facts.hidden), 0.0)
+    if facts.count >= MIN_SCALES and facts.distinct <= SCALE_ALPHABET:
+        _add(rows, location, "scale_alphabet", float(facts.distinct), float(SCALE_ALPHABET))
+    # A product that is not finite shows up in the decoded values, as a failure.
+    if math.isfinite(facts.top) and facts.top > SCALE_PRODUCT_LIMIT:
+        _add(rows, location, "scale_product", facts.top, SCALE_PRODUCT_LIMIT)
+
+
+def _twins(
+    floats: list[tuple[Path, str, Location, tuple[int, ...]]],
+    quantized: list[tuple[Path, str, Location, tuple[int, ...]]],
+    rows: list[TensorFinding],
+) -> None:
+    """Full precision copies left beside a quantized weight. A loader reads one of the two,
+    so nothing else would notice what the other holds."""
+    by_shape: dict[tuple[Path, tuple[int, ...]], list[tuple[str, Location]]] = defaultdict(list)
+    for scope, name, location, shape in floats:
+        by_shape[scope, shape].append((name, location))
+    for scope, name, location, shape in quantized:
+        for other, where in by_shape.get((scope, shape), []):
+            if modelopt.is_twin(other, name):
+                _add(rows, where, "quant_twin", "full precision", "one copy", location)
+
+
+def _channel_peaks(group: list[Matrix], rows: list[TensorFinding]) -> None:
+    """Take back the peak findings that a sibling layer explains.
+
+    Many trained models have one channel with very large weights in several layers. In some
+    of them the values fall off step by step, in others only the largest is left. So a peak
+    that stands apart is ordinary when everything that stands apart is in one channel, and
+    another layer has a peak in that channel that does fall off and is of similar size."""
+    peaks = [(m.location, m.peak) for m in group if m.peak is not None]
+    explained = {
+        location
+        for location, peak in peaks
+        if peak.apart
+        and any(
+            not other.apart
+            and peak.channels & other.channels
+            and math.isfinite(peak.size)
+            and peak.size <= PEAK_KIN * other.size
+            for _, other in peaks
+        )
+    }
+    if explained:
+        rows[:] = [
+            r
+            for r in rows
+            if r.code != "peak_rms" or Location(path=r.path, tensor=r.tensor) not in explained
+        ]
 
 
 def _compare(group: list[Matrix], rows: list[TensorFinding]) -> None:
@@ -177,15 +333,27 @@ def scan(
     matrices = 0
     try:
         shards = [p for p in files if p.endswith(".safetensors")]
-        weights = modelopt.layers(root, shards, profile) if profile else {}
+        if profile:
+            modelopt.layers(root, shards, profile)  # raises unless the layout is as selected
+        bound = modelopt.bind(root, shards)
+        block_scales = bound.block_scales()
+        floats: list[tuple[Path, str, Location, tuple[int, ...]]] = []
+        quantized: list[tuple[Path, str, Location, tuple[int, ...]]] = []
         for path in sorted(files):
-            source = (root / path).resolve() if weights and path.endswith(".safetensors") else None
+            source = (root / path).resolve() if path.endswith(".safetensors") else None
             checked = 0
             reasons: Counter[str] = Counter()
             # Shards share a namespace. Independent ONNX and GGUF exports never do.
             scope = Path(path) if path.endswith((".onnx", ".gguf")) else Path(path).parent
             for label_name, name, entry, empty in _entries(root, path, external or []):
-                layer = weights.get((source, name)) if source else None
+                location = Location(path=path, tensor=label_name)
+                seam = bound.seams.get((source, name)) if source else None
+                if seam:
+                    checked += 1
+                    _add(rows, location, "block_seam", seam, WHOLE_BLOCKS)
+                    continue
+                layer = bound.layers.get((source, name)) if source else None
+                used = bool(source and entry and (source, entry.offset) in block_scales)
                 if layer and entry is not None:
                     height, width = entry.shape
                     if layer.global_scale is not None:
@@ -194,8 +362,10 @@ def scan(
                         entry = replace(entry, dtype="FP8")
                 if (
                     entry is None
+                    or used
                     or (
                         layer is None
+                        and entry.dtype not in modelopt_values.F8
                         and entry.dtype not in weightdiff.FLOATS
                         and entry.dtype not in gguf_values.QUANTS
                     )
@@ -203,16 +373,16 @@ def scan(
                 ):
                     if empty:
                         reasons["empty"] += 1
-                    elif (
-                        source and profile == "nvfp4" and name.rsplit(".", 1)[-1] == "weight_scale"
-                    ):
-                        # Every weight_scale in a validated NVFP4 selection belongs to a matrix.
+                    elif used:  # read along with the weight it scales
                         reasons["block_scale"] += 1
                     else:
                         reasons["unsupported_dtype"] += 1
                     continue
                 checked += 1
-                location = Location(path=path, tensor=label_name)
+                if source and layer is not None:
+                    quantized.append((scope, name, location, entry.shape))
+                elif source and len(entry.shape) >= 2 and entry.dtype in weightdiff.FLOATS:
+                    floats.append((scope, name, location, entry.shape))
                 role, matched = LAYER.subn(r"\1.#.", name, count=1)
                 result = _inspect(entry, location, bool(matched), rows, layer)
                 if result:
@@ -228,7 +398,18 @@ def scan(
             coverage[path] = [checked, reasons.total()]
             if reasons:
                 skips[path] = reasons
+        _twins(floats, quantized, rows)
+        for path, tensor, other, name, cosine in divergence.compare(root, files):
+            _add(
+                rows,
+                Location(path=path, tensor=tensor),
+                "divergence",
+                cosine,
+                COPY_COSINE,
+                Location(path=other, tensor=name),
+            )
         for group in groups.values():
+            _channel_peaks(group, rows)
             _compare(group, rows)
         rows.sort(key=lambda r: (r.severity, r.path, r.tensor, r.code))
         problems = [r.message() for r in rows if r.severity == "failed"]

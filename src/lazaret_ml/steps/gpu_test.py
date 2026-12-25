@@ -23,7 +23,8 @@ Checks:
 - ``files``: the machine holds exactly the promoted files, with their hashes.
 - ``load``: the engine loaded the model, with remote code off.
 - ``prompts``: every test prompt got an answer. An empty answer is a warning.
-- ``activity``: the container saw only the loopback interface, and ran only the
+- ``activity``: the container saw only the loopback interface (plus the isolated bridge's
+  ``eth0``, which reaches nothing, on canary and GGUF runs), and ran only the
   programs a serving stack runs (Python, and the compilers Triton calls). What ran is
   seen twice: by ``bpftrace`` on the host, which records every program started in the
   container's cgroup and which the model's code cannot reach, and by the harness inside
@@ -902,7 +903,11 @@ def _judge_result(
         samples = [repr(line)[:300] for line in observed_argv[:16] if isinstance(line, str)]
         if samples:
             argv_note = "; sampled argv: " + ", ".join(samples)
-    expected_interfaces = ["eth0", "lo"] if job.canary_gateway else ["lo"]
+    # GGUF runs always put the model container on the isolated bridge, so it sees eth0 even
+    # without the canary; the bridge is the containment and eth0 on it reaches nothing. Any
+    # interface beyond eth0 and lo still fails.
+    on_bridge = job.canary_gateway or job.gguf
+    expected_interfaces = ["eth0", "lo"] if on_bridge else ["lo"]
     if sorted(interfaces) != expected_interfaces:
         record(
             "activity",
@@ -933,7 +938,12 @@ def _judge_result(
             reason=Reason.FINDING,
         )
     else:
-        network = "isolated canary network" if job.canary_gateway else "no network (loopback only)"
+        if job.canary_gateway:
+            network = "isolated canary network"
+        elif job.gguf:
+            network = "isolated bridge network (eth0 reaches nothing)"
+        else:
+            network = "no network (loopback only)"
         record(
             "activity",
             Status.PASSED,

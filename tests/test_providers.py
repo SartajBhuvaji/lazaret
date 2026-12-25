@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from lazaret_ml.config import Config, GpuTestConfig, Secrets, StorageConfig
+from lazaret_ml.config import Config, DigitalOceanMachine, GpuTestConfig, Secrets, StorageConfig
 from lazaret_ml.gpu.provisioning import GpuCapacityUnavailable, select_machine
 from lazaret_ml.providers import digitalocean
 from lazaret_ml.providers.digitalocean import SpacesBucket, md5_etag
@@ -213,3 +213,47 @@ def test_verify_reads_spaces_with_spaces_keys() -> None:
     reader = make_reader("s3://b/models/o/m/" + "a" * 40 + "/", "nyc3", KEYS, "digitalocean")
     assert isinstance(reader, S3Reader)
     assert reader.prefix == "models/o/m/" + "a" * 40 + "/"
+
+
+class _FakeDroplets:
+    def __init__(self, response: Any) -> None:
+        self.response = response
+        self.gets = 0
+
+    def get(self, droplet_id: int) -> Any:
+        self.gets += 1
+        return self.response
+
+
+class _FakeDOClient:
+    def __init__(self, response: Any) -> None:
+        self.droplets = _FakeDroplets(response)
+
+
+def _droplets(response: Any) -> digitalocean.Droplets:
+    return digitalocean.Droplets(DigitalOceanMachine(), Secrets({}), client=_FakeDOClient(response))
+
+
+def test_do_address_polls_through_a_body_without_the_droplet() -> None:
+    # Just after create, the GET can briefly return a body with no droplet (registration
+    # lag or a transient error). address() must return None so the caller keeps polling,
+    # not raise KeyError.
+    assert _droplets({}).address("123") is None
+    assert _droplets({"id": "too_many_requests", "message": "slow down"}).address("123") is None
+
+
+def test_do_address_is_none_until_the_droplet_is_active() -> None:
+    assert _droplets({"droplet": {"status": "new"}}).address("123") is None
+
+
+def test_do_address_returns_the_public_ipv4_when_active() -> None:
+    droplet = {
+        "status": "active",
+        "networks": {
+            "v4": [
+                {"type": "private", "ip_address": "10.0.0.1"},
+                {"type": "public", "ip_address": "203.0.113.5"},
+            ]
+        },
+    }
+    assert _droplets({"droplet": droplet}).address("123") == "203.0.113.5"

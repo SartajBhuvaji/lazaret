@@ -53,6 +53,9 @@ class GgufMeta:
     variables: dict[str, str] = field(default_factory=dict)
     # tokenizer.ggml.tokens: the vocabulary, in id order.
     tokens: list[str] = field(default_factory=list)
+    # The special-token ids (bos/eos/unk/pad) as given, resolved against the vocabulary by
+    # the token check, not here, so that an id pointing outside it is still seen.
+    special_ids: dict[str, int] = field(default_factory=dict)
 
 
 class _Reader:
@@ -140,6 +143,7 @@ def read_meta(path: Path) -> GgufMeta:
             elif key in TOKEN_ID_KEYS and isinstance(value, int):
                 ids[TOKEN_ID_KEYS[key]] = value
     meta.tokens = tokens
+    meta.special_ids = ids
     for token, kind in zip(tokens, types, strict=False):
         if kind in SPECIAL_TYPES and token:
             meta.special.add(token)

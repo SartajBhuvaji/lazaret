@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
+import struct
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from lazaret_ml.formats import headers
 
@@ -68,6 +69,24 @@ EXPERT_FAMILIES = {"qwen2_moe", "qwen3_moe"}
 # Layouts where one tensor holds every expert, such as MLX exports.
 STACKED_EXPERTS = re.compile(r"\.mlp\.(?:switch_mlp|experts\.[a-z_]+)(?:\.|$)")
 MAX_LAYERS = 4096
+# Constants older transformers versions saved next to the weights. Each has one right value,
+# so it is compared with that value.
+POSITION_IDS = re.compile(r"(?:bert\.)?embeddings\.position_ids")
+CAUSAL_MASK = re.compile(r"(?:transformer\.)?h\.[0-9]+\.attn\.bias")
+MASK_FILL = re.compile(r"(?:transformer\.)?h\.[0-9]+\.attn\.masked_bias")
+ONES = {"F32": struct.pack("<f", 1), "F16": struct.pack("<e", 1), "BOOL": b"\1", "U8": b"\1"}
+EMBEDDINGS = (
+    "embed_tokens.weight",
+    "word_embeddings.weight",
+    "wte.weight",
+)
+OUTPUTS = (
+    "lm_head.weight",
+    "cls.predictions.decoder.weight",
+    "transformer.output_layer.weight",
+    "output_layer.weight",
+)
+CHUNK = 4 * 1024 * 1024
 MAX_CONFIG = 2 * 1024 * 1024
 Shape = tuple[int, ...]
 Config = dict[str, Any]
@@ -234,6 +253,41 @@ def _bert_stored_names(expected: dict[str, Shape], names: set[str]) -> dict[str,
     return stored
 
 
+# Class -> its output layer. Multiple choice scores one answer at a time; the others have a
+# row for each label.
+_BERT_HEADS = {
+    "BertForSequenceClassification": "classifier",
+    "BertForTokenClassification": "classifier",
+    "BertForQuestionAnswering": "qa_outputs",
+    "BertForMultipleChoice": "classifier",
+}
+
+
+def _labels(c: Config) -> int | None:
+    """How many labels the config declares, 2 when it names none, as in transformers.
+    None when it does not say so clearly."""
+    names, count = c.get("id2label"), c.get("num_labels")
+    if names is not None and not (isinstance(names, dict) and names):
+        return None
+    if count is not None and (type(count) is not int or count < 1):
+        return None
+    if names is not None and count is not None and len(names) != count:
+        return None
+    return len(names) if names is not None else count or 2
+
+
+def _bert_head(c: Config, h: int, names: set[str]) -> dict[str, Shape]:
+    """The output layer of the one task class the config names, when the files have it."""
+    classes = c.get("architectures") or []
+    if len(classes) != 1 or classes[0] not in _BERT_HEADS:
+        return {}
+    head = _BERT_HEADS[classes[0]]
+    labels = 1 if classes[0] == "BertForMultipleChoice" else _labels(c)
+    if labels is None or not {f"{head}.weight", f"{head}.bias"} & names:
+        return {}
+    return _biased({head: (labels, h)})
+
+
 def _gpt2(c: Config, h: int, vocab: int) -> tuple[dict[str, Shape], dict[str, Shape]]:
     inner = _dim(c, "n_inner") if c.get("n_inner") is not None else 4 * h
     base = {
@@ -376,6 +430,10 @@ def _expected(c: Config, model: str, names: set[str]) -> tuple[dict[str, Shape],
             ):
                 if "cls.predictions." + key in names:
                     expected["cls.predictions." + key] = dims
+        # The next sentence head of BERT's pre-training, which published models often keep.
+        if any(n.startswith("cls.seq_relationship.") for n in names):
+            expected.update(_biased({"cls.seq_relationship": (2, h)}))
+        expected.update(_bert_head(c, h, names))
         expected = _bert_stored_names(expected, names)
     elif model == "chatglm":
         head = prefix + "output_layer.weight"
@@ -405,8 +463,16 @@ def _causal(c: Config) -> bool:
     return any(a.endswith(("ForCausalLM", "LMHeadModel")) for a in c.get("architectures") or [])
 
 
-def _read(root: Path, files: list[str]) -> dict[str, tuple[Shape, str]]:
-    weights: dict[str, tuple[Shape, str]] = {}
+class _Stored(NamedTuple):
+    shape: Shape
+    dtype: str
+    path: Path
+    start: int
+    size: int
+
+
+def _read(root: Path, files: list[str]) -> dict[str, _Stored]:
+    weights: dict[str, _Stored] = {}
     for path in files:
         header, size = headers.read_header(root / path)
         errors: list[str] = []
@@ -419,8 +485,53 @@ def _read(root: Path, files: list[str]) -> dict[str, tuple[Shape, str]]:
             if name in weights:
                 raise Invalid(f"duplicate tensor across shards: {name[:120]!r}")
             entry = header[name]
-            weights[name] = tuple(entry["shape"]), entry["dtype"]
+            begin, end = entry["data_offsets"]
+            start = (root / path).stat().st_size - size + begin
+            weights[name] = _Stored(
+                tuple(entry["shape"]), entry["dtype"], root / path, start, end - begin
+            )
     return weights
+
+
+def _same_bytes(a: _Stored, b: _Stored) -> bool:
+    """Whether two stored tensors are the same, byte for byte."""
+    if (a.shape, a.dtype, a.size) != (b.shape, b.dtype, b.size):
+        return False
+    with a.path.open("rb") as one, b.path.open("rb") as two:
+        one.seek(a.start)
+        two.seek(b.start)
+        left = a.size
+        while left:
+            chunk = one.read(min(left, CHUNK))
+            if not chunk or chunk != two.read(len(chunk)):
+                return False
+            left -= len(chunk)
+    return True
+
+
+def _known_constant(name: str, stored: _Stored, model: str, positions: int) -> bool:
+    """Whether a tensor is a constant the model type is known to save, with its exact value:
+    BERT's position numbers, GPT-2's causal mask and the number that fills the mask."""
+    shape, dtype, path, start, size = stored
+    if model == "bert" and POSITION_IDS.fullmatch(name):
+        if shape != (1, positions) or dtype != "I64" or size != 8 * positions:
+            return False
+        rows = (struct.pack("<q", i) for i in range(positions))
+    elif model == "gpt2" and CAUSAL_MASK.fullmatch(name):
+        one = ONES.get(dtype)
+        if one is None or shape != (1, 1, positions, positions):
+            return False
+        zero = bytes(len(one))
+        rows = (one * (i + 1) + zero * (positions - i - 1) for i in range(positions))
+    elif model == "gpt2" and MASK_FILL.fullmatch(name):
+        if shape != () or dtype != "F32":
+            return False
+        rows = (struct.pack("<f", v) for v in (-1e4,))
+    else:
+        return False
+    with path.open("rb") as handle:
+        handle.seek(start)
+        return all(handle.read(len(row)) == row for row in rows)
 
 
 def _token_ids(root: Path, vocab: int) -> None:
@@ -560,6 +671,12 @@ def _specialized(c: Config, model: str) -> str:
     return f"multimodal {reason}" if multimodal else reason
 
 
+def _not_covered(detail: str) -> dict[str, str]:
+    """A layout this check cannot express. That says nothing about the model, so a known
+    family is treated like an unknown one: the check does not apply."""
+    return {"status": "uncovered", "detail": detail}
+
+
 def validate(root: Path, files: list[str], *, tokenizer: bool = False) -> dict[str, str]:
     """Read metadata only. Return a bounded, explicit coverage result."""
     try:
@@ -581,12 +698,9 @@ def validate(root: Path, files: list[str], *, tokenizer: bool = False) -> dict[s
             model = "kimi_audio"
         if isinstance(model, str) and model in SPECIALIZED_FAMILIES:
             reason = _specialized(c, model)
-            return {"status": "review", "detail": f"{model}: {reason} outside dense shape coverage"}
+            return _not_covered(f"{model}: {reason} outside dense shape coverage")
         if isinstance(model, str) and model in REVIEW_FAMILIES:
-            return {
-                "status": "review",
-                "detail": f"{model}: architecture check does not cover this variant",
-            }
+            return _not_covered(f"{model}: architecture check does not cover this variant")
         if not isinstance(model, str) or model not in FAMILIES:
             if families - {None}:
                 return {
@@ -596,6 +710,10 @@ def validate(root: Path, files: list[str], *, tokenizer: bool = False) -> dict[s
             return {"status": "unsupported", "detail": "no supported model_type in config.json"}
         if families - {None, model}:
             raise Invalid("architectures conflicts with model_type")
+        for key in ("quantization_config", "vision_config"):
+            # An empty or broken marker is no reason to skip the check.
+            if key in c and c[key] is not None and not (isinstance(c[key], dict) and c[key]):
+                return {"status": "review", "detail": f"{model}: {key} is empty or not an object"}
         if (
             c.get("quantization_config") is not None
             or any(c.get(key) for key in ("num_local_experts", "n_routed_experts"))
@@ -618,16 +736,12 @@ def validate(root: Path, files: list[str], *, tokenizer: bool = False) -> dict[s
                 )
             )
         ):
-            return {
-                "status": "review",
-                "detail": f"{model}: architecture check does not cover this variant",
-            }
+            return _not_covered(f"{model}: architecture check does not cover this variant")
         weights = _read(root, files)
         if model in EXPERT_FAMILIES and _stacked_experts(weights):
-            return {
-                "status": "review",
-                "detail": f"{model}: architecture check does not cover stacked expert tensors",
-            }
+            return _not_covered(
+                f"{model}: architecture check does not cover stacked expert tensors"
+            )
         expected, layers = _expected(c, model, set(weights))
         dtype = c.get("dtype") or c.get("torch_dtype")
         declared = {"float16": "F16", "float32": "F32", "bfloat16": "BF16", "float64": "F64"}.get(
@@ -637,7 +751,7 @@ def validate(root: Path, files: list[str], *, tokenizer: bool = False) -> dict[s
         for name, shape in expected.items():
             if name not in weights:
                 raise Invalid(f"{model}: missing {name}")
-            actual, kind = weights[name]
+            actual, kind = weights[name][:2]
             if actual != shape:
                 raise Invalid(f"{name}: expected {shape}, got {actual[:8]}")
             if kind not in {"F16", "BF16", "F32", "F64"}:
@@ -646,27 +760,37 @@ def validate(root: Path, files: list[str], *, tokenizer: bool = False) -> dict[s
                 different += 1
         if tokenizer:
             _token_ids(root, _vocab(c, model))
-        extra = sorted(weights.keys() - expected.keys())
+        positions = 0
+        if model in {"bert", "gpt2"}:
+            positions = _dim(c, "n_positions" if model == "gpt2" else "max_position_embeddings")
+        extra = sorted(
+            name
+            for name in weights.keys() - expected.keys()
+            if not _known_constant(name, weights[name], model, positions)
+        )
+        constants = len(weights.keys() - expected.keys()) - len(extra)
         notes = []
         if None in families:
             notes.append("unrecognized architecture class")
-        if c.get("tie_word_embeddings") is True and (
-            {
-                "lm_head.weight",
-                "cls.predictions.decoder.weight",
-                "transformer.output_layer.weight",
-                "output_layer.weight",
-            }
-            & weights.keys()
-        ):
-            notes.append(
-                "tied embeddings declared with a separate output matrix, values unverified"
-            )
+        if c.get("tie_word_embeddings") is True:
+            embedding = next(n for n in expected if n.endswith(EMBEDDINGS))
+            separate = [
+                n
+                for n in OUTPUTS
+                if n in weights and not _same_bytes(weights[n], weights[embedding])
+            ]
+            if separate:
+                notes.append(
+                    "tied embeddings declared, but the stored output matrix differs from the "
+                    "embedding"
+                )
         if extra:
             notes.append(f"{len(extra)} unrecognized tensor(s), including {extra[0][:100]!r}")
         if different:
             notes.append(f"{different} tensor(s) differ from declared {declared}")
         detail = f"{model}: {layers} layers, {len(expected)} tensor shapes checked"
+        if constants:
+            detail += f", {constants} constant(s) hold the expected values"
         if notes:
             return {"status": "review", "detail": detail + ", " + ", ".join(notes)}
         return {"status": "checked", "detail": detail}

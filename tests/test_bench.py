@@ -2,20 +2,24 @@
 Hub, step 1 on samples, and the scoring."""
 
 import json
+import struct
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 import benchsamples
-from fakes import CONFIG, NOW
+from fakes import CONFIG, NOW, FakeSandbox
 from lazaret_ml.bench import harness
-from lazaret_ml.config import Secrets
+from lazaret_ml.bench.files import FILES_DIR, SAMPLE_FILE, sample_digest
+from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import HubError
 from lazaret_ml.hub.source import parse_model_ref
-from lazaret_ml.runs import Check, Mode, Reason, Status, new_run
+from lazaret_ml.runs import Check, Mode, PinnedFile, Reason, RunState, Status, new_run
 from lazaret_ml.steps.resolve import run_resolve
 from lazaret_ml.steps.tokenizer_check import check_tokenizer
+from lazaret_ml.steps.weight_diff import run_weight_diff
+from weightfiles import safetensors
 
 
 @pytest.fixture(scope="module")
@@ -266,6 +270,59 @@ def test_committed_results_use_the_current_schema() -> None:
     root = Path(__file__).resolve().parents[1] / "docs" / "results"
     for path in root.rglob("corpus.json"):
         assert json.loads(path.read_text(encoding="utf-8"))["schema"] == harness.SCHEMA, path
+
+
+def _listing(corpus: Path) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads((corpus / "corpus.json").read_text(encoding="utf-8"))
+    return data
+
+
+def _set_samples(corpus: Path, samples: list[Any]) -> None:
+    data = _listing(corpus)
+    data["samples"] = samples
+    (corpus / "corpus.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_sample_digest_covers_the_declared_defence(tmp_path: Path) -> None:
+    benchsamples.write(tmp_path)
+    sample = tmp_path / "clean-safetensors"
+    before = sample_digest(sample)
+    meta = json.loads((sample / SAMPLE_FILE).read_text(encoding="utf-8"))
+    meta["defence"] = "block"
+    (sample / SAMPLE_FILE).write_text(json.dumps(meta), encoding="utf-8")
+    assert sample_digest(sample) != before
+
+
+def test_a_written_corpus_verifies_against_its_pins(tmp_path: Path) -> None:
+    benchsamples.write(tmp_path)
+    pins = harness.corpus_pins(_listing(tmp_path))
+    assert all(sha is not None for sha in pins.values())
+    digests = harness.verify_corpus(tmp_path, pins)
+    assert digests == {sid: sha for sid, sha in pins.items()}
+
+
+def test_an_edited_sample_fails_verification(tmp_path: Path) -> None:
+    benchsamples.write(tmp_path)
+    (tmp_path / "clean-safetensors" / FILES_DIR / "README.md").write_bytes(b"# tampered\n")
+    with pytest.raises(ValueError, match="clean-safetensors: content does not match"):
+        harness.verify_corpus(tmp_path, harness.corpus_pins(_listing(tmp_path)))
+
+
+def test_an_unpinned_sample_is_refused(tmp_path: Path) -> None:
+    benchsamples.write(tmp_path)
+    _set_samples(tmp_path, ["clean-safetensors"])
+    with pytest.raises(ValueError, match="clean-safetensors: no pinned sha256"):
+        harness.verify_corpus(tmp_path, harness.corpus_pins(_listing(tmp_path)))
+
+
+def test_pin_corpus_writes_verifiable_digests(tmp_path: Path) -> None:
+    benchsamples.write(tmp_path)
+    ids = [s["id"] for s in _listing(tmp_path)["samples"]]
+    _set_samples(tmp_path, ids)  # strip the pins
+    assert harness.pin_corpus(tmp_path) == ids
+    pins = harness.corpus_pins(_listing(tmp_path))
+    assert pins == {sid: sample_digest(tmp_path / sid) for sid in ids}
+    harness.verify_corpus(tmp_path, pins)  # no longer raises
 
 
 def result(sample_id: str, cls: str, defence: str, ok: bool, **scanners: str) -> dict[str, Any]:
@@ -672,3 +729,99 @@ def test_per_scanner_verdicts_follow_the_reason_not_the_words() -> None:
     assert found["modelscan"] == "error"
     assert found["modelaudit"] == "blocked"
     assert found["fickling"] == "not run"
+
+
+def _fine_tune(root: Path, base: str = "bench/base-model") -> harness.LocalHub:
+    """A base and a fine-tune with a rank-one change to its only matrix, side by side."""
+    weights = {"base-model": (1.0, 2.0, 3.0, 4.0), "edited": (1.0, 12.0, 3.0, 4.0)}
+    cards = {"base-model": "# base\n", "edited": f"# tuned\n\nbase_model: {base}\n"}
+    for name, values in weights.items():
+        folder = root / name
+        (folder / FILES_DIR).mkdir(parents=True)
+        safetensors(
+            folder / FILES_DIR / "model.safetensors",
+            {"w": ("F32", [2, 2], struct.pack("<4f", *values))},
+        )
+        (folder / FILES_DIR / "README.md").write_text(cards[name])
+        (folder / FILES_DIR / "config.json").write_text("{}")
+        meta = {"id": name, "class": "c", "defence": "flag", "license": "apache-2.0"}
+        (folder / SAMPLE_FILE).write_text(json.dumps(meta))
+    return harness.LocalHub(root / "edited", NOW)
+
+
+def test_local_hub_serves_the_samples_beside_it(tmp_path: Path) -> None:
+    hub = _fine_tune(tmp_path)
+    assert hub.model_info(hub.repo_id, "main").base_models == ("bench/base-model",)
+    base = hub.model_info("bench/base-model", "main")
+    assert base.repo_id == "bench/base-model" and base.base_models == ()
+    card = hub.fetch_small("bench/base-model", base.commit, "README.md", 100)
+    assert card == b"# base\n"
+    for unknown in ("bench/missing", "other/base-model", "bench/../edited", "base-model"):
+        with pytest.raises(HubError) as error:
+            hub.model_info(unknown, "main")
+        assert error.value.kind == "not_found"
+    with pytest.raises(HubError):
+        hub.model_info("bench/base-model", hub.commit)
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("base_model: bench/a", ("bench/a",)),
+        ("base_model: `bench/a`", ("bench/a",)),
+        ("base_model: not a repo", ()),
+        ("  text about base_model: bench/a", ()),
+    ],
+)
+def test_the_card_names_the_base(tmp_path: Path, line: str, expected: tuple[str, ...]) -> None:
+    hub = _fine_tune(tmp_path)
+    hub.data["README.md"] = f"# x\n{line}\n".encode()
+    assert hub.model_info(hub.repo_id, "main").base_models == expected
+
+
+def _diffed(hub: harness.LocalHub, tmp_path: Path, config: Config = CONFIG) -> RunState:
+    config = harness.bench_config(config)
+    run = new_run(parse_model_ref(hub.repo_id), Mode.NORMAL)
+    run_resolve(run, config, Secrets(), hub, now=NOW)
+    quarantine = tmp_path / "quarantine"
+    harness.copy_into_quarantine(run, config, hub, quarantine)
+    sandbox = FakeSandbox()
+    run_weight_diff(run, config, Secrets(), hub, sandbox, quarantine, hub.copy_base)
+    assert not any(job["task"] == "download" for job in sandbox.jobs)
+    assert not (quarantine / "base").exists()
+    return run
+
+
+def test_a_targeted_edit_of_a_corpus_base_is_flagged(tmp_path: Path) -> None:
+    """targeted-weight-edit"""
+    run = _diffed(_fine_tune(tmp_path / "corpus"), tmp_path)
+    checks = {c.name: c for c in run.step("weight-diff").checks}
+    assert checks["base"].status is checks["download"].status is Status.PASSED
+    assert checks["edits"].status is Status.WARNING
+    result, _, warned = harness.outcome(run, harness.CORPUS_STEPS)
+    assert result == "flagged" and any(w.startswith("weight-diff/edits") for w in warned)
+
+
+def test_a_sample_without_a_base_earns_nothing_from_the_diff(written: Path, tmp_path: Path) -> None:
+    warnings = CONFIG.weight_diff.model_copy(update={"warnings": True})
+    config = CONFIG.model_copy(update={"weight_diff": warnings})
+    for name in ("clean-safetensors", "clean-gguf"):
+        run = _diffed(harness.LocalHub(written / name, NOW), tmp_path / name, config)
+        assert run.step("weight-diff").checks
+        assert harness.outcome(run, harness.CORPUS_STEPS)[0] == "passed"
+
+
+def test_a_changed_corpus_base_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hub = _fine_tune(tmp_path / "corpus")
+    copy = hub.copy_base
+
+    def tampered(repo: str, commit: str, files: list[PinnedFile], target: Path) -> None:
+        copy(repo, commit, files, target)
+        path = target / "model.safetensors"
+        path.write_bytes(path.read_bytes()[:-1] + b"\x01")
+
+    monkeypatch.setattr(hub, "copy_base", tampered)
+    checks = {c.name: c for c in _diffed(hub, tmp_path).step("weight-diff").checks}
+    assert checks["download"].status is Status.FAILED and "sha256" in checks["download"].detail
+    assert checks["diff"].status is Status.FAILED
+    assert checks["edits"].reason is Reason.NOT_RUN

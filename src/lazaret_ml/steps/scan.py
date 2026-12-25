@@ -8,6 +8,15 @@ no network and quarantine mounted read-only. Checks:
 - ``tensor-anomalies``: check floating-point and quantized GGUF values without a base model
 - ``architecture``: check dense model dimensions against the config and tokenizer
   in the read-only worker. Unsupported model families are inapplicable.
+- ``promoted-data``: unexpected text in what is promoted as it is: safetensors metadata no
+  exporter writes, JSON files nothing in the model refers to, and tool descriptions that
+  ask for credentials or shell commands (see :mod:`lazaret_ml.steps.promoted_data`). Only
+  ever a warning that needs sign-off.
+- ``redundant-pickle``: a PyTorch pickle left out as a copy of the kept safetensors really
+  holds the same tensors. The two shard indexes (``pytorch_model.bin.index.json`` and
+  ``model.safetensors.index.json``, plain JSON) are compared by tensor name; a pickle that
+  lists tensors the safetensors does not hold is not a plain copy and is a warning that needs
+  sign-off. Single-file weights carry no index and cannot be verified this way.
 - ``headers``: Lazaret's own strict format checks: GGUF and safetensors headers (and shard index),
   ONNX models with their external data (see :mod:`lazaret_ml.formats.onnx_file`), and
   the data files promoted as they are: JSON, text and SentencePiece models (see
@@ -22,7 +31,7 @@ no network and quarantine mounted read-only. Checks:
   ModelAudit, ONNX external data by the header check, kept GGUF by headers, gguf-radar and ModelAudit,
   and every kept data file by the header check. A gap fails. A file a scanner could only
   read in part is not counted as read; for a kept file that fails the scanner's check. Left-out files (other runtimes' copies) need
-  ModelAudit; one that was not scanned is a warning, and a finding in one fails the run
+  ModelAudit, or for a PyTorch pickle ModelScan and fickling; one that was not scanned is a warning, and a finding in one fails the run
   like any other. ``training_args.bin`` is left out too, but needs every pickle scanner
   like a kept pickle, except that ModelAudit need not finish it: ModelScan and fickling
   must. It is never promoted, so a scanner's warning on it (the Trainer pickles its own
@@ -41,11 +50,12 @@ Runs only if the download step passed or warned.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import chain
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from lazaret_ml import findings as identities
@@ -55,6 +65,7 @@ from lazaret_ml.runs import Fact, PinnedFile, Reason, RunState, Status, TensorCo
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.sandbox.monitor import MonitorReport, Programs, blind_reason, findings, summary
 from lazaret_ml.steps.download import _monitor_sees, _Outcome, _selftest_outcome, listed
+from lazaret_ml.steps.promoted_data import UnreadableError, json_findings, metadata_findings
 from lazaret_ml.steps.resolve import (
     ONNX_DATA_KIND,
     ONNX_KIND,
@@ -67,12 +78,17 @@ from lazaret_ml.trust import provenance
 
 HEADERS = "headers"
 TENSOR_ANOMALIES = "tensor-anomalies"
+REDUNDANT = "redundant-pickle"
+PROMOTED_DATA = "promoted-data"
 DATA_KIND = "data"
+MAX_INDEX_BYTES = 50 * 1024 * 1024
 CHECKS = (
     "sandbox",
     HEADERS,
     "architecture",
     TENSOR_ANOMALIES,
+    PROMOTED_DATA,
+    REDUNDANT,
     *(s.name for s in SCANNERS),
     "coverage",
     "activity",
@@ -88,6 +104,10 @@ REQUIRED = {
     DATA_KIND: (HEADERS,),
 }
 LEFT_OUT_REQUIRED = ("modelaudit",)
+# A left-out PyTorch pickle also counts as read when both dedicated pickle scanners
+# finished it, the same bar as TRAINING_ARGS_KIND. ModelAudit often stops part way through
+# a large one.
+LEFT_OUT_PICKLE = ("modelscan", "fickling")
 SHOWN = 5
 DETONATION = "detonation"
 PICKLE_SUFFIXES = (".bin", ".pt", ".pth", ".pkl", ".pickle", ".joblib", ".ckpt")
@@ -158,6 +178,61 @@ def prove_sandbox(
     return outcome
 
 
+def _index_tensor_names(quarantine: Path, index_rel: str) -> set[str] | None:
+    """The tensor names a sharded-model index lists, or None if it is missing, too large or
+    not a readable ``weight_map``. Only the small JSON index is parsed, never any weights."""
+    path = quarantine / "files" / index_rel
+    try:
+        if path.stat().st_size > MAX_INDEX_BYTES:
+            return None
+        data = json.loads(path.read_bytes())
+    except (OSError, ValueError, RecursionError):
+        return None
+    weight_map = data.get("weight_map") if isinstance(data, dict) else None
+    if not isinstance(weight_map, dict):
+        return None
+    return {name for name in weight_map if isinstance(name, str)}
+
+
+def _redundant_pickles(files: list[PinnedFile], quarantine: Path) -> _Outcome:
+    """Check that each left-out PyTorch pickle really duplicates the kept safetensors, by the
+    tensor names the two index files list. A pickle that declares tensors the safetensors does
+    not hold is not a plain copy: a warning that needs sign-off, since those weights would be
+    neither rebuilt nor promoted yet ship alongside the model. Single-file weights carry no
+    index to compare, so they cannot be verified this way and are left as resolved."""
+    pickles = [f for f in files if f.left_out and f.kind == "pytorch-pickle"]
+    if not pickles:
+        return _Outcome(Status.PASSED, "no left-out PyTorch pickle to verify")
+    warns: list[str] = []
+    notes: list[str] = []
+    for folder in sorted({PurePosixPath(f.path).parent.as_posix() for f in pickles}):
+        prefix = "" if folder in {"", "."} else f"{folder}/"
+        where = prefix or "the model"
+        pickle_names = _index_tensor_names(quarantine, f"{prefix}pytorch_model.bin.index.json")
+        safe_names = _index_tensor_names(quarantine, f"{prefix}model.safetensors.index.json")
+        if pickle_names is None or safe_names is None:
+            notes.append(
+                f"{where}: single-file weights, pickle not verified against the safetensors"
+            )
+            continue
+        extra = sorted(pickle_names - safe_names)
+        if extra:
+            more = f", +{len(extra) - SHOWN} more" if len(extra) > SHOWN else ""
+            warns.append(
+                f"{prefix}pytorch_model.bin declares {len(extra)} tensor(s) the safetensors does "
+                f"not hold, so it is not a plain copy: {', '.join(extra[:SHOWN])}{more}"
+            )
+        else:
+            notes.append(
+                f"{where}: pickle duplicates the safetensors ({len(pickle_names)} tensors)"
+            )
+    if warns:
+        return _Outcome(
+            Status.WARNING, "; ".join(warns + notes)[:1500], items=warns, reason=Reason.FINDING
+        )
+    return _Outcome(Status.PASSED, "; ".join(notes)[:1500] or "nothing to verify")
+
+
 def run_scan(
     run: RunState,
     config: Config,
@@ -211,8 +286,10 @@ def run_scan(
     runtime_ops: set[str] = set()  # ONNX models using ops only onnxruntime defines
     quiet = {f.path for f in files if f.kind == TRAINING_ARGS_KIND}
     try:
-        # 2. Derive expected value coverage independently in the header worker.
-        expected: dict[str, tuple[int, int]] = {}
+        # 2. Derive expected value coverage independently in the header worker: tensors to
+        # check, tensors to skip, and how many of the skipped are block scales.
+        expected: dict[str, tuple[int, int, int]] = {}
+        metadata: dict[str, object] = {}
         record(
             HEADERS,
             _headers(
@@ -224,6 +301,7 @@ def run_scan(
                 runtime_ops,
                 config.scan.modelopt,
                 expected,
+                metadata,
             ),
         )
         record(
@@ -244,6 +322,8 @@ def run_scan(
                 config.scan.modelopt,
             ),
         )
+        record(PROMOTED_DATA, _promoted_data(files, quarantine, results[HEADERS], metadata))
+        record(REDUNDANT, _redundant_pickles(files, quarantine))
         # 3. The scanners, one container each.
         timeout = max(60, config.sandbox.timeout_minutes * 60 - 60)
         if config.scan.detonate_pickles:
@@ -264,6 +344,8 @@ def run_scan(
             left_out = {f.path for f in files if f.left_out}
             _accept_onnx_gaps(report, left_out, runtime_ops)
             _accept_text_gaps(report, files, quarantine)
+            _accept_msgpack(report, files, sandbox, quarantine, activity)
+            _accept_weights(report, files, sandbox, quarantine, activity)
             report.errors += [
                 f"{path}: scan incomplete ({reasons})"
                 for path, reasons in report.partial.items()
@@ -301,11 +383,12 @@ def _headers(
     covered: dict[str, set[str]],
     runtime_ops: set[str],
     modelopt: str | None = None,
-    expected: dict[str, tuple[int, int]] | None = None,
+    expected: dict[str, tuple[int, int, int]] | None = None,
+    metadata: dict[str, object] | None = None,
 ) -> _Outcome:
     """Lazaret's own format checks: safetensors, GGUF, ONNX models and data files."""
     parts = [
-        _safetensors(files, sandbox, quarantine, activity, covered, modelopt, expected),
+        _safetensors(files, sandbox, quarantine, activity, covered, modelopt, expected, metadata),
         _gguf_headers(files, sandbox, quarantine, activity, covered, expected),
         _onnx(files, sandbox, quarantine, activity, covered, runtime_ops, expected),
         _data_files(files, sandbox, quarantine, activity, covered),
@@ -334,7 +417,7 @@ def _gguf_headers(
     quarantine: Path,
     activity: _Activity,
     covered: dict[str, set[str]],
-    expected: dict[str, tuple[int, int]] | None,
+    expected: dict[str, tuple[int, int, int]] | None,
 ) -> _Outcome | None:
     paths = sorted(f.path for f in files if not f.left_out and f.kind == "gguf")
     if not paths:
@@ -359,7 +442,7 @@ def _gguf_headers(
         if not _valid_counts(pair):
             return _Outcome(Status.FAILED, "invalid GGUF tensor counts", reason=Reason.ERROR)
         if expected is not None:
-            expected[path] = (pair[0], pair[1])
+            expected[path] = (pair[0], pair[1], 0)
         covered[path].add(HEADERS)
         total += sum(pair)
     return _Outcome(Status.PASSED, f"{len(paths)} GGUF file(s), {total} tensors, all valid")
@@ -379,7 +462,7 @@ def _anomalies(
     quarantine: Path,
     activity: _Activity,
     headers: _Outcome,
-    expected: dict[str, tuple[int, int]],
+    expected: dict[str, tuple[int, int, int]],
     modelopt: str | None = None,
 ) -> _Outcome:
     paths = sorted(
@@ -422,15 +505,14 @@ def _anomalies(
     for path, pair in coverage.items():
         if not _valid_counts(pair):
             return _Outcome(Status.FAILED, "invalid tensor counts", reason=Reason.ERROR)
-        if expected.get(path) != (pair[0], pair[1]):
+        reasons = skips.get(path, {})
+        scales = reasons.get("block_scale", 0) if isinstance(reasons, dict) else 0
+        if expected.get(path) != (pair[0], pair[1], scales):
             return _Outcome(
                 Status.FAILED, f"{path}: tensor counts disagree with header", reason=Reason.COVERAGE
             )
         kind = formats[path]
-        allowed = {"empty", "unsupported_dtype"}
-        if kind == "safetensors" and modelopt == "nvfp4":
-            allowed.add("block_scale")
-        reasons = skips.get(path, {})
+        allowed = {"empty", "unsupported_dtype", "block_scale"}
         if (
             not isinstance(reasons, dict)
             or not reasons.keys() <= allowed
@@ -537,6 +619,8 @@ def _architecture(
         return _Outcome(Status.PASSED, detail)
     if status == "unsupported":
         return _Outcome(Status.PASSED, detail, reason=Reason.INAPPLICABLE)
+    if status == "uncovered":
+        return _Outcome(Status.PASSED, f"{detail}; layout not checked", reason=Reason.INAPPLICABLE)
     if status == "review":
         return _Outcome(Status.WARNING, detail, items=[detail], reason=Reason.FINDING)
     if status == "invalid":
@@ -551,17 +635,18 @@ def _safetensors(
     activity: _Activity,
     covered: dict[str, set[str]],
     modelopt: str | None = None,
-    expected: dict[str, tuple[int, int]] | None = None,
+    expected: dict[str, tuple[int, int, int]] | None = None,
+    metadata: dict[str, object] | None = None,
 ) -> _Outcome | None:
     paths = [f.path for f in files if f.path.endswith((".safetensors", ".safetensors.index.json"))]
-    job: dict[str, Any] = {"task": HEADERS, "files": paths}
+    kept = [f.path for f in files if not f.left_out and f.kind == "safetensors"]
+    job: dict[str, Any] = {"task": HEADERS, "files": paths, "weights": kept}
     if modelopt:
-        kept = [f.path for f in files if not f.left_out and f.kind == "safetensors"]
         if not kept:
             return _Outcome(
                 Status.FAILED, "modelopt requires kept safetensors", reason=Reason.COVERAGE
             )
-        job.update(modelopt=modelopt, weights=kept)
+        job.update(modelopt=modelopt)
     if not any(p.endswith(".safetensors") for p in paths):
         return None
     output = sandbox.run_task(job, quarantine, egress=False, read_only=True)
@@ -574,7 +659,7 @@ def _safetensors(
     problems: list[str] = []
     tensors = 0
     quantized = 0
-    kept_paths = set(job.get("weights", []))
+    kept_paths = set(kept)
     remaining = {p for p in paths if p.endswith(".safetensors")}
     for item in result["files"]:
         if (
@@ -586,6 +671,8 @@ def _safetensors(
         path = item["path"]
         remaining.remove(path)
         covered[path].add(HEADERS)
+        if metadata is not None:
+            metadata[path] = item.get("metadata")
         if item.get("ok") is not True:
             errors = item.get("errors") or ["not ok"]
             problems.append(f"{item['path']}: {'; '.join(str(e) for e in errors[:2])}")
@@ -606,9 +693,16 @@ def _safetensors(
             ):
                 return _Outcome(Status.FAILED, "invalid ModelOpt counts", reason=Reason.COVERAGE)
             quantized += extra
-            floats += extra
-        if expected is not None and type(floats) is int and 0 <= floats <= count:
-            expected[path] = (floats, count - floats)
+        packed, scales = item.get("quantized_values"), item.get("block_scales")
+        if (
+            expected is not None
+            and type(floats) is int
+            and type(packed) is int
+            and type(scales) is int
+            and min(floats, packed, scales) >= 0
+            and floats + packed + scales <= count
+        ):
+            expected[path] = (floats + packed, count - floats - packed, scales)
     if remaining:
         return _Outcome(Status.FAILED, "missing safetensors header results", reason=Reason.COVERAGE)
     problems.extend(str(e) for e in result.get("index_errors", []))
@@ -642,7 +736,7 @@ def _onnx(
     activity: _Activity,
     covered: dict[str, set[str]],
     runtime_ops: set[str],
-    expected: dict[str, tuple[int, int]] | None = None,
+    expected: dict[str, tuple[int, int, int]] | None = None,
 ) -> _Outcome | None:
     """Strict ONNX checks of kept models and their external data. Only kept files are
     sent, so external data can only point at a kept data file. Valid models that use ops
@@ -699,7 +793,7 @@ def _onnx(
         tensors += count
         floats = item.get("nonempty_floats")
         if expected is not None and type(floats) is int and 0 <= floats <= count:
-            expected[path] = (floats, count - floats)
+            expected[path] = (floats, count - floats, 0)
         if item.get("runtime_ops"):
             runtime_ops.add(path)
         warnings.extend(f"{path}: {w}" for w in item.get("warnings", []))
@@ -772,6 +866,30 @@ def _data_files(
     if warnings:
         return _Outcome(
             Status.WARNING, f"{head}; {listed(warnings)}", items=warnings, reason=Reason.FINDING
+        )
+    return _Outcome(Status.PASSED, head)
+
+
+def _promoted_data(
+    files: list[PinnedFile], quarantine: Path, headers: _Outcome, metadata: dict[str, object]
+) -> _Outcome:
+    """Text that would ride to the trusted bucket in files nothing rewrites."""
+    kept = [f for f in files if not f.left_out]
+    if headers.status is Status.FAILED:
+        return _Outcome(Status.FAILED, "header checks failed", reason=Reason.NOT_RUN)
+    weights = sorted(f.path for f in kept if f.path.endswith(".safetensors"))
+    data = [f.path for f in kept if f.kind == DATA_KIND]
+    if not weights and not data:
+        return _Outcome(Status.PASSED, "no safetensors or data files", reason=Reason.INAPPLICABLE)
+    try:
+        found = [line for p in weights for line in metadata_findings(p, metadata.get(p))]
+        found += json_findings(quarantine / "files", data)
+    except UnreadableError as exc:
+        return _Outcome(Status.FAILED, f"did not finish: {exc}", reason=Reason.ERROR)
+    head = f"{len(weights)} safetensors metadata map(s) and {len(data)} data file(s) inspected"
+    if found:
+        return _Outcome(
+            Status.WARNING, f"{head}; {listed(found)}", items=found, reason=Reason.FINDING
         )
     return _Outcome(Status.PASSED, head)
 
@@ -983,6 +1101,98 @@ def _accept_text_gaps(report: ScanReport, files: list[PinnedFile], quarantine: P
         )
 
 
+def _accept_msgpack(
+    report: ScanReport,
+    files: list[PinnedFile],
+    sandbox: Sandbox,
+    quarantine: Path,
+    activity: _Activity,
+) -> None:
+    """Turn ModelAudit's findings on a left-out Flax file it took for a pickle into notes.
+
+    Only for a file whose failing findings all come from reading its first byte as a pickle
+    extension, which Python itself refuses to load, and only once the worker has shown that the whole file is one msgpack map.
+    The file still does not count as scanned, so coverage lists it."""
+    flax = {f.path for f in files if f.left_out and f.kind == "flax"}
+    paths = sorted(report.misread.keys() & flax)
+    if not paths:
+        return
+    output = sandbox.run_task(
+        {"task": "msgpack", "files": paths}, quarantine, egress=False, read_only=True
+    )
+    activity.add("msgpack", output.monitor, output.container_id)
+    result = output.result
+    checked = result.get("files") if isinstance(result, dict) and not output.error else None
+    if not isinstance(checked, dict):
+        return  # the findings stand
+    good = {path for path in paths if checked.get(path) == ""}
+    for path in sorted(good):
+        reasons, misread = report.misread[path]
+        report.findings = [replace(f, level="info") if f in misread else f for f in report.findings]
+        report.scanned.discard(path)
+        report.partial[path] = reasons
+        report.findings.append(
+            Finding(
+                report.scanner,
+                "info",
+                path,
+                "read as a pickle by mistake; Lazaret read it as one msgpack map to the end",
+            )
+        )
+
+
+def _accept_weights(
+    report: ScanReport,
+    files: list[PinnedFile],
+    sandbox: Sandbox,
+    quarantine: Path,
+    activity: _Activity,
+) -> None:
+    """Turn ModelAudit's findings on weights it took for a pickle into notes.
+
+    Only in a left-out PyTorch file, which is never promoted, and only for an entry the
+    worker has explained (see :mod:`lazaret_ml.formats.torch_storage`). Any other finding,
+    in the same entry or elsewhere in the file, stands."""
+    archives = [f.path for f in files if f.left_out and f.kind == "pytorch-pickle"]
+    inside: dict[Finding, tuple[str, str]] = {}
+    job: dict[str, dict[str, list[int]]] = {}
+    for finding, starts in report.misread_weights.items():
+        path = next((p for p in archives if finding.path.startswith(p + ":")), None)
+        if path is None:
+            continue
+        member = finding.path[len(path) + 1 :]
+        inside[finding] = (path, member)
+        known = job.setdefault(path, {}).setdefault(member, [])
+        known += sorted(starts - set(known))
+    if not job:
+        return
+    output = sandbox.run_task(
+        {"task": "torch-storages", "files": job}, quarantine, egress=False, read_only=True
+    )
+    activity.add("torch-storages", output.monitor, output.container_id)
+    result = output.result
+    checked = result.get("files") if isinstance(result, dict) and not output.error else None
+    if not isinstance(checked, dict):
+        return  # the findings stand
+    good = {
+        (path, member)
+        for path, members in job.items()
+        for member in members
+        if isinstance(checked.get(path), dict) and checked[path].get(member) == ""
+    }
+    excused = {finding for finding, place in inside.items() if place in good}
+    report.findings = [replace(f, level="info") if f in excused else f for f in report.findings]
+    report.findings += [
+        Finding(
+            report.scanner,
+            "info",
+            f"{path}:{member}",
+            "weights read as a pickle by mistake; Lazaret checked that they are only numbers",
+        )
+        for path, member in sorted(good)
+    ]
+
+
 def _scanner_outcome(report: ScanReport, quiet: set[str] | None = None) -> _Outcome:
     """The check for one scanner. Warnings on ``quiet`` files (never promoted) are notes.
 
@@ -1048,7 +1258,11 @@ def _coverage(run: RunState, files: list[PinnedFile], covered: dict[str, set[str
     not_scanned: list[str] = []
     for file in files:
         if file.left_out and file.kind != TRAINING_ARGS_KIND:
-            if not set(LEFT_OUT_REQUIRED) <= covered[file.path]:
+            done = covered[file.path]
+            read = set(LEFT_OUT_REQUIRED) <= done or (
+                file.kind == "pytorch-pickle" and set(LEFT_OUT_PICKLE) <= done
+            )
+            if not read:
                 not_scanned.append(file.path)
             continue
         missing = [name for name in REQUIRED.get(file.kind, ()) if name not in covered[file.path]]

@@ -17,6 +17,10 @@ Tasks:
   quarantine mounted read-only.
 - ``gguf-headers``: validate offsets and count expected GGUF tensors, read-only.
 - ``tensor-anomalies``: read kept weights in chunks for numerical checks, read-only.
+- ``msgpack``: walk the structure of left-out Flax files (see
+  :mod:`lazaret_ml.formats.msgpack_file`), read-only.
+- ``torch-storages``: check weights a scanner took for a pickle (see
+  :mod:`lazaret_ml.formats.torch_storage`), read-only.
 - ``hash-sources``: hash the tensors of each weight file to be rebuilt, with quarantine
   mounted read-only.
 - ``rebuild``: write each weight file again in canonical form under
@@ -47,7 +51,16 @@ from urllib.parse import urlparse
 
 import httpx
 
-from lazaret_ml.formats import architecture, data_files, gguf_file, headers, modelopt, onnx_file
+from lazaret_ml.formats import (
+    architecture,
+    data_files,
+    gguf_file,
+    headers,
+    modelopt,
+    msgpack_file,
+    onnx_file,
+    torch_storage,
+)
 from lazaret_ml.formats.tensors import TensorError
 from lazaret_ml.worker import (
     anomalies,
@@ -394,8 +407,19 @@ def main(argv: list[str] | None = None) -> int:
                 QUARANTINE / FILES_DIR, job["files"], tokenizer=job.get("tokenizer", False)
             ),
         }
+    elif task == "msgpack":
+        found = msgpack_file.validate(QUARANTINE / FILES_DIR, job["files"])
+        output = {"task": task, "files": found}
+    elif task == "torch-storages":
+        explained = torch_storage.explain(QUARANTINE / FILES_DIR, job["files"])
+        output = {"task": task, "files": explained}
     elif task == "headers":
         output = {"task": task, **headers.validate(QUARANTINE / FILES_DIR, job["files"])}
+        if output["ok"]:
+            quantized = modelopt.quantized_counts(QUARANTINE / FILES_DIR, job.get("weights", []))
+            for item in output["files"]:
+                path = (QUARANTINE / FILES_DIR / item["path"]).resolve()
+                item["quantized_values"], item["block_scales"] = quantized.get(path, (0, 0))
         if output["ok"] and job.get("modelopt"):
             try:
                 layers = modelopt.layers(QUARANTINE / FILES_DIR, job["weights"], job["modelopt"])

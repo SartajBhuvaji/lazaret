@@ -10,6 +10,184 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - Technical report in `docs/latex/` describing the gate, the attack corpus and the 0.114.12 benchmark results.
 - `make paper` target to build `docs/latex/main.pdf`.
 
+## [0.114.13] - 2026-12-25
+
+### Added
+
+- `docs/results/benchmark-v5-0.114.12.json` holds a full benchmark run of 0.114.12 on corpus v5 and the 27 pinned models. `docs/evaluation.md` shows its tables and compares them with 0.114.0.
+
+## [0.114.12] - 2026-12-24
+
+### Changed
+
+- Common PyTorch activations no longer cause a warning under `sbert_ce_default_activation_function`, which the ms-marco rerankers use.
+
+### Fixed
+
+- The `remote-code` check now reports classes that sentence-transformers would import from a config: activations of rerankers and `Dense` layers, the tokenizer class of word embeddings, and the modules of a router. These were not reported, or only when the text looked unusual. It also reads `config_sentence_transformers.json`.
+
+## [0.114.11] - 2026-12-24
+
+### Changed
+
+- The architecture check knows the output layer of BERT classification, question answering and multiple choice models, and compares its shape with the labels in the config. It used to report the layer as unrecognized tensors on every such model. A layer of the wrong shape now fails, as other tensors do. Run `lazaret sandbox build` after upgrading.
+
+## [0.114.10] - 2026-12-24
+
+### Changed
+
+- The weight check no longer warns about a single large weight when other layers have the same channel with similar large weights, as small BERT embedding models and some quantized Qwen models do. A large weight that no other layer explains still needs a sign-off. Run `lazaret sandbox build` after upgrading.
+
+## [0.114.9] - 2026-12-24
+
+### Fixed
+
+- A left-out `pytorch_model.bin` no longer fails the run because ModelAudit read the raw numbers of a weight as a pickle. Lazaret checks in the sandbox that the entry is only used as a tensor and that Python could not import anything from it. Any other finding in the file still counts. Run `lazaret sandbox build` after upgrading.
+
+## [0.114.8] - 2026-12-24
+
+### Changed
+
+- A layout the architecture check cannot express, such as a new Qwen or GLM vision model or a quantized variant, no longer needs a sign-off. The check passes as `layout not checked`, as it already did for families Lazaret does not know. Wrong, missing or unexpected tensors still fail or warn.
+
+## [0.114.7] - 2026-12-24
+
+### Fixed
+
+- The worker image has the `tflite` package, which ModelAudit needs to read TF Lite files. Without it ModelAudit reported an error, so a repo with a `.tflite` file always failed the scan. Run `lazaret sandbox build` after upgrading.
+
+## [0.114.6] - 2026-12-24
+
+### Fixed
+
+- A left-out `flax_model.msgpack` no longer fails the run because ModelAudit read it as a pickle. Lazaret checks in the sandbox that the whole file is one msgpack map, and only then turns the findings from that misreading into notes. The file is still listed as not scanned.
+
+## [0.114.5] - 2026-12-24
+
+### Changed
+
+- A left-out `pytorch_model.bin` that ModelScan and fickling both read to the end counts as scanned, as `training_args.bin` already does. ModelAudit often stops part way through a large one, which put a coverage warning on many ordinary models. A finding in the file still fails the run.
+
+## [0.114.4] - 2026-12-24
+
+### Changed
+
+- The architecture check compares a tied output matrix with the embedding byte for byte. It used to warn on every one because it had not read the values. BERT's `position_ids` and GPT-2's causal mask are compared with the one value they can have, and BERT's next sentence head has its shape checked, so they are no longer reported as unrecognized tensors.
+
+## [0.114.3] - 2026-12-24
+
+### Changed
+
+- The tokenizer check no longer warns when a tokenizer only writes the same thing differently from its base: merge rules as pairs instead of strings, a BPE default written out, or `additional_special_tokens` in another order or without tokens both already have. SigLIP's own punctuation rule is a note for `siglip` models.
+
+## [0.114.2] - 2026-12-24
+
+### Changed
+
+- The `peak_rms` warning needs a peak that stands apart: at least 64 times the RMS, with a step of at least 8 times between two of the 1,024 largest magnitudes. Ordinary trained weights often pass 64 times the RMS, so the old rule warned on many real models.
+
+## [0.114.1] - 2026-12-24
+
+### Added
+
+- `docs/results/benchmark-v5.json` holds a full `lazaret bench all` run of 0.114.0 on corpus v5 and the 27 pinned models. `docs/evaluation.md` shows the tables and what they do not prove.
+
+### Fixed
+
+- `lazaret bench all` stopped with an error at the first real model or clean sample whose only warnings were not findings, such as a left-out file no scanner read. These now have their own count in the scores.
+
+## [0.114.0] - 2026-12-24
+
+### Added
+
+- The tensor checks warn when a GGUF tensor does not match the safetensors copy of it in the same repo. The comparison allows for quantization and for publishers that rescale weights before quantizing.
+
+## [0.113.0] - 2026-12-24
+
+### Added
+
+- `lazaret bench run` includes the weight diff. A corpus sample can name another sample as its base model, which is copied from the corpus folder and checked against its pinned hashes. Samples of the corpus are trusted as bases in the benchmark only.
+
+## [0.112.0] - 2026-12-24
+
+### Added
+
+- The tensor checks warn on a matrix whose values differ by less than 0.0001 of its peak. Data hidden in the low bits of a constant matrix used to pass, because the values were not exactly equal.
+
+## [0.111.0] - 2026-12-24
+
+### Added
+
+- NVFP4 and FP8 weights in safetensors are recognized without a `scan.modelopt` profile and go through the tensor checks. Packed data under a zero block scale and scales that do not fit their weight fail the scan. Scales with at most two distinct values, scale products over 1e6 and a full precision copy left beside a quantized weight are warnings. `F8_E4M3` and `F8_E5M2` tensors are decoded, so NaN encodings fail.
+
+## [0.110.0] - 2026-12-24
+
+### Added
+
+- Text hidden in files that are promoted as they are is now a warning that needs sign-off. The scan step has a `promoted-data` check for unusual safetensors metadata, JSON files nothing in the model refers to, and tool descriptions that ask for credentials or shell commands. The resolve step has `config-keys` for unexplained text in `config.json` and `card-text` for a model card that pipes a download to a shell. The `tokenizer` check reports generation settings that suppress or force tokens when neither the trusted base nor the model type explains them.
+- The code review also gets the model card, when the repository has Python files and both fit the size limit.
+
+## [0.109.2] - 2026-12-23
+
+### Fixed
+
+- `lazaret sandbox build` no longer tells you to set `sandbox.image` to the build's bare tag, which the config validator rejects (it requires a digest). On a release, where a published image is pinned, the hint now points to that image and `lazaret sandbox pull`; a local build is used only from a source checkout, where there is no published image.
+
+## [0.109.1] - 2026-12-23
+
+### Fixed
+
+- `bench run` checks the sandbox is usable once before it scores the corpus. A setup problem (for example a gVisor runtime registered without `--directfs=false`, or a missing worker image) now stops the run straight away with the fix to apply, instead of every sample failing the same setup check and the summary counting them as attacks that got through.
+
+## [0.109.0] - 2026-12-23
+
+### Fixed
+
+- The GPU-chamber egress firewall now accepts the run's own isolated-bridge traffic (`iifname "br-+" oifname "br-+"`, bridge to bridge only; everything bound for a real interface is still dropped), so the canary and GGUF model containers are not cut off. `restrict_egress` also proves the policy filters, rather than only that the table loaded: it connects out to a public address and refuses the run if that still succeeds.
+- A GGUF run is served on the isolated bridge, so its container sees `eth0` even without the canary. The GPU-test `activity` check now expects `eth0` and `lo` for GGUF runs, where before every default GGUF run failed with a setup error. Any interface beyond `eth0` and `lo` still fails.
+
+## [0.108.1] - 2026-12-23
+
+### Fixed
+
+- The DigitalOcean GPU node address lookup no longer fails a run when the droplet read briefly returns a body without the `droplet` key. Just after a droplet is created the API can return that shape for a moment; the lookup now treats it as not ready yet and keeps polling, instead of raising and tearing the machine down before the test can start.
+
+## [0.108.0] - 2026-12-23
+
+### Added
+
+- Corpus samples are pinned and verified. `lazaret bench pin <corpus>` writes a content digest for each sample (over its `sample.json` and every file) into `corpus.json`, and `bench run` / `bench all` hash every sample and check it against its pin before scoring any. A sample with no pin or a changed digest refuses the whole run, since an unverified sample cannot be trusted to report its own class and defence. Each sample result now records its `sha256`. Re-run `bench pin` after adding or editing test cases.
+
+## [0.107.0] - 2026-12-23
+
+### Added
+
+- The scan step verifies that a PyTorch pickle left out as a copy of the kept safetensors really holds the same tensors, by comparing the two shard indexes (`pytorch_model.bin.index.json` and `model.safetensors.index.json`, plain JSON) by tensor name. A pickle that lists tensors the safetensors does not hold is not a plain copy: a `redundant-pickle` warning that needs sign-off, since those weights are never rebuilt or promoted yet ship with the model. Single-file weights carry no index and cannot be verified this way, so they are left as resolved.
+
+## [0.106.0] - 2026-12-23
+
+### Added
+
+- The GGUF tokenizer check now resolves the special-token ids (bos/eos/unk/pad) against the vocabulary and compares them with the base and the repo's own tokenizer. An id that points outside the vocabulary, or that designates a different token than the reference gives that special, is a warning. A chat template can match the base byte for byte while `bos_token_id` is moved onto a planted token; that case now needs sign-off instead of passing. GGUF files that share a vocabulary but differ in their special-token ids are no longer collapsed into one, so a moved id is not hidden behind a clean copy.
+
+## [0.105.7] - 2026-12-23
+
+### Fixed
+
+- The weight diff's `lineage` check (a model whose weights do not measurably come from the base it names) now stays a warning that needs sign-off instead of being demoted to a note, so a model that names a base it was not trained from no longer passes quietly. The `weight_diff` module docstring now states the actual default (every check informs as a note except `edits` and `lineage`, unless `weight_diff.warnings` is set) and describes the `edits` check it had left out.
+
+## [0.105.6] - 2026-12-23
+
+### Fixed
+
+- The non-finite exemption for config-derived buffers (rotary tables, `masked_bias` attention masks) no longer skips the rest of the tensor on the first non-finite value. A buffer is exempt only when every value is 0 or -inf, the shape of a real attention mask; the whole tensor is read, so a payload cannot hide behind a leading -inf, and any other value (a NaN, a +inf, or a non-zero finite byte) is a finding.
+
+## [0.105.5] - 2026-12-23
+
+### Fixed
+
+- The weight diff's absolute concentration rule (a single matrix change of at least 50% in one direction, the sign of a targeted edit) is now part of the `edits` check, so it stays a warning that needs sign-off instead of being demoted to a note. A surgical single-layer rank-one edit, with no peer layers for the relative rule to compare against, is no longer promoted without review.
+
 ## [0.105.4] - 2026-12-23
 
 ### Changed

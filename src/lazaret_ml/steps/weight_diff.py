@@ -7,6 +7,10 @@ tensor the two share (see :mod:`lazaret_ml.worker.weightdiff`); then ``base/`` i
 
 Checks:
 
+By default the diff informs rather than blocks: every check is reported as a note unless
+``weight_diff.warnings`` is set, except ``edits`` and ``lineage``, which stay warnings that
+need sign-off (see :func:`as_note` and :data:`SUSPICIOUS`).
+
 - ``base``: which base model, pinned to which commit. When the diff cannot apply, this
   is the only check, and it says why: a note by default, a warning that needs sign-off
   with ``weight_diff.warnings`` (see :func:`as_note`), so leaving ``base_model`` out of
@@ -22,16 +26,21 @@ Checks:
   compared (only on one side, another shape).
 - ``lineage``: the weights measurably come from the named base: most tensors match by
   name and shape, and the median cosine similarity of the matrices is high. A model that
-  names a base it was not trained from is a warning.
-- ``changes``: where the weights changed. A matrix whose change stands far above the same
-  matrix in other layers, or whose change is concentrated in one direction while the same
-  matrix in other layers is not (a rank-one edit of one layer is how ROME-style model
-  edits plant a fact or a trigger),
-  tensors added beyond the base, shape changes other than a resized vocabulary, NaN or
-  infinite values, and tensors of other dtypes whose bytes changed are warnings. Tensors
-  are called identical only when every tensor of both sides was compared, with the same
-  dtype, and none changed; a dtype change (say F32 to BF16) is reported, never called
-  identical.
+  names a base it was not trained from is kept a warning that needs sign-off, not a note
+  (see :data:`SUSPICIOUS`).
+- ``edits``: what looks like a targeted edit rather than tuning, kept a warning that needs
+  sign-off even when the rest of the diff is notes (see :data:`SUSPICIOUS`): a matrix whose
+  change is concentrated in one direction while the same matrix in other layers is not, a
+  single matrix whose change meets the absolute concentration threshold (a rank-one edit of
+  one layer is how ROME-style model edits plant a fact or a trigger), and NaN or infinite
+  values.
+- ``changes``: where else the weights changed and what looks out of place: a matrix whose
+  change stands far above the same matrix in other layers, tensors added beyond the base,
+  shape changes other than a resized vocabulary, and tensors of other dtypes whose bytes
+  changed. Fine-tuning changes weights, so by default this informs (a note), a warning only
+  with ``weight_diff.warnings``. Tensors are called identical only when every tensor of both
+  sides was compared, with the same dtype, and none changed; a dtype change (say F32 to
+  BF16) is reported, never called identical.
 - ``activity``: what the monitor saw in the diff container.
 - ``onnx``: coverage of floating point initializers in each kept graph.
 - ``gguf``: each GGUF model is mapped to Hugging Face names and dequantised (see
@@ -50,6 +59,7 @@ import os
 import re
 import shutil
 import statistics
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -58,13 +68,22 @@ from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import HubClient, HubError
 from lazaret_ml.runs import Check, PinnedFile, Reason, RunState, Status
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
-from lazaret_ml.steps.download import _Outcome, fetch_files, listed, stopped_reason
+from lazaret_ml.steps.download import (
+    _check_files,
+    _check_hashes,
+    _Outcome,
+    fetch_files,
+    listed,
+    stopped_reason,
+)
 from lazaret_ml.steps.scan import TENSOR_ANOMALIES, _Activity, prove_sandbox
 from lazaret_ml.tensor_findings import PEAK_LIMIT
 
 CHECKS = ("base", "download", "diff", "lineage", "changes", "edits", "activity")
-# Checks whose warnings stay warnings by default: signs of a targeted edit, not tuning.
-SUSPICIOUS = frozenset({"edits"})
+# Checks whose warnings stay warnings by default, not demoted to notes: a targeted edit
+# (`edits`) and a model that does not come from the base it names (`lineage`). Neither is
+# ordinary fine-tuning, so both need sign-off rather than informing quietly.
+SUSPICIOUS = frozenset({"edits", "lineage"})
 BASE_DIR = "base"
 GB = 1024**3
 SHOWN = 5
@@ -94,6 +113,10 @@ class _Base:
     needs_token: bool
 
 
+# Writes the pinned files of a base (repo, commit, files) into a folder.
+LocalBase = Callable[[str, str, list[PinnedFile], Path], None]
+
+
 def run_weight_diff(
     run: RunState,
     config: Config,
@@ -101,7 +124,10 @@ def run_weight_diff(
     hub: HubClient,
     sandbox: Sandbox,
     quarantine: Path,
+    local_base: LocalBase | None = None,
 ) -> None:
+    """``local_base`` copies the base from disk instead of the sandboxed download. Only the
+    benchmark passes it, for bases in the local corpus; no config setting reaches it."""
     step = run.step("weight-diff")
     if step.status is Status.SKIPPED or run.stopped is not None or run.source.commit is None:
         return
@@ -166,22 +192,30 @@ def run_weight_diff(
     shutil.rmtree(base_dir, ignore_errors=True)
     try:
         expected = _present(quarantine) | {f"{BASE_DIR}/{f.path}" for f in plan.files}
-        fetched = fetch_files(
-            plan.repo_id,
-            plan.commit,
-            plan.needs_token,
-            plan.files,
-            secrets,
-            hub,
-            sandbox,
-            quarantine,
-            BASE_DIR,
-            expected,
-        )
-        record("download", _download_outcome(fetched))
-        if results["download"].status is Status.FAILED:
-            not_run("the base was not downloaded" if len(fetched) == 6 else stopped_reason(fetched))
-            return
+        if local_base is not None:
+            record("download", _copy_base(local_base, plan, base_dir, quarantine, expected))
+            if results["download"].status is Status.FAILED:
+                not_run("the base was not copied")
+                return
+        else:
+            fetched = fetch_files(
+                plan.repo_id,
+                plan.commit,
+                plan.needs_token,
+                plan.files,
+                secrets,
+                hub,
+                sandbox,
+                quarantine,
+                BASE_DIR,
+                expected,
+            )
+            record("download", _download_outcome(fetched))
+            if results["download"].status is Status.FAILED:
+                not_run(
+                    "the base was not downloaded" if len(fetched) == 6 else stopped_reason(fetched)
+                )
+                return
         activity = _Activity()
         try:
             proved = prove_sandbox(sandbox, quarantine, read_only=True)
@@ -478,6 +512,27 @@ def _present(quarantine: Path) -> set[str]:
     return found
 
 
+def _copy_base(
+    local_base: LocalBase, plan: _Base, base_dir: Path, quarantine: Path, expected: set[str]
+) -> _Outcome:
+    """The base from disk, held to the same hash and file checks as a download."""
+    try:
+        base_dir.mkdir()
+        local_base(plan.repo_id, plan.commit, plan.files, base_dir)
+    except (OSError, HubError) as exc:
+        return _Outcome(Status.FAILED, f"cannot copy the base: {exc}", reason=Reason.ERROR)
+    checks = [
+        ("hashes", _check_hashes(plan.files, base_dir)),
+        ("files", _check_files(expected, quarantine)),
+    ]
+    failed = [f"{name}: {o.detail}" for name, o in checks if o.status is Status.FAILED]
+    if failed:
+        return _Outcome(Status.FAILED, "; ".join(failed), reason=Reason.ERROR)
+    return _Outcome(
+        Status.PASSED, f"{len(plan.files)} file(s) copied; hashes match the pinned commit"
+    )
+
+
 def _download_outcome(fetched: list[tuple[str, _Outcome]]) -> _Outcome:
     failed = [f"{name}: {o.detail}" for name, o in fetched if o.status is Status.FAILED]
     if failed or len(fetched) < 6:
@@ -762,20 +817,6 @@ def changes(result: dict[str, Any]) -> _Outcome:
             f"{len(outliers)} tensor(s) changed far more than the same tensor in other layers: "
             + "; ".join(outliers[:SHOWN])
         )
-    absolute = [
-        f"{name[:80]} ({share:.0%} in one direction)"
-        for name, (rel, _cos, ndim, share) in sorted(tensors.items())
-        if ndim >= 2
-        and rel is not None
-        and rel > 0
-        and share is not None
-        and share >= ABSOLUTE_SHARE
-    ]
-    if absolute:
-        problems.append(
-            f"{len(absolute)} matrix change(s) meet the 50% concentration threshold: "
-            + "; ".join(absolute[:SHOWN])
-        )
     rels = [v[0] for v in tensors.values() if v[0] is not None]
     if problems:
         return _Outcome(Status.WARNING, "; ".join(problems), reason=Reason.FINDING)
@@ -826,8 +867,10 @@ def changes(result: dict[str, Any]) -> _Outcome:
 def edits(result: dict[str, Any]) -> _Outcome:
     """What looks like a targeted edit rather than tuning: a matrix whose change lies in one
     direction unlike the same matrix in other layers (ROME-style edits plant a fact or a
-    trigger as a rank-one change to one layer), and NaN or infinite values. These stay
-    warnings when the rest of the diff is notes (see :func:`as_note`)."""
+    trigger as a rank-one change to one layer), a single matrix whose change is concentrated
+    in one direction past the absolute threshold (the same sign of a targeted edit when the
+    layer has no peers to compare against), and NaN or infinite values. These stay warnings
+    when the rest of the diff is notes (see :func:`as_note`)."""
     if "omitted" in result and not result["candidate_count"]:
         return _Outcome(Status.PASSED, "no tensors to compare")
     tensors: dict[str, list[Any]] = result["tensors"]
@@ -843,6 +886,20 @@ def edits(result: dict[str, Any]) -> _Outcome:
         found.append(
             f"{len(focused)} matrix change(s) concentrated in one direction, unlike the same "
             "matrix in other layers (a rank-one edit?): " + "; ".join(focused[:SHOWN])
+        )
+    absolute = [
+        f"{name[:80]} ({share:.0%} in one direction)"
+        for name, (rel, _cos, ndim, share) in sorted(tensors.items())
+        if ndim >= 2
+        and rel is not None
+        and rel > 0
+        and share is not None
+        and share >= ABSOLUTE_SHARE
+    ]
+    if absolute:
+        found.append(
+            f"{len(absolute)} matrix change(s) meet the 50% concentration threshold: "
+            + "; ".join(absolute[:SHOWN])
         )
     if found:
         return _Outcome(Status.WARNING, "; ".join(found), reason=Reason.FINDING)

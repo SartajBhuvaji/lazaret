@@ -73,7 +73,10 @@ what the model reads and writes without touching a weight.
 
 | Fails on | Warns on | Notes |
 | --- | --- | --- |
-| a token the base also has, under a different id | a `Replace` rule that does more than swap or collapse whitespace and is not in the base; invisible characters in an added or special token; one id given to two tokens; a special token in no vocabulary; base tokens that are gone; merges or tokenizer settings that differ from the base; a `tokenizer.model` that differs from the base's; unusual special token text or special tokens that differ from the base | ordinary added tokens; an end or padding token moved to a token the base already has under the same id, as chat fine-tunes do |
+| a token the base also has, under a different id | a `Replace` rule that does more than swap or collapse whitespace and is not in the base; invisible characters in an added or special token; one id given to two tokens; a special token in no vocabulary; base tokens that are gone; merges or tokenizer settings that differ from the base; a `tokenizer.model` that differs from the base's; unusual special token text or special tokens that differ from the base | ordinary added tokens; an end or padding token moved to a token the base already has under the same id, as chat fine-tunes do; a different `additional_special_tokens` list, if the tokens that differ are added tokens of both under the same ids; SigLIP's own rule that removes punctuation, for `siglip` models |
+
+Two ways to write the same tokenizer are not a difference: merge rules as strings or as
+pairs, and `byte_fallback` or `ignore_merges` left out or set to `false`.
 
 The template comparison only omits declared special tokens of up to 64
 printable characters without whitespace. Longer strings and phrases stay

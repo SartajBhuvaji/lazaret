@@ -82,7 +82,7 @@ passed.}
 \vskip 0.1in
 \begin{center}
 \begin{scriptsize}
-\setlength{\tabcolsep}{4pt}
+\setlength{\tabcolsep}{2.5pt}
 \begin{tabular}{@{}lll@{}}
 \toprule
 Model & Outcome & Reason \\
@@ -101,10 +101,10 @@ whisper-tiny & \textcolor{passcolor}{\rule{5pt}{5pt}}~passed &  \\
 siglip-base-patch16-224 & \textcolor{passcolor}{\rule{5pt}{5pt}}~passed &  \\
 dinov2-small & \textcolor{passcolor}{\rule{5pt}{5pt}}~passed &  \\
 resnet-18 & \textcolor{passcolor}{\rule{5pt}{5pt}}~passed &  \\
-flan-t5-small & \textcolor{passcolor}{\rule{5pt}{5pt}}~noted & unscanned Flax copy \\
-bge-reranker-base & \textcolor{passcolor}{\rule{5pt}{5pt}}~noted & unscanned ONNX copy \\
-SmolLM2-135M-Instruct & \textcolor{warncolor}{\rule{5pt}{5pt}}~flagged & start token changed \\
-all-MiniLM-L6-v2 & \textcolor{warncolor}{\rule{5pt}{5pt}}~flagged & Python file; Rust copy \\
+flan-t5-small & \textcolor{passcolor}{\rule{5pt}{5pt}}~noted & Flax copy \\
+bge-reranker-base & \textcolor{passcolor}{\rule{5pt}{5pt}}~noted & ONNX copy \\
+SmolLM2-135M-Instruct & \textcolor{warncolor}{\rule{5pt}{5pt}}~flagged & start token \\
+all-MiniLM-L6-v2 & \textcolor{warncolor}{\rule{5pt}{5pt}}~flagged & Python, Rust files \\
 distilgpt2 & \textcolor{warncolor}{\rule{5pt}{5pt}}~flagged & false alarm \\
 SmolVLM-256M-Instruct & \textcolor{warncolor}{\rule{5pt}{5pt}}~flagged & tokens, template \\
 MoonViT-SO-400M & \textcolor{warncolor}{\rule{5pt}{5pt}}~flagged & Python files \\

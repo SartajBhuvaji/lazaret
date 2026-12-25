@@ -1,6 +1,7 @@
 """Standalone value checks use tiny local files and no base model."""
 
 import json
+import struct
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,33 @@ def test_nonfinite_allowed_in_config_buffer(tmp_path: Path, name: str) -> None:
     assert not result["tensor_findings"]
 
 
+def test_config_buffer_is_read_not_skipped(tmp_path: Path) -> None:
+    # An all -inf mask buffer is exempt from the non-finite finding, but is still read and
+    # counted as checked (coverage [checked, skipped]) rather than silently skipped.
+    raw = np.array([-np.inf, -np.inf, -np.inf, -np.inf], dtype="<f4").tobytes()
+    safetensors(tmp_path / FILE, {"gpt_neox.layers.0.attention.masked_bias": ("F32", [4], raw)})
+    result = anomalies.scan(tmp_path, [FILE])
+    assert not result["problems"] and not result["tensor_findings"]
+    assert result["coverage"][FILE] == [1, 0]
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        [np.nan, 0.0, 0.0],  # a NaN hidden after a leading -inf
+        [np.inf, 0.0, 0.0],  # a +inf
+        [3.14159, 2.71828, 1.41421],  # arbitrary finite payload bytes
+    ],
+)
+def test_payload_behind_a_mask_buffer_is_a_finding(tmp_path: Path, tail: list[float]) -> None:
+    # The buffer exemption must not let anything but 0 and -inf ride through on the name.
+    raw = np.array([-np.inf, *tail], dtype="<f4").tobytes()
+    safetensors(tmp_path / FILE, {"model.masked_bias": ("F32", [4], raw)})
+    result = anomalies.scan(tmp_path, [FILE])
+    assert len(result["problems"]) == 1
+    assert "'model.masked_bias': [nonfinite]" in result["problems"][0]
+
+
 def test_matrix_checks_and_skips(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(weightdiff, "CHUNK_ITEMS", 257)
     safetensors(
@@ -68,6 +96,99 @@ def test_matrix_checks_and_skips(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert len(result["warnings"]) == 3
     for phrase in ["all zero", "constant matrix", "128.0 times RMS"]:
         assert any(phrase in item for item in result["warnings"])
+
+
+def weights(size: int = 256 * 256) -> np.ndarray[Any, Any]:
+    return np.random.default_rng(5).normal(size=size)
+
+
+def peaks(tmp_path: Path, values: np.ndarray[Any, Any]) -> list[str]:
+    raw = values.astype("<f4").tobytes()
+    safetensors(tmp_path / FILE, {"w": ("F32", [256, 256], raw)})
+    warnings = anomalies.scan(tmp_path, [FILE])["warnings"]
+    return [w for w in warnings if "[peak_rms]" in w]
+
+
+@pytest.mark.parametrize("chunk", [257, 1 << 20])
+@pytest.mark.parametrize("count", [1, 5, 9])
+def test_planted_values_stand_apart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chunk: int, count: int
+) -> None:
+    monkeypatch.setattr(weightdiff, "CHUNK_ITEMS", chunk)
+    values = weights()
+    # Spread over the file, so they arrive in different chunks and with either sign.
+    values[:: values.size // count][:count] = 200.0
+    values[0] = -200.0
+    assert len(peaks(tmp_path, values)) == 1
+
+
+@pytest.mark.parametrize("chunk", [257, 1 << 20])
+def test_a_long_tail_of_large_weights_is_ordinary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chunk: int
+) -> None:
+    """The shape real models have: a channel whose values fall off step by step."""
+    monkeypatch.setattr(weightdiff, "CHUNK_ITEMS", chunk)
+    values = weights()
+    values[::6000][:9] = [170, 79, 49, 32, 23, 16, 12, 9, 7]
+    ratio = np.abs(values).max() / np.sqrt(np.mean(values**2))
+    assert ratio >= 64
+    assert peaks(tmp_path, values) == []
+    # The same tail does not cover for a value far above it.
+    values[100] = 170 * 9
+    assert len(peaks(tmp_path, values)) == 1
+
+
+NATURAL = {(7, 3): 170.0, (7, 90): 79.0, (7, 40): 30.0, (9, 9): 12.0, (30, 1): 7.0}
+
+
+def layer_peaks(tmp_path: Path, *layers: dict[tuple[int, int], float], size: int = 256) -> set[str]:
+    """The layers with a peak finding, for normal weights with the given values planted."""
+    tensors = {}
+    for i, planted in enumerate(layers):
+        values = np.random.default_rng(i).normal(size=(256, size))
+        for place, value in planted.items():
+            values[place] = value
+        raw = values.astype("<f4").tobytes()
+        tensors[f"model.layers.{i}.mlp.weight"] = ("F32", [256, size], raw)
+    safetensors(tmp_path / FILE, tensors)
+    found = anomalies.scan(tmp_path, [FILE])["tensor_findings"]
+    return {r["tensor"].split(".")[2] for r in found if r["code"] == "peak_rms"}
+
+
+@pytest.mark.parametrize("chunk", [257, 1 << 20])
+def test_a_channel_other_layers_share_explains_a_peak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chunk: int
+) -> None:
+    monkeypatch.setattr(weightdiff, "CHUNK_ITEMS", chunk)
+    # Row 7 is the channel: with either sign, and at any place along the row.
+    assert layer_peaks(tmp_path, NATURAL, {(7, 200): -200.0}, {}) == set()
+    # A column is a channel too.
+    flipped = {place[::-1]: value for place, value in NATURAL.items()}
+    assert layer_peaks(tmp_path, flipped, {(200, 7): 200.0}) == set()
+
+
+@pytest.mark.parametrize(
+    "layers",
+    [
+        ({}, {(7, 200): 200.0}),  # nothing in the other layer
+        ({(7, 3): 200.0}, {(7, 200): 200.0}, {(7, 9): 200.0}),  # none falls off
+        (NATURAL, {(8, 200): 200.0}),  # another channel
+        (NATURAL, {(7, 200): 900.0}),  # far larger than the ordinary one
+        (NATURAL, {(7, 200): 1e30}),  # so large that it is most of the RMS
+        # The largest is in the channel, but a second value hides behind it.
+        (NATURAL, {(7, 200): 200.0, (100, 100): 150.0}),
+    ],
+)
+def test_a_planted_peak_is_not_explained(
+    tmp_path: Path, layers: tuple[dict[tuple[int, int], float], ...]
+) -> None:
+    planted = {str(i) for i, layer in enumerate(layers) if layer and layer is not NATURAL}
+    assert layer_peaks(tmp_path, *layers) == planted
+
+
+def test_a_short_axis_is_not_a_channel(tmp_path: Path) -> None:
+    natural = {(3, 7): 170.0, (90, 8): 79.0, (40, 9): 30.0, (9, 1): 12.0, (30, 2): 7.0}
+    assert layer_peaks(tmp_path, natural, {(200, 7): 200.0}, size=64) == {"1"}
 
 
 def test_sibling_layers_across_shards(tmp_path: Path) -> None:
@@ -195,3 +316,31 @@ def test_mixed_shards(
     result["coverage"] = {FILE: [0, 2], other: [1, 0]}
     run = scan(tmp_path / "swapped", make_run(files), box)
     assert statuses(run)[TASK] is Status.FAILED
+
+
+@pytest.mark.parametrize(
+    ("step", "found"), [(2**-24, True), (4e-5, True), (6e-5, False), (0.01, False)]
+)
+def test_near_constant_matrix(tmp_path: Path, step: float, found: bool) -> None:
+    """weight-steganography-lsb: payload bits in the low mantissa bits of one value."""
+    values = [0.5 + step * (i % 3 == 0) for i in range(1024)]
+    safetensors(
+        tmp_path / "m.safetensors",
+        {
+            "w": ("F32", [32, 32], struct.pack("<1024f", *values)),
+            "small": ("F32", [31, 33], struct.pack("<1023f", *values[:1023])),
+        },
+    )
+    result = anomalies.scan(tmp_path, ["m.safetensors"])
+    assert [(f["code"], f["tensor"]) for f in result["tensor_findings"]] == (
+        [("near_constant", "w")] if found else []
+    )
+
+
+def test_near_constant_at_the_edge_of_the_range(tmp_path: Path) -> None:
+    values = [3e38 * (-1) ** i for i in range(1024)]
+    safetensors(
+        tmp_path / "m.safetensors", {"w": ("F32", [32, 32], struct.pack("<1024f", *values))}
+    )
+    result = anomalies.scan(tmp_path, ["m.safetensors"])
+    assert result["ok"] and result["tensor_findings"] == []

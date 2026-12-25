@@ -17,7 +17,8 @@ Checks, in order:
   downloaded and scanned like any pickle. Any other file Lazaret does not recognize fails the
   check.
 - ``remote-code``: ``.py`` files, or ``auto_map``, ``custom_pipelines`` or a custom
-  sentence-transformers module in any config file (``*config.json``, ``modules.json``,
+  sentence-transformers module, activation or tokenizer class in any config file
+  (``*config.json``, ``config_sentence_transformers.json``, ``modules.json``,
   read from the files themselves), are a warning that needs sign-off. A class reference
   to another repo (``org/repo--module.Class``) fails and stops the run: transformers
   loads that code from the other repo's default branch, so it is never pinned or
@@ -32,8 +33,13 @@ Checks, in order:
   whatever its branch or version points to at load time. Compiled kernel files (``.so``, ``.cu``,
   ``.ptx``, ``.cubin`` and so on) are not a recognized format and fail ``formats``.
 
+- ``config-keys``: text in a ``config.json`` that no known setting explains, such as an
+  unknown key holding a sentence, is a warning that needs sign-off. Unknown keys with
+  numbers or short setting-like values are not reported.
+- ``card-text``: a command in the model card that downloads a script and runs it is a
+  warning that needs sign-off (see :mod:`lazaret_ml.steps.promoted_data`).
 - ``code-review`` (only when the repo has ``.py`` files): the advisory LLM review of
-  that code (see :mod:`lazaret_ml.review`). Malicious fails, suspicious is a warning,
+  that code, with the model card beside it (see :mod:`lazaret_ml.review`). Malicious fails, suspicious is a warning,
   benign changes nothing: the remote code still needs sign-off. A review that cannot
   run (no ``review_model`` or ``REVIEW_MODEL_API_KEY``, the API failing) fails. The
   source of a private or gated model is sent to the review model's provider only with
@@ -80,6 +86,7 @@ from lazaret_ml.runs import (
     Status,
     reason_for,
 )
+from lazaret_ml.steps.promoted_data import ACTIVATIONS, card_findings, config_findings
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 
@@ -190,9 +197,12 @@ def run_resolve(
     record = _recorder(run)
     remote, code = _check_remote_code(run.source.repo_id, info, hub)
     record("remote-code", remote)
+    record("config-keys", _check_config_keys(info, hub))
+    outcome, card = _check_card(info, hub)
+    record("card-text", outcome)
     if code:
         outcome, run.executions["code-review"] = _check_code_review(
-            info, code, config, secrets, reviewer, now
+            info, code, config, secrets, reviewer, now, card
         )
         record("code-review", outcome)
     else:
@@ -238,7 +248,15 @@ def resolve_metadata(
         # The Hub could not be asked (unreachable, no access): nothing was learned
         # about the model.
         record("commit", _Outcome(Status.FAILED, str(exc), stop=True, reason=Reason.SETUP))
-        for name in ("access", "author", "license", "formats", "remote-code"):
+        for name in (
+            "access",
+            "author",
+            "license",
+            "formats",
+            "remote-code",
+            "config-keys",
+            "card-text",
+        ):
             record(
                 name,
                 _Outcome(Status.FAILED, "not run: model info unavailable", reason=Reason.NOT_RUN),
@@ -641,6 +659,7 @@ KERNEL_CALL = re.compile(r"""\bget_kernel\s*\(\s*(?:repo_id\s*=\s*)?["']([\w.-]+
 MAX_CODE_FILES = 50
 MAX_REVIEW_CHARS = 600_000
 MAX_CODE_BYTES = 2 * 1024 * 1024
+MAX_CARD_BYTES = 1024 * 1024
 
 # Config files transformers, sentence-transformers and PEFT read class names from. Their
 # real contents are fetched: the Hub API's config summary leaves most keys out (it shows
@@ -688,7 +707,35 @@ def kernel_loading(text: str) -> list[str]:
 
 def is_code_config(path: str) -> bool:
     name = PurePosixPath(path).name.lower()
-    return name.endswith("config.json") or name == "modules.json"
+    return name.endswith("config.json") or name in {
+        "modules.json",
+        "config_sentence_transformers.json",
+    }
+
+
+# Settings sentence-transformers imports as a dotted path, some versions with no
+# trust_remote_code: activations of rerankers and Dense layers, the tokenizer class of word
+# embeddings, and the modules a Router or Asym maps in "types". A name with no dot is not
+# imported (transformers uses such names for its own activations and tokenizers).
+ACTIVATION_KEYS = frozenset(
+    {"activation_fn", "activation_function", "sbert_ce_default_activation_function"}
+)
+
+
+def _named_code(key: str, value: object) -> list[str]:
+    """Dotted paths under ``key`` that a loader would import and nothing vouches for."""
+    if key in ACTIVATION_KEYS:
+        return (
+            [value] if isinstance(value, str) and "." in value and value not in ACTIVATIONS else []
+        )
+    named = [value] if key == "tokenizer_class" else []
+    if key == "types" and isinstance(value, dict):
+        named = list(value.values())
+    return [
+        n
+        for n in named
+        if isinstance(n, str) and "." in n and not n.startswith("sentence_transformers.")
+    ]
 
 
 @dataclass
@@ -717,6 +764,10 @@ def code_references(path: str, data: object) -> CodeReferences:
             for key, value in node.items():
                 if key in REMOTE_CODE_KEYS and f"{key} in {path}" not in refs.remote:
                     refs.remote.append(f"{key} in {path}")
+                for name in _named_code(key, value):
+                    shown = f"{key} names {name[:100]!r} in {path}"
+                    if shown not in refs.remote:
+                        refs.remote.append(shown)
                 if key == "auto_map" and isinstance(value, dict):
                     for item in value.values():
                         refs.modules.extend(_auto_map_modules(item))
@@ -737,6 +788,49 @@ def code_references(path: str, data: object) -> CodeReferences:
     return refs
 
 
+def _check_config_keys(info: ModelInfo, hub: HubClient) -> _Outcome:
+    """Text in config.json that no known setting explains, promoted as it is."""
+    paths = sorted(f.path for f in info.files if PurePosixPath(f.path).name == "config.json")
+    if not paths:
+        return _Outcome(Status.PASSED, "no config.json", reason=Reason.INAPPLICABLE)
+    found: list[str] = []
+    for path in paths[:MAX_CONFIG_FILES]:
+        try:
+            data = json.loads(hub.fetch_small(info.repo_id, info.commit, path, MAX_CONFIG_BYTES))
+        except HubError as exc:
+            return _Outcome(Status.FAILED, f"cannot read {path}: {exc}", reason=Reason.ERROR)
+        except (ValueError, RecursionError):
+            return _Outcome(Status.FAILED, f"{path} is not valid JSON", reason=Reason.FINDING)
+        found += config_findings(path, data)
+    if len(paths) > MAX_CONFIG_FILES:
+        found.append(f"{len(paths) - MAX_CONFIG_FILES} more config.json files not read")
+    if found:
+        return _Outcome(Status.WARNING, "; ".join(found)[:1500], reason=Reason.FINDING)
+    return _Outcome(Status.PASSED, f"{len(paths)} config.json file(s), no unexplained text")
+
+
+def _check_card(info: ModelInfo, hub: HubClient) -> tuple[_Outcome, str]:
+    """Commands in the model card that run a download, and the card's text for the review."""
+    file = next((f for f in info.files if f.path.lower() == "readme.md"), None)
+    if file is None:
+        return _Outcome(Status.PASSED, "no model card", reason=Reason.INAPPLICABLE), ""
+    if file.size > MAX_CARD_BYTES:
+        return _Outcome(
+            Status.WARNING,
+            f"{file.path} is {file.size} bytes, too large to check; a person has to read it",
+            reason=Reason.COVERAGE,
+        ), ""
+    try:
+        raw = hub.fetch_small(info.repo_id, info.commit, file.path, MAX_CARD_BYTES)
+    except HubError as exc:
+        return _Outcome(Status.FAILED, f"cannot read {file.path}: {exc}", reason=Reason.ERROR), ""
+    text = raw.decode("utf-8", errors="replace")
+    found = card_findings(file.path, text)
+    if found:
+        return _Outcome(Status.WARNING, "; ".join(found), reason=Reason.FINDING), text
+    return _Outcome(Status.PASSED, "the model card runs no downloaded script"), text
+
+
 def _check_code_review(
     info: ModelInfo,
     code: dict[str, str],
@@ -744,9 +838,10 @@ def _check_code_review(
     secrets: Secrets,
     reviewer: Reviewer | None,
     now: datetime,
+    card: str = "",
 ) -> tuple[_Outcome, Execution]:
-    """The advisory LLM review. It can fail or warn a run, never clear one. Also what was
-    done, for provenance: which reviewer actually answered, or why none did."""
+    """The advisory LLM review of the code, with the model card beside it when both fit.
+    It can fail or warn a run, never clear one. Also what was done, for provenance: which reviewer actually answered, or why none did."""
     if (info.private or info.gated) and not config.review_private_source:
         kind = "private" if info.private else "gated"
         return _Outcome(
@@ -770,11 +865,15 @@ def _check_code_review(
         return _Outcome(Status.FAILED, detail, reason=Reason.COVERAGE), Execution(
             step="code-review", status="not-run", at=now, tools=sent, detail="too large to send"
         )
+    files = code
+    if card and size + len(card) <= MAX_REVIEW_CHARS:
+        files = {**code, "README.md": card}
+        sent["card_characters"] = str(len(card))
     name = ""
     try:
         reviewer = reviewer or make_reviewer(config, secrets)
         name = reviewer.name
-        verdict = reviewer.review(info.repo_id, info.commit, code)
+        verdict = reviewer.review(info.repo_id, info.commit, files)
     except ReviewError as exc:
         attempted = {"reviewer": name, **sent} if name else sent
         return _Outcome(

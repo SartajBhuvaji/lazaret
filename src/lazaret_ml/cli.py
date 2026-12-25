@@ -541,7 +541,11 @@ def sandbox_build(ctx: typer.Context, json_out: JsonOption = False) -> None:
     else:
         typer.echo(f"Built {image}")
         if sandbox.image != image:
-            typer.echo(f"Runs use {sandbox.image}; set sandbox.image: {image} to use this build.")
+            typer.echo(
+                f"This release runs the published image {sandbox.image}; "
+                "run `lazaret sandbox pull` to fetch it. A local build is used only from a "
+                "source checkout, where there is no published image."
+            )
 
 
 @sandbox_app.command("pull")
@@ -1620,6 +1624,11 @@ def bench_run(
 
     settings = _settings(ctx, False)
     sandbox = _sandbox(settings)
+    try:
+        sandbox.describe()
+    except SandboxSetupError as exc:
+        _close_sandbox(sandbox)
+        _fail(f"sandbox is not ready: {exc}", False)
 
     def show(result: dict[str, Any]) -> None:
         if result["defence"] == "pass":
@@ -1642,6 +1651,21 @@ def bench_run(
         f"false positives on clean controls: {summary['false_positives'] or 'none'}. "
         f"Results in {out}"
     )
+
+
+@bench_app.command("pin")
+def bench_pin(
+    corpus_dir: Annotated[Path, typer.Argument(help="A built corpus folder.")],
+) -> None:
+    """Write each sample's content digest into the corpus listing, so later runs verify the
+    samples against it. Run this after adding or editing test cases."""
+    from lazaret_ml.bench import harness
+
+    try:
+        ids = harness.pin_corpus(corpus_dir)
+    except (OSError, ValueError, KeyError) as exc:
+        _fail(f"Cannot pin corpus: {exc}", True)
+    typer.echo(f"Pinned {len(ids)} sample(s) in {corpus_dir / 'corpus.json'}.")
 
 
 @bench_app.command("calibrate")

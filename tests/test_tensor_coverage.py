@@ -20,7 +20,16 @@ def box(reasons: object) -> FakeSandbox:
         headers_result={
             "task": "headers",
             "ok": True,
-            "files": [{"path": FILE, "ok": True, "tensors": 3, "nonempty_floats": 1}],
+            "files": [
+                {
+                    "path": FILE,
+                    "ok": True,
+                    "tensors": 3,
+                    "nonempty_floats": 1,
+                    "quantized_values": 0,
+                    "block_scales": 0,
+                }
+            ],
         },
         anomalies_result={
             "task": "tensor-anomalies",

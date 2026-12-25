@@ -2,6 +2,7 @@
 
 import json
 import math
+import struct
 from pathlib import Path
 from typing import Any
 
@@ -239,13 +240,38 @@ def test_chatglm_head_and_tokenizer_use_padded_vocab(tmp_path: Path) -> None:
         {"model_type": "qwen3_vl_moe", "num_experts": 128},
         {"model_type": "qwen3", "num_experts": 128},
         {"model_type": "qwen2_vl", "vision_config": {}},
-        {"architectures": ["ChatGLMModel"]},
-        {"architectures": ["Glm4MoeForCausalLM"]},
     ],
 )
-def test_glm_and_recognized_variants_require_review(tmp_path: Path, config: dict[str, Any]) -> None:
+def test_glm_and_recognized_variants_are_not_covered(
+    tmp_path: Path, config: dict[str, Any]
+) -> None:
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    assert architecture.validate(tmp_path, [])["status"] == "uncovered"
+
+
+@pytest.mark.parametrize("name", ["ChatGLMModel", "Glm4MoeForCausalLM", "Qwen3_5ForCausalLM"])
+@pytest.mark.parametrize("model_type", [None, "something_else"])
+def test_a_known_class_without_its_model_type_requires_review(
+    tmp_path: Path, name: str, model_type: str | None
+) -> None:
+    config = {"architectures": [name]} | ({"model_type": model_type} if model_type else {})
     (tmp_path / "config.json").write_text(json.dumps(config))
     assert architecture.validate(tmp_path, [])["status"] == "review"
+
+
+@pytest.mark.parametrize("key", ["quantization_config", "vision_config"])
+def test_only_a_real_marker_skips_the_check(tmp_path: Path, key: str) -> None:
+    c, w = example("llama")
+    paths = write(tmp_path, c | {key: {"bits": 4}}, w)
+    assert architecture.validate(tmp_path, paths)["status"] == "uncovered"
+    broken_values: list[Any] = [{}, [], "yes", 1, False]
+    for broken in broken_values:
+        paths = write(tmp_path, c | {key: broken}, w)
+        result = architecture.validate(tmp_path, paths)
+        assert result["status"] == "review" and key in result["detail"]
+    assert (
+        architecture.validate(tmp_path, write(tmp_path, c | {key: None}, w))["status"] == "checked"
+    )
 
 
 KIMI_K2 = {
@@ -305,12 +331,12 @@ MINIMAX_M1 = {
         ),
     ],
 )
-def test_specialized_layouts_require_review(
+def test_specialized_layouts_are_not_covered(
     tmp_path: Path, config: dict[str, Any], reason: str
 ) -> None:
     (tmp_path / "config.json").write_text(json.dumps(config))
     result = architecture.validate(tmp_path, [])
-    assert result["status"] == "review" and reason in result["detail"]
+    assert result["status"] == "uncovered" and reason in result["detail"]
 
 
 @pytest.mark.parametrize(
@@ -540,24 +566,29 @@ def test_moe_invalid_config(
         {"compression_config": {"quant_method": "compressed-tensors"}},
         {"vision_config": {"depth": 2}},
         {"n_routed_experts": 3},
-        {"torch_dtype": "bfloat16"},
     ],
 )
-def test_moe_variants_still_need_review(
+def test_moe_variants_are_not_covered(
     tmp_path: Path, model: str, overrides: dict[str, Any]
 ) -> None:
     c, w = moe_example(model)
-    assert outcome(tmp_path, c | overrides, w)[0] == "review"
+    assert outcome(tmp_path, c | overrides, w)[0] == "uncovered"
+
+
+@MOE
+def test_moe_with_another_dtype_needs_review(tmp_path: Path, model: str) -> None:
+    c, w = moe_example(model)
+    assert outcome(tmp_path, c | {"torch_dtype": "bfloat16"}, w)[0] == "review"
 
 
 @MOE
 @pytest.mark.parametrize("stacked", ["mlp.switch_mlp.up_proj.weight", "mlp.experts.gate_up_proj"])
-def test_moe_stacked_experts_need_review(tmp_path: Path, model: str, stacked: str) -> None:
+def test_moe_stacked_experts_are_not_covered(tmp_path: Path, model: str, stacked: str) -> None:
     c, w = moe_example(model)
     separate = {k: v for k, v in w.items() if ".experts." not in k}
     name = "model.layers.1." + stacked
     status, detail = outcome(tmp_path, c, separate | {name: [3, 5, 4]})
-    assert status == "review" and "stacked" in detail
+    assert status == "uncovered" and "stacked" in detail
     # A stacked tensor beside separate experts does not hide a missing one.
     del w["model.layers.1.mlp.experts.1.up_proj.weight"]
     assert outcome(tmp_path, c, w | {name: [3, 5, 4]})[0] == "invalid"
@@ -635,10 +666,146 @@ def test_token_ids_must_fit_embeddings(tmp_path: Path, bad: dict[str, Any]) -> N
     assert architecture.validate(tmp_path, paths, tokenizer=True)["status"] == "invalid"
 
 
-def test_explicit_tying_with_separate_output_needs_review(tmp_path: Path) -> None:
-    c, w = example("llama")
+def stored(root: Path, name: str, entry: tuple[str, list[int], bytes]) -> list[str]:
+    """One more shard with one tensor."""
+    safetensors(root / "c.safetensors", {name: entry})
+    return ["a.safetensors", "b.safetensors", "c.safetensors"]
+
+
+@pytest.mark.parametrize("model", ["llama", "bert", "chatglm", "gpt2"])
+def test_tied_output_matrix_is_compared_with_the_embedding(tmp_path: Path, model: str) -> None:
+    c, w = example(model)
+    name = {
+        "bert": "cls.predictions.decoder.weight",
+        "chatglm": "transformer.output_layer.weight",
+    }.get(model, "lm_head.weight")
+    if model == "bert":
+        c["architectures"] = ["BertForMaskedLM"]
+        w.update(legacy_bert()[1])
+        w = {k.replace(".gamma", ".weight").replace(".beta", ".bias"): v for k, v in w.items()}
+    w.pop(name, None)
     c["tie_word_embeddings"] = True
-    assert architecture.validate(tmp_path, write(tmp_path, c, w))["status"] == "review"
+    write(tmp_path, c, w)
+    zeros = bytes(8 * 4 * 4)
+    same = architecture.validate(tmp_path, stored(tmp_path, name, ("F32", [8, 4], zeros)))
+    assert same["status"] == "checked", same
+    # One changed bit, in the last value.
+    changed = architecture.validate(
+        tmp_path, stored(tmp_path, name, ("F32", [8, 4], zeros[:-1] + b"\1"))
+    )
+    assert changed["status"] == "review"
+    assert "output matrix differs from the embedding" in changed["detail"]
+    # The same numbers in another type are not compared.
+    other = architecture.validate(tmp_path, stored(tmp_path, name, ("F16", [8, 4], zeros[:64])))
+    assert other["status"] == "review"
+
+
+IDS = struct.pack("<16q", *range(16))
+TRIL = b"".join(struct.pack("<16f", *[1.0] * (i + 1), *[0.0] * (15 - i)) for i in range(16))
+BYTE_TRIL = b"".join(b"\1" * (i + 1) + bytes(15 - i) for i in range(16))
+MASK = "transformer.h.0.attn.bias"
+
+
+@pytest.mark.parametrize(
+    ("model", "name", "entry"),
+    [
+        ("bert", "bert.embeddings.position_ids", ("I64", [1, 16], IDS)),
+        ("gpt2", MASK, ("F32", [1, 1, 16, 16], TRIL)),
+        ("gpt2", MASK, ("BOOL", [1, 1, 16, 16], BYTE_TRIL)),
+        ("gpt2", "transformer.h.0.attn.masked_bias", ("F32", [], struct.pack("<f", -1e4))),
+    ],
+)
+def test_known_constants_are_compared_with_their_value(
+    tmp_path: Path, model: str, name: str, entry: tuple[str, list[int], bytes]
+) -> None:
+    c, w = example(model)
+    write(tmp_path, c, w)
+    result = architecture.validate(tmp_path, stored(tmp_path, name, entry))
+    assert result["status"] == "checked", result
+    assert "1 constant(s) hold the expected values" in result["detail"]
+    # Any changed byte leaves it an unrecognized tensor.
+    dtype, shape, data = entry
+    for at in (0, len(data) // 2, len(data) - 1):
+        bad = data[:at] + bytes([data[at] ^ 1]) + data[at + 1 :]
+        result = architecture.validate(tmp_path, stored(tmp_path, name, (dtype, shape, bad)))
+        assert result["status"] == "review" and name in result["detail"]
+
+
+@pytest.mark.parametrize(
+    ("model", "name", "entry"),
+    [
+        ("bert", "bert.embeddings.position_ids", ("I64", [1, 8], IDS[:64])),
+        ("bert", "bert.embeddings.position_ids", ("F64", [1, 16], IDS)),
+        ("bert", "bert.extra.position_ids", ("I64", [1, 16], IDS)),
+        ("gpt2", MASK, ("F32", [1, 1, 8, 32], TRIL)),
+        ("llama", "h.0.attn.bias", ("F32", [1, 1, 16, 16], TRIL)),
+    ],
+)
+def test_a_constant_of_another_shape_type_or_model_needs_review(
+    tmp_path: Path, model: str, name: str, entry: tuple[str, list[int], bytes]
+) -> None:
+    c, w = example(model)
+    write(tmp_path, c, w)
+    assert architecture.validate(tmp_path, stored(tmp_path, name, entry))["status"] == "review"
+
+
+def test_bert_next_sentence_head_has_its_shape_checked(tmp_path: Path) -> None:
+    c, w = example("bert")
+    head: Layout = {"cls.seq_relationship.weight": [2, 4], "cls.seq_relationship.bias": [2]}
+    assert outcome(tmp_path, c, w | head)[0] == "checked"
+    assert outcome(tmp_path, c, w | head | {"cls.seq_relationship.weight": [3, 4]})[0] == "invalid"
+    del head["cls.seq_relationship.bias"]
+    assert outcome(tmp_path, c, w | head)[0] == "invalid"
+
+
+def head(name: str, rows: int) -> Layout:
+    return {f"{name}.weight": [rows, 4], f"{name}.bias": [rows]}
+
+
+THREE = {"id2label": {"0": "a", "1": "b", "2": "c"}}
+
+
+@pytest.mark.parametrize(
+    ("task", "config", "name", "rows"),
+    [
+        ("SequenceClassification", {"id2label": {"0": "LABEL_0"}}, "classifier", 1),
+        ("SequenceClassification", THREE, "classifier", 3),
+        ("SequenceClassification", {"num_labels": 5}, "classifier", 5),
+        ("SequenceClassification", {}, "classifier", 2),
+        ("TokenClassification", THREE | {"num_labels": 3}, "classifier", 3),
+        ("QuestionAnswering", {}, "qa_outputs", 2),
+        ("MultipleChoice", THREE, "classifier", 1),
+    ],
+)
+def test_bert_task_head_has_its_shape_checked(
+    tmp_path: Path, task: str, config: dict[str, Any], name: str, rows: int
+) -> None:
+    c, w = example("bert")
+    c |= config | {"architectures": [f"BertFor{task}"]}
+    assert outcome(tmp_path, c, w | head(name, rows))[0] == "checked"
+    assert outcome(tmp_path, c, w | head(name, rows + 1))[0] == "invalid"
+    assert outcome(tmp_path, c, w | {f"{name}.weight": [rows, 4]})[0] == "invalid"
+    # A second head is still something the class does not have.
+    status, detail = outcome(tmp_path, c, w | head(name, rows) | head("classifier2", rows))
+    assert status == "review" and "2 unrecognized" in detail
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"architectures": ["BertModel"]},
+        {"architectures": ["BertForQuestionAnswering"]},
+        {"architectures": ["BertForTokenClassification", "BertForSequenceClassification"]},
+        {"architectures": ["BertForSequenceClassification"], "num_labels": 2} | THREE,
+        {"architectures": ["BertForSequenceClassification"], "id2label": []},
+        {"architectures": ["BertForSequenceClassification"], "num_labels": True},
+    ],
+)
+def test_a_head_the_config_does_not_explain_needs_review(
+    tmp_path: Path, config: dict[str, Any]
+) -> None:
+    c, w = example("bert")
+    assert outcome(tmp_path, c | config, w | head("classifier", 3))[0] == "review"
 
 
 def test_non_float_embedding_is_rejected(tmp_path: Path) -> None:
@@ -647,6 +814,14 @@ def test_non_float_embedding_is_rejected(tmp_path: Path) -> None:
     paths = write(tmp_path, c, w)
     safetensors(tmp_path / "c.safetensors", {"transformer.wte.weight": ("I32", [8, 4], bytes(128))})
     assert architecture.validate(tmp_path, [*paths, "c.safetensors"])["status"] == "invalid"
+
+
+def test_a_layout_not_covered_passes_and_says_so(tmp_path: Path) -> None:
+    result = {"task": "architecture", "status": "uncovered", "detail": "qwen3_5: not covered"}
+    run = scan(tmp_path, sandbox=FakeSandbox(architecture_result=result))
+    check = next(c for c in run.step("scan").checks if c.name == "architecture")
+    assert check.status is Status.PASSED and check.reason is Reason.INAPPLICABLE
+    assert check.detail == "qwen3_5: not covered; layout not checked"
 
 
 def test_inapplicable_check_is_explicit(tmp_path: Path) -> None:
