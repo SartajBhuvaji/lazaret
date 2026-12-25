@@ -10,6 +10,18 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - Technical report in `docs/latex/` describing the gate, the attack corpus and the 0.114.12 benchmark results.
 - `make paper` target to build `docs/latex/main.pdf`.
 
+## [0.114.15] - 2026-12-25
+
+### Changed
+
+- `docs/evaluation.md` no longer includes the corpus v1 results from 0.27.
+
+## [0.114.14] - 2026-12-25
+
+### Changed
+
+- `docs/evaluation.md` shows the 0.114.12 benchmark results without the comparison to 0.114.0.
+
 ## [0.114.13] - 2026-12-25
 
 ### Added

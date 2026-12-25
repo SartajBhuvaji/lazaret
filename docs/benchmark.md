@@ -2,7 +2,7 @@
 
 Start with `lazaret bench quantization` for a local check that requires no network,
 credentials, Docker or GPU. To evaluate the actual gate, use the corpus and clean
-model commands below. [Evaluation](evaluation.md) records earlier measurements.
+model commands below. [Evaluation](evaluation.md) has the latest results.
 The [evaluation roadmap](evaluation-roadmap.md) describes the research questions.
 
 The GPU output regression suite replays the synthetic replies in
@@ -205,7 +205,7 @@ the GGUF case had incomplete coverage and the remote-code case needed source
 review. Two clean controls completed without findings. ModelAudit could not
 finish the PyTorch control. This counts as an error and leaves two controls
 in the false positive denominator. The results use a different review setup
-from the earlier [evaluation](evaluation.md).
+from the [evaluation](evaluation.md).
 
 The first pinned compatibility batch used four repositories from the catalog.
 The local policy refused `hf-internal-testing/tiny-random-bert` and
