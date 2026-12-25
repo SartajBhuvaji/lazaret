@@ -1,15 +1,20 @@
 """Finding runs, saying where they stand, and suggesting the next command."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from typer.testing import CliRunner, Result
 
 from fakes import CONFIG
 from lazaret_ml import guidance, run_log
-from lazaret_ml.config import Secrets, WeightDiffConfig, load_settings
+from lazaret_ml.cli import EXAMPLE_KEY_FILE, app
+from lazaret_ml.config import Secrets, WeightDiffConfig, load_secrets, load_settings
 from lazaret_ml.progress import Progress
-from lazaret_ml.runs import Check, RunState, RunStateError, RunStore, Status, Step
+from lazaret_ml.runs import STATE_KEY_NAME, Check, RunState, RunStateError, RunStore, Status, Step
 from lazaret_ml.ui.server import state
 from test_decisions import cli, config, saved, store
 
@@ -195,15 +200,83 @@ def test_output_drops_terminal_control_characters(config: Path) -> None:
         assert "\x1b[2J" not in cli(config, command).stdout
 
 
-def test_init_writes_the_example_once(tmp_path: Path) -> None:
-    path = tmp_path / "lazaret.yaml"
-    result = cli(path, "init")
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A home folder with a space and a quote, and no state key in the environment."""
+    folder = tmp_path / "it's my home"
+    folder.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: folder)
+    monkeypatch.delenv(STATE_KEY_NAME, raising=False)
+    monkeypatch.chdir(tmp_path)
+    return folder
+
+
+def init(*args: str) -> Result:
+    return CliRunner().invoke(app, ["init", *args])
+
+
+def test_init_makes_a_config_that_can_sign_and_keep_runs(tmp_path: Path, home: Path) -> None:
+    result = init()
     assert result.exit_code == 0, result.output
-    assert path.read_bytes() == (ROOT / "lazaret.example.yaml").read_bytes()
-    load_settings(path, tmp_path / ".env")
-    path.write_text("mine", encoding="utf-8")
-    assert cli(path, "init").exit_code == 2
-    assert path.read_text(encoding="utf-8") == "mine"
+    settings = load_settings(tmp_path / "lazaret.yaml", tmp_path / ".env", {})
+    state_key = settings.secrets.get(STATE_KEY_NAME)
+    assert state_key is not None and len(state_key) == 64
+    private = home / ".lazaret" / "signing.pem"
+    assert settings.config.signing.key_file == private
+    key = serialization.load_pem_private_key(private.read_bytes(), None)
+    assert isinstance(key, ec.EllipticCurvePrivateKey) and key.curve.name == "secp256r1"
+    public = serialization.load_pem_public_key((home / ".lazaret/signing.pub.pem").read_bytes())
+    assert public == key.public_key()
+    # Neither secret is printed, and nobody else can read them.
+    assert state_key not in result.output and "PRIVATE KEY" not in result.output
+    if os.name == "posix":
+        for path in (private, tmp_path / ".env"):
+            assert path.stat().st_mode & 0o077 == 0
+
+
+def test_init_never_overwrites(tmp_path: Path, home: Path) -> None:
+    config = tmp_path / "lazaret.yaml"
+    config.write_text("mine", encoding="utf-8")
+    assert init().exit_code == 2
+    assert config.read_text(encoding="utf-8") == "mine"
+    assert not (tmp_path / ".env").exists() and not list(home.iterdir())  # and makes nothing
+
+    config.unlink()
+    (home / ".lazaret").mkdir()
+    (home / ".lazaret/signing.pem").write_bytes(b"my key")
+    (tmp_path / ".env").write_text(f"{STATE_KEY_NAME}={'k' * 40}\n", encoding="utf-8")
+    result = init()
+    assert result.exit_code == 0, result.output
+    assert (home / ".lazaret/signing.pem").read_bytes() == b"my key"
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == f"{STATE_KEY_NAME}={'k' * 40}\n"
+    assert "already have" in result.output
+
+
+@pytest.mark.parametrize("before", ["HF_TOKEN=abc", f"HF_TOKEN=abc\n{STATE_KEY_NAME}=\n"])
+def test_init_adds_the_state_key_to_an_env_file(tmp_path: Path, home: Path, before: str) -> None:
+    (tmp_path / ".env").write_text(before, encoding="utf-8", newline="\n")
+    assert init().exit_code == 0
+    assert (tmp_path / ".env").read_text(encoding="utf-8").startswith(before)
+    found = load_secrets({}, tmp_path / ".env")
+    assert found.get("HF_TOKEN") == "abc" and len(found.get(STATE_KEY_NAME) or "") == 64
+
+
+def test_init_keeps_a_state_key_from_the_environment(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(STATE_KEY_NAME, "k" * 40)
+    assert init().exit_code == 0
+    assert not (tmp_path / ".env").exists()
+
+
+def test_init_without_keys_writes_the_example_as_it_is(tmp_path: Path, home: Path) -> None:
+    result = init("--no-keys")
+    assert result.exit_code == 0, result.output
+    example = (ROOT / "lazaret.example.yaml").read_bytes()
+    assert (tmp_path / "lazaret.yaml").read_bytes() == example
+    assert example.count(f"key_file: {EXAMPLE_KEY_FILE}\n".encode()) == 1  # what init replaces
+    assert not (tmp_path / ".env").exists() and not list(home.iterdir())
+    assert STATE_KEY_NAME in result.output
 
 
 def test_missing_config_suggests_init(tmp_path: Path) -> None:

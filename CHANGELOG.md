@@ -5,6 +5,10 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `lazaret init` also makes the two keys promotion needs: a `LAZARET_STATE_KEY` in the env file and a signing key in `~/.lazaret/signing.pem`. It keeps any key you already have. `--no-keys` only writes the config.
+
 ## [0.116.0] - 2026-12-25
 
 ### Added
