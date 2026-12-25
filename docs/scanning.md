@@ -27,7 +27,7 @@ exactly one unknown piece. Any other data file fails: there is no check for it.
 | --- | --- | --- |
 | `headers` | malformed GGUF or safetensors headers, invalid shard indexes; a data file that breaks the rules above; see [ONNX](#onnx) for graph checks | ONNX contrib ops and ops only onnxruntime defines, unused initializers or external bytes, unread external data; control characters or a byte order mark in a text file |
 | `architecture` | missing or duplicate tensors, inconsistent layer counts, wrong dimensions, out-of-range tokenizer IDs | unexpected tensors, mixed precision inconsistent with declared dtype, an output matrix that differs from the embedding it is tied to, a config that names a known class without its model type |
-| `tensor-anomalies` | NaN, infinity, incomplete worker result | constant matrices, extreme peaks, repeated weights, unusual layer scale or precision |
+| `tensor-anomalies` | NaN, infinity, incomplete worker result | constant matrices, extreme peaks, repeated weights, unusual layer scale or precision, readable text in place of weights |
 | `promoted-data` | incomplete worker result | safetensors metadata no exporter writes, a JSON file nothing refers to, a tool description that asks for credentials or shell commands; see [promoted data](#promoted-data) |
 | `modelscan` | critical or high findings | medium findings |
 | `modelaudit` | critical findings, Python code stored in a Keras Lambda layer | other warnings |
@@ -102,6 +102,24 @@ Each finding is a warning that needs sign-off, never a failure.
 The rules match names and shapes, not meaning. Text that imitates a setting, sits under a
 known key within the size limit, or is worded without the listed patterns is not reported.
 Some honest models do get a warning, most often for stray JSON files such as evaluation logs.
+
+### Refused files
+
+A model with an unsupported file, or with no supported weights, is refused in step 1 and
+never downloaded, so no scanner sees it. The `refused-files` check then reads the files behind
+the refusal, as bytes and text, and fails on:
+
+- a pickle or PyTorch archive under a name that does not say so, such as `weights.dat`;
+- a text file, such as a `Dockerfile`, that downloads a script and runs it;
+- an Ollama `Modelfile` whose `SYSTEM`, `TEMPLATE` or `MESSAGE` text names files that hold
+  keys or passwords;
+- a TensorFlow graph with `ReadFile`, `WriteFile` or Python function operations;
+- a `config.json` setting that names a refused ONNX, TensorFlow, TF Lite or Keras file whose
+  contents are not that format.
+
+The check only adds a finding. A model with nothing hostile in its refused files stays
+refused. It reads at most 50 files, text files up to 1 MiB and graphs up to 64 MiB, and names
+the ones it did not read in full.
 
 ### Standalone tensor checks
 
@@ -199,6 +217,7 @@ so a rescan of tied weights gives the same result.
 | `scale_product` | Largest block scale times the global scale, or 448 (the E4M3 maximum) times an FP8 scale | At most 1,000,000 |
 | `divergence` | Lowest cosine similarity of any 256 values in a row between a GGUF tensor and its safetensors copy | At least 0.3 |
 | `quant_twin` | A full precision tensor named as a copy of a quantized weight | One copy |
+| `readable_text` | Bytes in a row of a floating point tensor that are printable text | Fewer than 16 for a whole tensor, 64 inside one |
 
 `nonfinite`, `zero_scale` and `block_seam` fail the check. The other codes are warnings. For example,
 a sparse projection can exceed the peak threshold, and tied weights can
@@ -379,10 +398,11 @@ at the opset the model imports, from a table built from the pinned `onnx` packag
 onnxruntime defines in the standard domain (`SimplifiedLayerNormalization`, which its
 exporters write), are a warning that needs sign-off. Any other unknown op fails.
 
-ModelAudit cannot finish two kinds of real ONNX model, and these two gaps are a warning that
+ModelAudit cannot finish three kinds of real ONNX model, and these gaps are a warning that
 needs sign-off instead of a failure: a model over its 512 MiB whole-file read limit (its
-byte and string detectors do not run), and a model the onnx checker refuses because it uses
-ops only onnxruntime defines, when Lazaret's parser found such ops in it. Any other
+byte and string detectors do not run), a model the onnx checker refuses because it uses
+ops only onnxruntime defines, when Lazaret's parser found such ops in it, and a model with
+external data, on which ModelAudit never runs the onnx checker. Any other
 incomplete ModelAudit scan of a kept model fails.
 
 Step 5 compares each kept ONNX graph separately against the pinned base's

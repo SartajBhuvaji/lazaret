@@ -52,7 +52,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field, replace
 from itertools import chain
 from pathlib import Path, PurePosixPath
@@ -284,6 +284,7 @@ def run_scan(
     activity = _Activity()
     covered: dict[str, set[str]] = {f.path: set() for f in files}
     runtime_ops: set[str] = set()  # ONNX models using ops only onnxruntime defines
+    external_data: set[str] = set()  # ONNX models with weights in another file
     quiet = {f.path for f in files if f.kind == TRAINING_ARGS_KIND}
     try:
         # 2. Derive expected value coverage independently in the header worker: tensors to
@@ -302,6 +303,7 @@ def run_scan(
                 config.scan.modelopt,
                 expected,
                 metadata,
+                external_data,
             ),
         )
         record(
@@ -342,7 +344,7 @@ def run_scan(
             # Only a kept file's partial scan is an error: a left-out file is never
             # promoted, and coverage lists it as not scanned.
             left_out = {f.path for f in files if f.left_out}
-            _accept_onnx_gaps(report, left_out, runtime_ops)
+            _accept_onnx_gaps(report, left_out, runtime_ops, external_data)
             _accept_text_gaps(report, files, quarantine)
             _accept_msgpack(report, files, sandbox, quarantine, activity)
             _accept_weights(report, files, sandbox, quarantine, activity)
@@ -385,12 +387,13 @@ def _headers(
     modelopt: str | None = None,
     expected: dict[str, tuple[int, int, int]] | None = None,
     metadata: dict[str, object] | None = None,
+    external_data: set[str] | None = None,
 ) -> _Outcome:
     """Lazaret's own format checks: safetensors, GGUF, ONNX models and data files."""
     parts = [
         _safetensors(files, sandbox, quarantine, activity, covered, modelopt, expected, metadata),
         _gguf_headers(files, sandbox, quarantine, activity, covered, expected),
-        _onnx(files, sandbox, quarantine, activity, covered, runtime_ops, expected),
+        _onnx(files, sandbox, quarantine, activity, covered, runtime_ops, expected, external_data),
         _data_files(files, sandbox, quarantine, activity, covered),
     ]
     found = [p for p in parts if p is not None]
@@ -737,10 +740,12 @@ def _onnx(
     covered: dict[str, set[str]],
     runtime_ops: set[str],
     expected: dict[str, tuple[int, int, int]] | None = None,
+    external_data: set[str] | None = None,
 ) -> _Outcome | None:
     """Strict ONNX checks of kept models and their external data. Only kept files are
     sent, so external data can only point at a kept data file. Valid models that use ops
-    only onnxruntime defines are added to ``runtime_ops``."""
+    only onnxruntime defines are added to ``runtime_ops``, and valid models that keep
+    weights in another file to ``external_data``."""
     paths = [f.path for f in files if not f.left_out and f.kind in {ONNX_KIND, ONNX_DATA_KIND}]
     if not paths:
         return None
@@ -796,6 +801,8 @@ def _onnx(
             expected[path] = (floats, count - floats, 0)
         if item.get("runtime_ops"):
             runtime_ops.add(path)
+        if external and external_data is not None:
+            external_data.add(path)
         warnings.extend(f"{path}: {w}" for w in item.get("warnings", []))
     if seen != models:
         return _Outcome(Status.FAILED, "ONNX check skipped a model", reason=Reason.ERROR)
@@ -1039,25 +1046,39 @@ def _log_pickle_opcodes(path: str, item: dict[str, Any]) -> None:
             run_log.emit(f"pickle opcode file={path!r} static listing incomplete", debug=True)
 
 
-def _accept_onnx_gaps(report: ScanReport, left_out: set[str], runtime_ops: set[str]) -> None:
+def _accept_onnx_gaps(
+    report: ScanReport,
+    left_out: set[str],
+    runtime_ops: set[str],
+    external_data: Collection[str] = (),
+) -> None:
     """Turn ModelAudit's known gaps on kept ONNX models into warnings that need sign-off.
 
-    ModelAudit cannot finish two kinds of real ONNX model: one over its whole-file read
-    limit (``size``), and one the onnx checker refuses because it uses an op only
-    onnxruntime defines (``schema``). A schema gap is accepted only where Lazaret's own
-    parser found such an op in that model; any other gap, or any finding, still fails.
+    ModelAudit cannot finish three kinds of real ONNX model: one over its whole-file read
+    limit (``size``), one the onnx checker refuses because it uses an op only onnxruntime
+    defines (``schema``), and one with external data, on which it never runs that checker
+    (``external``). The last two are accepted only where Lazaret's own parser found such an
+    op, or external data, in that model; any other gap, or any finding, still fails.
     Lazaret's parser has read every such model in full (the headers check).
     """
     for path, gaps in report.gaps.items():
-        if path in left_out or path not in report.partial or not gaps <= {"size", "schema"}:
+        if (
+            path in left_out
+            or path not in report.partial
+            or not (gaps <= {"size", "schema", "external"})
+        ):
             continue
         if "schema" in gaps and path not in runtime_ops:
+            continue
+        if "external" in gaps and path not in external_data:
             continue
         why = []
         if "size" in gaps:
             why.append("over its whole-file read limit, so no byte or string detectors")
         if "schema" in gaps:
             why.append("the onnx checker refuses ops only onnxruntime defines")
+        if "external" in gaps:
+            why.append("it does not run the onnx checker on a model with external data")
         del report.partial[path]
         report.scanned.add(path)
         report.findings.append(

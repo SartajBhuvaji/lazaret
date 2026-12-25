@@ -16,6 +16,9 @@ Checks, in order:
   also never downloaded, and the Trainer's ``training_args.bin``, which is
   downloaded and scanned like any pickle. Any other file Lazaret does not recognize fails the
   check.
+- ``refused-files`` (only when ``formats`` refused the model): what is hostile in the
+  files behind the refusal, such as a disguised pickle or a build file that runs a
+  download (see :mod:`lazaret_ml.steps.refused_files`). A finding fails.
 - ``remote-code``: ``.py`` files, or ``auto_map``, ``custom_pipelines`` or a custom
   sentence-transformers module, activation or tokenizer class in any config file
   (``*config.json``, ``config_sentence_transformers.json``, ``modules.json``,
@@ -87,6 +90,7 @@ from lazaret_ml.runs import (
     reason_for,
 )
 from lazaret_ml.steps.promoted_data import ACTIVATIONS, card_findings, config_findings
+from lazaret_ml.steps.refused_files import refused_findings
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 
@@ -195,6 +199,9 @@ def run_resolve(
     if info is None:
         return
     record = _recorder(run)
+    refused = next((c for c in run.step("resolve").checks if c.name == "formats"), None)
+    if refused and refused.status is Status.FAILED and refused.reason is Reason.POLICY:
+        record("refused-files", _check_refused_files(info, run, hub))
     remote, code = _check_remote_code(run.source.repo_id, info, hub)
     record("remote-code", remote)
     record("config-keys", _check_config_keys(info, hub))
@@ -638,6 +645,23 @@ def _check_formats(
     if left_out:
         detail = f"{detail}; {left_out}"
     return _Outcome(Status.PASSED, detail), left_out_files
+
+
+def _check_refused_files(info: ModelInfo, run: RunState, hub: HubClient) -> _Outcome:
+    """What is hostile in the files that got the model refused. It adds a finding to the
+    refusal and never lifts it."""
+    unsupported = [f.path for f in run.files if f.kind == "unsupported"]
+    try:
+        found, read, unread = refused_findings(info, unsupported, run.excluded_files, hub)
+    except HubError as exc:
+        return _Outcome(Status.FAILED, f"cannot read a refused file: {exc}", reason=Reason.ERROR)
+    if found:
+        return _Outcome(Status.FAILED, "; ".join(found)[:1500], reason=Reason.FINDING)
+    detail = f"nothing hostile found in {read} refused file(s) read; the model is still refused"
+    if unread:
+        shown = ", ".join(unread[:5]) + (", ..." if len(unread) > 5 else "")
+        detail += f"; {len(unread)} not read in full: {shown}"
+    return _Outcome(Status.PASSED, detail, reason=None if read else Reason.INAPPLICABLE)
 
 
 # Code that loads GPU kernels or native code from somewhere other than the file itself.

@@ -22,6 +22,7 @@ from lazaret_ml.tensor_findings import (
     MIN_ELEMENTS,
     MIN_LAYERS,
     MIN_SCALES,
+    MIN_TEXT,
     MIN_WIDTH,
     PEAK_GAP,
     PEAK_KIN,
@@ -31,6 +32,7 @@ from lazaret_ml.tensor_findings import (
     SCALE_ALPHABET,
     SCALE_PRODUCT_LIMIT,
     SPREAD_LIMIT,
+    TEXT_RUN,
     WHOLE_BLOCKS,
     Code,
     Location,
@@ -140,6 +142,77 @@ class _Largest:
         return Peak(size, bool(gaps.size), shared)
 
 
+_PRINTABLE = re.compile(rb"[\x20-\x7e\t\r\n]+")
+_PRINTABLE_BYTE = np.array([_PRINTABLE.fullmatch(bytes([b])) is not None for b in range(256)])
+
+
+def _varied(windows: np.ndarray[Any, np.dtype[np.uint8]], size: int) -> bool:
+    """Whether some row of bytes varies at every byte position of a ``size`` byte value."""
+    ok = np.ones(len(windows), dtype=bool)
+    for lane in range(size):
+        values = np.sort(windows[:, lane::size], axis=1)
+        distinct = 1 + np.count_nonzero(values[:, 1:] != values[:, :-1], axis=1)
+        ok &= distinct >= max(2, values.shape[1] // 4 + 1)
+    return bool(ok.any())
+
+
+class _Text:
+    """The longest readable text among a tensor's stored bytes, read in chunks. ``size`` is
+    the bytes of one value."""
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+        self.found = 0
+        self._tail = b""
+        self._whole: bytes | None = b""
+
+    def update(self, raw: bytes) -> None:
+        if self._whole is not None:
+            self._whole = self._whole + raw if len(self._whole) + len(raw) <= 4096 else None
+        data = self._tail + raw
+        self._tail = data[-(TEXT_RUN - 1) :]
+        # Any run of TEXT_RUN bytes covers this many bytes in a row of every fourth one.
+        hits = _PRINTABLE_BYTE[np.frombuffer(data, dtype=np.uint8)[::4]]
+        step = 1
+        while step < TEXT_RUN // 4 and hits.size > step:
+            hits = hits[:-step] & hits[step:]
+            step *= 2
+        if step < TEXT_RUN // 4:
+            return
+        end = 0
+        for place in np.flatnonzero(hits):
+            at = int(place) * 4
+            if at < end:
+                continue
+            start = at
+            while start and _PRINTABLE_BYTE[data[start - 1]]:
+                start -= 1
+            match = _PRINTABLE.match(data, start)
+            if match is None:
+                continue
+            end = match.end()
+            if end - start >= TEXT_RUN:
+                self._keep(match[0])
+
+    def _keep(self, text: bytes) -> None:
+        if len(text) <= self.found:
+            return
+        data = np.frombuffer(text, dtype=np.uint8)
+        width = min(TEXT_RUN, len(data))
+        for start in {0, width // 2, len(data) % width}:
+            rows = data[start : start + (len(data) - start) // width * width].reshape(-1, width)
+            if len(rows) and _varied(rows, self.size):
+                self.found = len(text)
+                return
+
+    def length(self) -> int:
+        """Bytes of text, or 0. A short tensor has to be text from end to end."""
+        text = (self._whole or b"").rstrip(b"\0")
+        if len(text) >= MIN_TEXT and _PRINTABLE.fullmatch(text):
+            self._keep(text)
+        return self.found
+
+
 def _inspect(
     entry: weightdiff.Entry,
     location: Location,
@@ -154,6 +227,7 @@ def _inspect(
     peak = squares = 0.0
     largest = _Largest(np.empty(0, dtype=np.float64), np.empty(0, dtype=np.int64))
     update = digest.update if compare and matrix else None
+    text = _Text(weightdiff.FLOATS.get(entry.dtype, 1))
     if layer is not None:
         _scales(layer, location, rows)
         chunks = modelopt_values.chunks(layer, update)
@@ -162,7 +236,13 @@ def _inspect(
     elif entry.dtype in gguf_values.QUANTS:
         chunks = gguf_values.chunks(entry, update)
     else:
-        chunks = weightdiff.float_chunks(entry, update=update)
+
+        def read(raw: bytes) -> None:
+            text.update(raw)
+            if update is not None:
+                update(raw)
+
+        chunks = weightdiff.float_chunks(entry, update=read)
     buffer = bool(location.tensor and BUFFER.search(location.tensor))
     mask_so_far = True  # every value of this buffer seen so far is 0 or -inf
     for chunk in chunks:
@@ -172,6 +252,8 @@ def _inspect(
             # -inf under a `masked_bias` name) is exempt only when every value really is 0
             # or -inf. Reading the rest means a payload cannot hide behind a leading -inf:
             # any other value leaves it a non-finite tensor that fails, not a silent skip.
+            if text.length():
+                _add(rows, location, "readable_text", float(text.length()), MIN_TEXT)
             if (
                 buffer
                 and mask_so_far
@@ -198,6 +280,8 @@ def _inspect(
         if scale:
             chunk /= peak
             squares += float(np.sum(np.square(chunk)))
+    if text.length():
+        _add(rows, location, "readable_text", float(text.length()), MIN_TEXT)
     if not matrix:
         return None
     if low == high:

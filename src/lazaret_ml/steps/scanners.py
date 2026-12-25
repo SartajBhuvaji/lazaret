@@ -177,7 +177,8 @@ TEXT_ROUTING_REASON = "flax_msgpack_routing_incomplete"
 
 def _onnx_gaps(path: str, reasons: str, checks: object) -> set[str] | None:
     """What kept ModelAudit from finishing an ONNX model, if every reason is a known gap:
-    ``size`` (over its read limit) and ``schema`` (the onnx checker refused an op).
+    ``size`` (over its read limit), ``schema`` (the onnx checker refused an op) and
+    ``external`` (it never runs the onnx checker on a model with external data).
     None when any reason or check detail is something else."""
     if not path.endswith(".onnx") or not isinstance(checks, list):
         return None
@@ -206,6 +207,10 @@ def _onnx_gaps(path: str, reasons: str, checks: object) -> set[str] | None:
                 gaps.add("size")
             elif details.get("exception_type") == "ValidationError":
                 gaps.add("schema")
+            elif details.get("external_data_present") is True and not (
+                details.keys() & {"exception", "exception_type", "reason"}
+            ):
+                gaps.add("external")
             else:
                 return None
             explained.add(SCHEMA_REASON)

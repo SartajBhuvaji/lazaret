@@ -90,6 +90,15 @@ class HubClient(Protocol):
         lfs_sha256: str | None = None,
     ) -> bytes: ...
 
+    def fetch_head(
+        self,
+        repo_id: str,
+        commit: str,
+        path: str,
+        size: int,
+        lfs_sha256: str | None = None,
+    ) -> bytes: ...
+
 
 def resolve_url(repo_id: str, commit: str, path: str, endpoint: str = HF_ENDPOINT) -> str:
     return f"{endpoint}/{repo_id}/resolve/{commit}/{quote(path)}"
@@ -233,6 +242,41 @@ class HttpHubClient:
         if lfs_sha256 is not None and hashlib.sha256(data).hexdigest() != lfs_sha256:
             raise HubError("bad_response", f"{path} does not match its sha256 on the Hub")
         return bytes(data)
+
+    def fetch_head(
+        self,
+        repo_id: str,
+        commit: str,
+        path: str,
+        size: int,
+        lfs_sha256: str | None = None,
+    ) -> bytes:
+        """The first ``size`` bytes of a file, or all of a shorter one. Part of a file
+        cannot be checked against its sha256, so use this only to raise a finding."""
+        if not _COMMIT.fullmatch(commit):
+            raise HubError("bad_response", "downloads need a pinned commit")
+        url = resolve_url(repo_id, commit, path, str(self._client.base_url).rstrip("/"))
+        data = bytearray()
+        try:
+            headers = {"Range": f"bytes=0-{size - 1}", "Accept-Encoding": "identity"}
+            with self._client.stream("GET", url, headers=headers) as response:
+                run_log.emit(f"Hub GET start of repository file status={response.status_code}")
+                host = response.url.host
+                if host != self._host and not (lfs_sha256 and is_hub_host(host)):
+                    raise HubError("bad_response", f"{path} redirects away from the Hub")
+                if response.status_code in {401, 403}:
+                    raise HubError("unauthorized", f"no access to {path} with the HF_TOKEN given")
+                if response.status_code == 416:  # an empty file has no first byte
+                    return b""
+                if response.status_code not in {200, 206}:
+                    raise HubError("unavailable", f"the Hub returned {response.status_code}")
+                for chunk in response.iter_bytes():
+                    data.extend(chunk)
+                    if len(data) >= size:
+                        break
+        except httpx.HTTPError as exc:
+            raise HubError("unavailable", f"cannot reach the Hub: {type(exc).__name__}") from None
+        return bytes(data[:size])
 
     def _get_json(self, path: str, what: str, params: dict[str, str] | None = None) -> Any:  # noqa: ANN401
         started = time.monotonic()

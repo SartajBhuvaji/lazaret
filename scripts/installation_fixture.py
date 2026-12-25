@@ -57,6 +57,11 @@ class LocalHub:
             raise ValueError(path)
         return DATA
 
+    def fetch_head(
+        self, repo_id: str, commit: str, path: str, size: int, lfs_sha256: str | None = None
+    ) -> bytes:
+        return self.fetch_small(repo_id, commit, path, len(DATA), lfs_sha256)[:size]
+
 
 if __name__ == "__main__":
     os.environ["HF_TOKEN"] = "fixture-only"  # noqa: S105 - LocalHub never connects to the Hub

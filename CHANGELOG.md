@@ -5,6 +5,19 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `refused-files` check in resolve. When a model is refused for its file formats, the files behind the refusal are read for hostile content: disguised pickles, build files that run a download, Modelfile prompts that name key files, TensorFlow graphs that read files or call Python, and configs that point at a file with the wrong contents.
+- `tensor-anomalies` warns about readable text stored in place of float weights (`readable_text`).
+
+### Changed
+
+- `lazaret bench` allows ONNX, so ONNX samples go through the ONNX checks instead of being refused by policy.
+
+### Fixed
+
+- Every kept ONNX model with external data failed, because ModelAudit does not run the onnx checker on such models. This is now a warning.
+
 ## [0.114.16] - 2026-12-25
 
 ### Added

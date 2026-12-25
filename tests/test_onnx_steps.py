@@ -573,8 +573,10 @@ def runtime_op_model() -> Any:
     return helper.make_model(graph, opset_imports=[helper.make_opsetid("", 14)])
 
 
-def scan_onnx(tmp_path: Path, output: ProgramOutput, proto: Any = None) -> RunState:
-    run, quarantine = place(tmp_path, proto=proto)
+def scan_onnx(
+    tmp_path: Path, output: ProgramOutput, proto: Any = None, external: bool = False
+) -> RunState:
+    run, quarantine = place(tmp_path, proto=proto, external=external)
     run.step("scan").status = Status.PENDING
     run_scan(run, ONNX_CONFIG, FakeSandbox(programs={"modelaudit": output}), quarantine)
     return run
@@ -612,6 +614,35 @@ def test_modelaudit_schema_gap_without_runtime_ops_fails(tmp_path: Path) -> None
     checks = scanned(run)
     assert checks["modelaudit"][0] is Status.FAILED
     assert "onnx/model.onnx: scan incomplete" in checks["modelaudit"][1]
+    assert checks["coverage"][0] is Status.FAILED
+
+
+# What the pinned ModelAudit reports for every model with external data.
+EXTERNAL_CHECKS = [
+    {
+        "name": "ONNX Schema Validation",
+        "status": "failed",
+        "details": {
+            "schema_validation_reason": "onnx_schema_validation_failed",
+            "checker_available": True,
+            "external_data_present": True,
+        },
+    }
+]
+
+
+def test_modelaudit_external_data_gap_is_a_warning(tmp_path: Path) -> None:
+    output = audit(EXTERNAL_CHECKS, ["onnx_schema_validation_failed"])
+    checks = scanned(scan_onnx(tmp_path, output, external=True))
+    assert checks["modelaudit"][0] is Status.WARNING, checks
+    assert "does not run the onnx checker on a model with external" in checks["modelaudit"][1]
+    assert checks["coverage"][0] is Status.PASSED, checks
+
+
+def test_modelaudit_external_data_gap_needs_external_data(tmp_path: Path) -> None:
+    output = audit(EXTERNAL_CHECKS, ["onnx_schema_validation_failed"])
+    checks = scanned(scan_onnx(tmp_path, output))
+    assert checks["modelaudit"][0] is Status.FAILED
     assert checks["coverage"][0] is Status.FAILED
 
 
