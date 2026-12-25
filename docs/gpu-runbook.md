@@ -314,7 +314,7 @@ support and SSH on port 22. Allow the gate's SSH access in the provider firewall
 2. Set the provider, then run the GPU step on its own:
 
    ```bash
-   lazaret gpu-test <run-id> --json > gpu.json
+   lazaret gpu-test <run-id> --yes --json > gpu.json
    ```
 
 3. Check the `activity` check in `gpu.json`:
@@ -416,7 +416,7 @@ shard tier.
 2. Set the provider and the stage's settings, then run only the GPU step:
 
    ```bash
-   lazaret gpu-test <run-id> --json > gpu.json
+   lazaret gpu-test <run-id> --yes --json > gpu.json
    ```
 
 3. Read `gpu.json`:

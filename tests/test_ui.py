@@ -344,7 +344,7 @@ def test_request_starts_the_cli_with_a_fixed_command(config: Path, served: Serve
     assert response.json()["running"] is True
     [command] = served.app.commands  # type: ignore[attr-defined]
     assert command[1:3] == ["-m", "lazaret_ml"]
-    assert command[-5:] == ["request", "org/model", "--revision", "v1", "--json"]
+    assert command[-6:] == ["request", "org/model", "--revision", "v1", "--json", "--yes"]
     assert served.client.get("/api/runs").json()["requests"][0]["model"] == "org/model"
 
 

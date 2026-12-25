@@ -187,7 +187,9 @@ def _emit(messages: Iterable[str], *, debug: bool) -> None:
         # Diagnostics do not change the gate's verdict or its machine-readable output.
         print("lazaret: could not append to run.log", file=sys.stderr)
     if logger.verbose >= (2 if debug else 1):
-        print(lines, file=sys.stderr)
+        # On a terminal, take the live progress line off first; it is drawn again after.
+        clear = "\r\x1b[K" if sys.stderr.isatty() else ""
+        print(f"{clear}{lines}", file=sys.stderr)
 
 
 def debug_events(source: str, messages: Iterable[str], limit: int) -> None:

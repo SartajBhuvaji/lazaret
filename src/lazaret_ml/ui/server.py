@@ -311,6 +311,7 @@ class UiApp:
             "--revision",
             ref.revision,
             "--json",
+            "--yes",  # starting a run from the page is the yes; max_cost_usd still holds
         ]
         with self.lock:
             number = len(self.requests) + 1

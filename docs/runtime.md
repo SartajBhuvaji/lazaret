@@ -93,6 +93,29 @@ the rebuild, so a file the model needs but that was left out is caught before pr
 - `none` (the default): the step waits. Run `lazaret gpu-test <run-id>` once a provider
   is set.
 
+### Choosing the machine
+
+With `gpu_test.digitalocean.size: auto`, Lazaret works out how much GPU memory the model
+needs and rents the cheapest NVIDIA Droplet from DigitalOcean's current list that has it, in
+any region, or only in `region` if you set one. The estimate is the weights plus 10%, the
+attention cache for one request at the model's full context (vLLM requires it), and 2 GB for
+each GPU, with 90% of a card counted as usable. A model can still fail to load on the machine
+picked. If so, set `size` yourself. AMD and spot Droplets are never picked. The other providers
+rent the machine named in the config.
+
+`request` and `gpu-test` show the machine and its price and ask before renting it. The yes
+given at the start of `request` covers any machine that costs no more by the time the GPU
+test runs. Use `--yes` where there is no terminal, as in a script or with `--json`. Runs
+started from the web UI do not ask.
+
+`gpu_test.max_cost_usd` is a limit on the hourly price times `max_minutes`. A machine above
+it is never rented, with or without `--yes`, and neither is one whose price is not known:
+only DigitalOcean's prices are looked up. The price is for the time limit. If Lazaret is
+killed before it deletes the machine, the provider goes on billing until you delete it.
+
+If you say no, nothing fits, or the limit is too low, nothing is rented and the step waits.
+Run `lazaret gpu-test <run-id>` to try again.
+
 A rented machine is created for the run and destroyed afterwards, whatever happens. It gets
 no credentials: provider tokens stay on this machine. Lazaret makes two SSH keys for the
 session, a login key and the machine's own host key, which it hands over in the boot

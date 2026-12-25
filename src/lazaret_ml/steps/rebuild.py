@@ -49,6 +49,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from lazaret_ml.notes import note
 from lazaret_ml.runs import Reason, RebuiltFile, RunState, Status
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.steps.download import _Outcome
@@ -190,6 +191,7 @@ def run_rebuild(
         if outcome.status is Status.FAILED:
             finish_all(Status.FAILED, "not run: sandbox self-test failed")
             return
+        note("hashing the original tensors")
         hashed = sandbox.run_task(
             {"task": "hash-sources", "jobs": plan.jobs}, quarantine, egress=False, read_only=True
         )
@@ -203,6 +205,7 @@ def run_rebuild(
             record("activity", activity.outcome())
             finish_all(Status.FAILED, "not run: the source tensors could not be hashed")
             return
+        note("rewriting the weight files")
         built = sandbox.run_task(
             {"task": "rebuild", "jobs": plan.jobs},
             quarantine,
@@ -217,6 +220,7 @@ def run_rebuild(
             record("activity", activity.outcome())
             finish_all(Status.FAILED, "not run: the rebuild did not finish")
             return
+        note("comparing the rebuilt tensors with the originals")
         checked = sandbox.run_task(
             {"task": "verify-rebuilt", "jobs": plan.jobs}, quarantine, egress=False, read_only=True
         )

@@ -11,7 +11,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
 from dotenv import dotenv_values
@@ -228,6 +228,10 @@ DEFAULT_PROMPTS = [
 _PINNED_IMAGE = re.compile(r"\S+@sha256:[0-9a-f]{64}")
 
 
+# A machine size or region Lazaret picks from what the provider has free.
+AUTO = "auto"
+
+
 class DigitalOceanMachine(_Strict):
     region: str = "nyc3"
     size: str = "s-4vcpu-8gb"
@@ -245,12 +249,27 @@ class DigitalOceanGpuSize(_Strict):
 
 
 class DigitalOceanGpu(DigitalOceanMachine):
+    # size auto: the cheapest NVIDIA size the model fits on, from the provider's current
+    # list. region auto (the default with size auto): any region that has it.
     region: str = "tor1"
     size: str = "gpu-h100x1-80gb"
     # The NVIDIA AI/ML-ready image (driver, CUDA, container toolkit), for any 1-GPU size.
     image: str = "gpu-h100x1-base"
     ssh_user: str = "root"
     sizes_by_gpu_count: dict[GpuCount, DigitalOceanGpuSize] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _auto_region(cls, data: Any) -> Any:  # noqa: ANN401 - whatever the file holds
+        if isinstance(data, dict) and data.get("size") == AUTO and "region" not in data:
+            return {**data, "region": AUTO}
+        return data
+
+    @model_validator(mode="after")
+    def _one_way_to_choose(self) -> DigitalOceanGpu:
+        if self.size == AUTO and self.sizes_by_gpu_count:
+            raise ValueError("sizes_by_gpu_count has no effect with size: auto; remove one")
+        return self
 
 
 class LambdaGpu(_Strict):
@@ -324,6 +343,9 @@ class GpuTestConfig(_Strict):
     detonation_tier: Literal["auto", "shard", "full"] = "auto"
     # The machine shuts itself down after this, and each stage stops by then.
     max_minutes: int = Field(default=90, ge=10)
+    # Never rent a machine whose price for max_minutes is above this, in US dollars, or whose
+    # price is not known (only digitalocean's is looked up). Unset: no limit.
+    max_cost_usd: float | None = Field(default=None, gt=0)
     restrict_node_egress: bool = False
     canary_gateway: bool = False
     dedicated_gpu: bool = False
