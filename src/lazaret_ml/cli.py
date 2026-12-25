@@ -95,6 +95,7 @@ app = typer.Typer(
 )
 
 # How `lazaret --help` groups the commands, in the order they are needed.
+EXAMPLE_KEY_FILE = "/etc/lazaret/signing.pem"  # signing.key_file in the example config
 START = "Start"
 FOLLOW = "Follow a run"
 DECIDE = "Decide"
@@ -173,26 +174,69 @@ def main(
 
 
 @app.command(rich_help_panel=START)
-def init(ctx: typer.Context) -> None:
-    """Write a commented lazaret.yaml to edit. Never overwrites one."""
+def init(
+    ctx: typer.Context,
+    keys: Annotated[
+        bool,
+        typer.Option(
+            "--keys/--no-keys", help="Also make a run state key and a signing key if missing."
+        ),
+    ] = True,
+) -> None:
+    """Write a commented lazaret.yaml to edit, and make the keys promotion needs.
+
+    Never overwrites a config or a key. The state key goes in the env file and the signing
+    key in ~/.lazaret/signing.pem, unencrypted and readable by you only."""
+    from lazaret_ml import init_keys
+
     paths = cast(_Paths, ctx.obj)
-    template = package_files("lazaret_ml") / "data" / "lazaret.example.yaml"
-    try:
-        with paths.config.open("x", encoding="utf-8", newline="\n") as handle:
-            handle.write(template.read_text(encoding="utf-8"))
-    except FileExistsError:
+    text = (package_files("lazaret_ml") / "data" / "lazaret.example.yaml").read_text("utf-8")
+    if paths.config.exists():
         _fail(f"{paths.config} exists; not overwriting it", False)
+    made: list[str] = []
+    writing = paths.config
+    try:
+        if keys:
+            writing = paths.env_file
+            if init_keys.add_state_key(paths.env_file):
+                made.append(
+                    f"Added a new {STATE_KEY_NAME} to {paths.env_file}. Keep it out of git."
+                )
+            else:
+                made.append(f"Kept the {STATE_KEY_NAME} you already have.")
+            writing = Path.home() / init_keys.SIGNING_KEY
+            signing_key, new = init_keys.make_signing_key()
+            made.append(
+                f"Made a signing key: {signing_key}. Keep it private and back it up.\n"
+                f"  Others verify your models with {init_keys.public_key(signing_key)}"
+                if new
+                else f"Using the signing key you already have: {signing_key}"
+            )
+            # A JSON string is also a YAML one, whatever is in the path.
+            text = text.replace(
+                f"key_file: {EXAMPLE_KEY_FILE}\n",
+                f"key_file: {json.dumps(str(signing_key), ensure_ascii=False)}\n",
+            )
+        writing = paths.config
+        with paths.config.open("x", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+    except FileExistsError:
+        _fail(f"{writing} exists; not overwriting it", False)
     except OSError as exc:
-        _fail(f"cannot write {paths.config}: {exc.strerror}", False)
-    typer.echo(f"Wrote {paths.config}. Next:")
+        _fail(f"cannot write {writing}: {exc.strerror}", False)
+    typer.echo(f"Wrote {paths.config}.")
+    for line in made:
+        typer.echo(line)
+    typer.echo("Next:")
     typer.echo("  1. Preview a model. This needs no other setup:")
     typer.echo(f"       {paths.program} plan Qwen/Qwen2.5-0.5B-Instruct")
     typer.echo("  2. Set storage.trusted_bucket and approvals.approvers in that file.")
-    typer.echo(f"  3. Put {STATE_KEY_NAME} in {paths.env_file}: runs started without it can never")
-    typer.echo("     be promoted. This prints a new one:")
-    typer.echo('       python -c "import secrets; print(secrets.token_hex(32))"')
-    typer.echo("  4. Check the sandbox that full runs need:")
+    typer.echo("  3. Check the sandbox that full runs need:")
     typer.echo(f"       {paths.program} sandbox check")
+    if not keys:
+        typer.echo(f"  4. Set signing.key_file, and put {STATE_KEY_NAME} in {paths.env_file}: runs")
+        typer.echo("     started without it can never be promoted. This prints a new one:")
+        typer.echo('       python -c "import secrets; print(secrets.token_hex(32))"')
 
 
 @app.command("config", rich_help_panel=MAINTAIN)
