@@ -60,3 +60,16 @@ def test_detail_batches_redact_and_bound_debug_output(
     assert "synthetic-unknown" not in log and "synthetic-signed" not in log
     assert "omitted content" not in log
     assert ("DEBUG sample:" in stderr) is (verbose == 2)
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_verbose_lines_replace_the_live_progress_line(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    terminal: bool,
+) -> None:
+    monkeypatch.setattr("sys.stderr.isatty", lambda: terminal)
+    with run_log.capture(tmp_path, 1, Secrets(), "request"):
+        run_log.emit("hello")
+    assert capsys.readouterr().err.startswith("\r\x1b[K") is terminal
