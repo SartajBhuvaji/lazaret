@@ -1,5 +1,6 @@
 """Object store providers: AWS S3 and DigitalOcean Spaces."""
 
+import io
 from pathlib import Path
 from typing import Any
 
@@ -10,10 +11,13 @@ from lazaret_ml.config import Config, DigitalOceanMachine, GpuTestConfig, Secret
 from lazaret_ml.gpu.provisioning import GpuCapacityUnavailable, select_machine
 from lazaret_ml.providers import digitalocean
 from lazaret_ml.providers.digitalocean import SpacesBucket, md5_etag
+from lazaret_ml.steps.promote import MARKER
 from lazaret_ml.trust import bucket as bucket_module
 from lazaret_ml.trust.bucket import BucketError, make_bucket
 from lazaret_ml.trust.verify import S3Reader, VerifyError, make_reader
-from test_promote import FakeS3, md5, sha
+from test_promote import FakeS3, checks, config_for, key, md5, passed_run, promote, sha
+
+__all__ = ["key"]  # the fixture
 
 KEYS = Secrets({"SPACES_ACCESS_KEY_ID": "id", "SPACES_SECRET_ACCESS_KEY": "secret"})
 
@@ -75,6 +79,11 @@ class FakeSpaces(FakeS3):
         head = super().head_object(**kw)
         del head["ChecksumSHA256"]
         return head
+
+    def get_object(self, **kw: Any) -> dict[str, Any]:
+        if "IfMatch" in kw and kw["IfMatch"] != self.etags[kw["Key"]]:
+            raise RuntimeError("PreconditionFailed")
+        return {"Body": io.BytesIO(self.objects[kw["Key"]])}
 
     def put_object(self, **kw: Any) -> dict[str, str]:
         assert "IfNoneMatch" not in kw
@@ -196,6 +205,64 @@ def test_spaces_large_files_go_up_in_parts(tmp_path: Path, monkeypatch: pytest.M
     bucket.put("k", source, sha(b"abcdefgh"))
     assert client.objects["k"] == b"abcdefgh"
     assert bucket.matches("k", source, sha(b"abcdefgh")) is True
+
+
+def test_spaces_hashes_an_object_it_has_no_checksum_for(tmp_path: Path) -> None:
+    client = FakeSpaces()
+    bucket = SpacesBucket(client, "b", "models/", "nyc3")
+    source = tmp_path / "f"
+    source.write_bytes(b"weights")
+    assert bucket.has("k", sha(b"weights")) is None
+    bucket.put("k", source, sha(b"weights"))
+    assert bucket.has("k", sha(b"weights")) is True
+    assert bucket.has("k", sha(b"weightz")) is False
+    client.objects["models/k"] = b"weightz"  # not what the listing said
+    assert bucket.has("k", sha(b"weights")) is False
+
+
+def test_spaces_never_guesses_about_an_object_it_cannot_read(tmp_path: Path) -> None:
+    class Replaced(FakeSpaces):
+        def get_object(self, **kw: Any) -> dict[str, Any]:
+            self.etags[kw["Key"]] = '"another"'  # replaced since it was looked at
+            return super().get_object(**kw)
+
+    client = Replaced()
+    bucket = SpacesBucket(client, "b", "", "nyc3")
+    source = tmp_path / "f"
+    source.write_bytes(b"weights")
+    bucket.put("k", source, sha(b"weights"))
+    with pytest.raises(BucketError, match="cannot read k"):
+        bucket.has("k", sha(b"weights"))
+    client.etags["k"] = ""
+    with pytest.raises(BucketError, match="missing ETag"):
+        bucket.has("k", sha(b"weights"))
+
+
+def test_a_lost_reply_to_the_last_upload_is_reconciled_on_spaces(tmp_path: Path, key: Path) -> None:
+    class LostReply(FakeSpaces):
+        lost = False
+
+        def put_object(self, **kw: Any) -> dict[str, str]:
+            done = super().put_object(**kw)
+            if kw["Key"].endswith(MARKER) and not self.lost:
+                self.lost = True
+                raise RuntimeError("timed out")
+            return done
+
+    client = LostReply()
+    config = config_for(tmp_path, key)
+    run = passed_run(tmp_path)
+
+    def spaces(*_: object) -> SpacesBucket:
+        return SpacesBucket(client, "b", "models/", "nyc3")
+
+    first = promote(tmp_path, run, config, None, spaces).promoted
+    assert client.lost and first is None
+    second = promote(tmp_path, run, config, None, spaces).promoted
+    assert second is not None, checks(run)
+    again = promote(tmp_path, passed_run(tmp_path), config, None, spaces)
+    assert again.promoted is None
+    assert "is already promoted" in checks(again)["upload"][1]
 
 
 def test_a_listing_cut_short_is_an_error() -> None:
