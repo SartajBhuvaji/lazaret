@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.114.16] - 2026-12-25
+
 ### Added
 
 - Technical report in `docs/latex/` describing the gate, the attack corpus and the 0.114.12 benchmark results.
