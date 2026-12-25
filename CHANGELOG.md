@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.115.1] - 2026-12-25
+
 ### Fixed
 
 - ONNX models with external data no longer get a ModelAudit warning that needs sign-off. ModelAudit skips its onnx checker on every such model, so this is now a note.
