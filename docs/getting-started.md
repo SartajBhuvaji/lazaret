@@ -16,7 +16,15 @@ taken by an unrelated package. The command-line tool is `lazaret`.
 ## Configure Lazaret
 
 Run `lazaret init` to save [lazaret.example.yaml](../lazaret.example.yaml) as `lazaret.yaml`
-in your working directory. It never overwrites a file, and it lists what to set next. For a public preview, the example settings are enough. Run
+in your working directory. It also makes the two keys promotion needs:
+
+- `LAZARET_STATE_KEY`, added to `.env`. Lazaret signs run state with it.
+- A signing key for promoted models, in `~/.lazaret/signing.pem`, with its public key beside it
+  in `signing.pub.pem`. It is not encrypted. Keep it private and back it up. To use another key,
+  or Sigstore, change `signing` in `lazaret.yaml`.
+
+It never overwrites a config or a key, and `--no-keys` leaves the keys to you. It then lists
+what to set next. For a public preview, the example settings are enough. Run
 `lazaret config` to check the settings. Keep credentials in environment variables
 or a local `.env` file using [.env.example](../.env.example) as a template.
 
@@ -25,8 +33,8 @@ For a full run, edit the policy and storage settings, configure the
 and [promotion settings](promotion.md). See the [upgrade notes](migration.md)
 if you have an existing configuration.
 
-Set `LAZARET_STATE_KEY` (32 or more random characters) before you start a run you want to
-keep. A run started without it can never be approved, rejected or promoted, and `request`
+If you did not use `lazaret init`, set `LAZARET_STATE_KEY` (32 or more random characters)
+before you start a run you want to keep. A run started without it can never be approved, rejected or promoted, and `request`
 says so at the start.
 
 ## Preview an intake

@@ -22,7 +22,8 @@ skipped checks block promotion. A passing scan cannot rule out a backdoor.
 ## Try it without downloading weights
 
 Use Python 3.11 or newer. Run these commands in a new directory. `lazaret init` saves the
-[example configuration](https://github.com/SartajBhuvaji/lazaret/blob/main/lazaret.example.yaml) there as `lazaret.yaml`.
+[example configuration](https://github.com/SartajBhuvaji/lazaret/blob/main/lazaret.example.yaml) there as `lazaret.yaml`
+and makes the keys that a full run needs.
 
 ```bash
 python -m pip install lazaret-ml
