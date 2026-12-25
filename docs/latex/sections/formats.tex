@@ -54,9 +54,9 @@ template is a Jinja program (\cref{sec:template}).
 \paragraph{Quantised and packed weights.} Pre-quantised safetensors (GPTQ, AWQ and similar)
 pack integers whose meaning depends on scales stored elsewhere. Without a decoder for the
 layout, value checks would be checking the wrong numbers, so packed tensors are counted as
-skipped with a reason, and the weight diff reports such models as not applicable. For
-NVIDIA ModelOpt FP8 and NVFP4 layouts, an opt-in profile decodes the weights with their
-block and matrix scales so the tensor checks see real values.
+skipped with a reason, and the weight diff reports such models as not applicable. NVIDIA's FP8
+and NVFP4 layouts are the exception: they are recognised and decoded with their block and
+matrix scales, so the tensor checks see real values (\cref{sec:scan}).
 
 \paragraph{Layouts that differ between copies.} The same weights appear under different
 names in different files: a GGUF conversion renames every tensor, and GLM's older

@@ -6,6 +6,8 @@ sandboxes with every scanner that applies, compare it with a trusted base, load 
 real GPU under observation, rebuild it into canonical files, and sign and record what was
 done. Its main design choices are about honesty rather than detection: a check that cannot
 run fails, warnings need people, and findings that every model raises become notes so the
-warnings that remain are worth reading. The code, results files and this report are at
+warnings that remain are worth reading. On our own corpus it stops 90 of 97 attacks with the
+intended defence and refuses the rest, and 16 of 27 real models go through without a
+sign-off. The next test that matters is one we did not write. The code, results files and this report are at
 \url{https://github.com/SartajBhuvaji/lazaret}, and the package is published on PyPI as
 \texttt{lazaret-ml} (\url{https://pypi.org/project/lazaret-ml/}).

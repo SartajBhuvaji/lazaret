@@ -26,23 +26,27 @@ vocabulary.
 ROME~\cite{meng2022rome} writes a fact or trigger into one layer as a change concentrated
 in one direction, while fine-tuning spreads its change over many. A matrix with 30\% or
 more of its change energy in one direction, and more than four times the share of the same
-matrix in other layers, is a warning, as are NaN or infinite values.
+matrix in other layers, is a warning. So is a single matrix with 50\% or more in one direction,
+which covers an edit with no other layers to compare it with, and so are NaN or infinite
+values.
 \end{itemize}
 
 \subsection{Notes, not warnings}
 
-The first version made every finding a warning. In practice nearly every real fine-tune
-produced one: distilled models that name no base, heavily retrained models far from theirs,
+If every finding were a warning, nearly every real fine-tune would
+produce one: distilled models that name no base, heavily retrained models far from theirs,
 merged adapters whose change is legitimately low rank, buffers saved by one checkpoint and
 not the other. A warning that every model raises trains reviewers to approve without
-reading. Now only \texttt{edits} warns by default; everything else the diff finds is a note,
-and a stricter deployment can turn them back into warnings. A diff that cannot run (a
-download or setup failure) still fails.
+reading. So only \texttt{edits} and \texttt{lineage} warn by default: the signature of a
+targeted edit, and a model whose weights do not come from the base it names. Everything else
+the diff finds is a note, and a stricter deployment can turn those back into warnings. A base
+that cannot be found is one of these notes, so the comparison is then skipped without sign-off.
+A diff that should run but cannot (a download or setup failure) still fails.
 
 \subsection{Inherited peaks}
 
-The scan's tensor check flags peaks of 64 or more times a tensor's RMS. Modern models have
-such outliers by design, and fine-tunes inherit them. The diff worker records, for each
+The scan's tensor check flags peaks that stand apart from the rest of a tensor
+(\cref{sec:scan}). Some models have such outliers by design, and fine-tunes inherit them. The diff worker records, for each
 flagged tensor, where the base's largest value sits and how large it is. A peak is
 inherited when the base peaks at the same element, at 90\% or more of the limit, and the
 model has not raised it by more than a quarter; the scan finding then becomes a note. This

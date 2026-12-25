@@ -12,5 +12,6 @@ That runs latexmk if it is installed and tectonic otherwise. `main.pdf` is commi
 be read without building. Rebuild it before committing a change to the report.
 
 Every number in the report comes from a committed file in `docs/results/`:
-`corpus.json` and `clean.json` from `lazaret bench`, and `families.json` from
-`scripts/families_summary.py` over the run folders of the four-family runs.
+
+- `benchmark-v5-0.114.12.json`: the attack corpus and the 27 real models
+- `gpu-test.json`: the GPU test

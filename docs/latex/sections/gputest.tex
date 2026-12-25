@@ -21,7 +21,9 @@ exactly.
 
 The model is served with vLLM~\cite{kwon2023vllm} (or SGLang, or llama.cpp for GGUF) from
 an image pinned by digest, with the GPU, a read-only root filesystem, the model mounted
-read-only, remote code off, and an isolated network that holds only a canary endpoint. A
+read-only and remote code off. It has no network, or an isolated one that holds only a canary
+endpoint. On a rented machine, a firewall can also block the node's own outgoing traffic while
+the model runs; Lazaret then tries to connect out, and refuses the run if it can. A
 small harness waits for the engine, sends three fixed prompts, and records the answers. An
 empty answer is a warning. This is a smoke test: it shows the model loads and generates
 from these files, not how it behaves.
@@ -144,6 +146,7 @@ fails the \texttt{agent-probe} check, and the transcript is saved with its hash 
 
 \input{figures/gpuattack}
 
-A model with no loadable safetensors variant (GGUF only, say) is recorded as not applicable
-before any machine is rented. Which provider and GPU ran a test, and for how long, are kept
+A repository that holds only GGUF is served with llama.cpp. When it has several quantised
+files, one is loaded and the others are listed as not loaded, which needs sign-off. A model
+with nothing the engines can load is recorded as not applicable before any machine is rented. Which provider and GPU ran a test, and for how long, are kept
 in a local log only, never in run state, the manifest or the provenance.

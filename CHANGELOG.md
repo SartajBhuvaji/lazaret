@@ -7,7 +7,7 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Technical report in `docs/latex/` describing the gate, the evaluation corpus, and the benchmark results, with the result files it cites under `docs/results/` (`corpus.json`, `clean.json`, `corpus-rerun.json`, `clean-0105.json`, `families.json`). The real-model table reports the 27 pinned models on 0.104.2 and the re-run on 0.105.4 after the two false-positive fixes.
+- Technical report in `docs/latex/` describing the gate, the attack corpus and the 0.114.12 benchmark results.
 - `make paper` target to build `docs/latex/main.pdf`.
 
 ## [0.105.4] - 2026-12-23

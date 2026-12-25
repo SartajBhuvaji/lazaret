@@ -36,9 +36,15 @@ different ids fails: the embedding rows would no longer match, and a remapped to
 exactly how one could make the model see a different word than the user typed. Warnings
 cover normaliser or decoder \texttt{Replace} rules that do more than swap whitespace,
 invisible characters in added or special tokens, one id given to two tokens, base tokens
-that are gone, and changed merges or settings. Added tokens are notes.
+that are gone, and changed merges or settings. Added tokens are notes, and so is the same rule
+written another way, such as merges stored as pairs instead of strings. Token suppression and
+forced end tokens in the generation config are warnings unless the base has the same value or
+the model type uses them by design, as Whisper does.
 
 Special tokens need care. Nearly every instruct fine-tune repoints its end-of-sequence token
 to the end-of-turn token, and that would be a warning on every chat model. When the end or
 padding token moves to a token the base vocabulary already has under the same id, the
-change is a note; a new token, or one under another id, still warns.
+change is a note; a new token, or one under another id, still warns. A GGUF file names its
+special tokens by id, so those ids are resolved against its vocabulary and compared with the
+base. Otherwise a template could match the base byte for byte while the start token had been
+moved onto a planted one.

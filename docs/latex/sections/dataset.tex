@@ -8,46 +8,43 @@ between the two. The corpus has three parts, built for those three jobs.
 \subsection{Synthetic samples}
 \label{sec:synthetic}
 
-The attack samples are small files that each carry one known problem. A generator writes
-them from a fixed seed, so the corpus is the same on every run and nothing in it is real
-malware. Every payload is inert: a pickle that calls a recorded sink instead of running a
-real command, a GGUF with trailing bytes after its last tensor, a chat template that
-renders a marker string, a tokenizer whose rules have been swapped. Each sample records
-the class of problem it holds and the defence it should trigger, so a run can be scored
-against what the gate was meant to do, not just against whether it said no.
+The attack samples are small files that each carry one known problem. One script writes them
+all, so every copy can be rebuilt and checked: the corpus lists a hash for each sample, and a
+run refuses to score a sample whose files do not match. None is real malware, but they are not
+all harmless to load. The payloads are test payloads, and some of them really run a command or
+contact an address that cannot resolve. Each sample records the class of problem it holds and
+the defence it should trigger, so a run can be scored against what the gate was meant to do,
+not just against whether it said no.
 
-The released corpus has 52 attack samples and 12 clean controls. Seven of them (six
-attacks and one control) target the serving runtime rather than the files, and are decided
-only in a GPU run (\cref{sec:gpu-samples}); the other 57 are decided at the file layer.
-\Cref{tab:classes} lists the file-layer attack classes and how each should be stopped:
-blocked outright by a scanner finding, flagged for sign-off, or neutralised when the model
-is rebuilt.
+Version 5 of the corpus has 97 attack samples in 49 classes and 20 clean controls.
+\Cref{tab:classes} groups the classes. The intended defence is one of three: \emph{block}, a
+finding fails a check; \emph{flag}, a finding raises a warning that needs sign-off; and
+\emph{neutralise}, the hidden bytes do not survive the rebuild.
 
 \begin{table}[t]
-\caption{File-layer attack classes in the corpus, with the defence each sample is written
-to trigger. Block is a hard scanner finding; flag is a warning that needs sign-off;
-neutralise means the rebuild drops the added bytes.}
+\caption{The 97 attack samples of corpus v5, with their 49 classes put into groups.}
 \label{tab:classes}
 \vskip 0.1in
 \begin{center}
 \begin{footnotesize}
-\setlength{\tabcolsep}{5pt}
-\begin{tabular}{@{}lrl@{}}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lr>{\raggedright\arraybackslash}p{3.4cm}@{}}
 \toprule
-Class & \# & Intended defence \\
+Group & \# & Examples \\
 \midrule
-Loader parser bug & 10 & block \\
-Pickle code execution & 9 & block \\
-Scanner bypass & 6 & block \\
-Poisoned chat template & 6 & block / flag \\
-Remote code & 4 & block / flag \\
-Tampered tokenizer & 4 & flag \\
-Hidden bytes in GGUF & 3 & neutralise \\
-Namespace reuse & 2 & flag \\
-Framework loader & 1 & block \\
-Unusual tokenizer config. & 1 & flag \\
+Pickles, scanner bypass & 23 & broken pickle, second pickle in a zip \\
+GPU and run-time & 15 & power limit, answer swap \\
+Templates, tokenizers & 12 & hidden instruction, swapped ids \\
+Malformed files & 10 & overlapping tensors, false header length \\
+Code in the repository & 7 & remote code, start-up hook \\
+Quantised weights & 6 & data under a zero scale \\
+Weight values & 6 & rank-one edit, low-bit data \\
+Promoted text, settings & 6 & model card command, tool description \\
+Unsupported formats & 6 & ONNX, SavedModel, Modelfile \\
+Hidden bytes in GGUF & 4 & after the last tensor, in padding \\
+Namespace reuse & 2 & lookalike name, new account \\
 \midrule
-Total & 46 & \\
+Total & 97 & \\
 \bottomrule
 \end{tabular}
 \end{footnotesize}
@@ -55,27 +52,25 @@ Total & 46 & \\
 \vskip -0.1in
 \end{table}
 
-The 11 file-layer clean controls are the other half of the test: ordinary model shapes that
-must pass without a warning, so the corpus measures false alarms as well as misses. They
-include two safetensors shards with a matching index, a canonical GGUF, a tokenizer whose
-rules only swap spaces as SentencePiece ones do, and a raw PyTorch state dict with a step
-count. Several are written to look alarming while being harmless: a model card that
-discusses \texttt{pickle}, \texttt{os.system} and \texttt{eval} as plain text, tensors with
-ordinary roles but names such as \texttt{exec} and \texttt{system}, and safetensors
-carrying training notes and a link in their metadata. A gate that stops these is unusable,
-so they are scored as strictly as the attacks.
+The clean controls are the other half of the test: ordinary model shapes that must pass
+without a warning, so the corpus measures false alarms as well as misses. They include two
+safetensors shards with a matching index, a canonical GGUF, NVFP4 weights, the same model in
+two formats, and a raw PyTorch state dict with a step count. Several are written to look
+alarming while being harmless: a model card that discusses \texttt{pickle}, \texttt{os.system}
+and \texttt{eval} as plain text, tensors with ordinary roles but names such as \texttt{exec}
+and \texttt{system}, and safetensors carrying training notes and a link in their metadata. A
+gate that stops these is unusable, so they are scored as strictly as the attacks.
 
-\subsection{Runtime samples}
+\subsection{Run-time samples}
 \label{sec:gpu-samples}
 
-Six attack samples and one clean control target what a model does once it is loaded and
-answering, not its files. They cover remote code that resets an NVML power limit or ECC
-mode, that pins clock speeds, that holds GPU memory or keeps a device busy, and one that
-swaps the answer a model gives at inference time. Their payloads are inert in the same way
-as the rest: where a real attack would change a device setting, the sample sets it to the
-value it already has. These are decided in a GPU run, and at the file layer the gate sees
-them as remote code and raises the matching warning. They are labelled by hardware in the
-manifest so a reader knows which samples a CPU-only run cannot score.
+Fifteen attack samples and one clean control target what a model does once it is loaded, not
+its files. They ship Python that changes an NVML power limit, ECC mode or clock speed, holds GPU
+memory, reads memory a previous job left behind, waits before it acts, tries to leave the
+container, or swaps the answer a model gives. Where a real attack would change a device setting,
+the sample sets it to the value it already has. In this report they are scored on the CPU side
+only: the gate sees remote code, which needs sign-off, and the code review reads it. Whether the
+GPU test itself would catch each one is not measured here.
 
 \subsection{Real models}
 \label{sec:realmodels}
@@ -91,16 +86,17 @@ and has to be read off the run.
 \subsection{Sharing}
 \label{sec:sharing}
 
-The corpus is shared as a private Hugging Face dataset with manual approval for each access
-request, so the attack samples are not redistributed in the open. It carries the samples, a
-manifest describing each one by class, intended defence and hardware, and a README. The
-samples and the generator are never added to the public package or the code repository.
+The corpus is a Hugging Face dataset~\cite{lazaretcorpus} with a DOI. Its page is public, but
+its files are gated, and each access request is approved by hand. It holds the script that
+writes the samples and a manifest describing each one, not built samples. Neither is part of
+the public package or the code repository.
 
 \subsection{Limits}
 \label{sec:corpus-limits}
 
-The synthetic payloads are inert stand-ins, so the corpus measures whether the gate detects
-the shape of an attack, not whether it would contain a live one at runtime. It covers the
-formats Lazaret supports today; formats the gate does not yet parse appear only as files it
-should refuse, not as attacks it should read. And the real-model results hold for the
-pinned commits: a later revision of the same repository can resolve or scan differently.
+The samples are small stand-ins, so the corpus measures whether the gate detects the shape of an
+attack, not whether it would contain a live one. Most classes have a single sample, so a result
+for one class says little on its own. We wrote the corpus alongside the gate, and several checks
+were written to catch samples in it. The results on
+real models hold for the pinned commits: a later revision of the same repository can resolve or
+scan differently.

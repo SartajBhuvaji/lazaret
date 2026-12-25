@@ -29,7 +29,15 @@ reads each \texttt{.py} file as text and names code that loads native kernels (H
 repositories, compiled extensions, Triton, ctypes); a \texttt{get\_kernel} call without a
 pinned revision fails, and compiled kernel files fail outright. A \texttt{.py} file that
 \texttt{auto\_map} does not name is labelled as one transformers does not import on its
-own, such as a serving engine's tool-call parser.
+own, such as a serving engine's tool-call parser. The same check reports classes that
+sentence-transformers would import by a dotted path in a config, such as an activation
+function, a tokenizer class or a routed module, unless they are common PyTorch activations or
+the library's own classes. Some versions of the library load such a path without
+\texttt{trust\_remote\_code}.
+\item \textbf{Promoted text}. The configs and the model card are promoted as they are, so text
+hidden in them reaches whoever uses the model. An unknown key in \texttt{config.json} that
+holds free text, any very long config text, and a model card command that downloads a script
+and runs it are warnings.
 \item \textbf{Base models}. Each base the card names is pinned to a commit and trusted only
 if the policy lists its owner or the repository itself, judged on the repository the Hub
 returns so a redirect does not count. An untrusted base is recorded and never compared
@@ -38,13 +46,16 @@ card leaves the base out, the configuration may name it.
 \end{itemize}
 
 \paragraph{Code review.} When a repository has Python, resolve sends its text at the pinned
-commit to a configured language model for a security review that must answer with a JSON
+commit, with the model card when both fit, to a configured language model for a security review that must answer with a JSON
 verdict matching a fixed schema. The review can only make things worse: a malicious verdict
 fails the run and a suspicious one is a warning, while a benign verdict changes nothing and
 the code still needs a person's sign-off. The code under review may address the reviewer;
 the prompt treats it as data, and such text counts as suspicious. A review that cannot run
 (no model or key, an API error, a refusal, unparseable output) fails the check. The source
-of a private or gated model is not sent unless the configuration allows it.
+of a private or gated model is not sent unless the configuration allows it. The verdict is
+not fully repeatable: the same sample can be judged suspicious in one run and malicious in the
+next. Both verdicts hold the model, and a person has to
+approve the code either way.
 
 Figure~\ref{fig:codereview} shows why the review is worth having. The attack sample names
 \texttt{modeling\_bench.py} in \texttt{auto\_map}, so \texttt{transformers} would import it

@@ -57,7 +57,7 @@ promotes, and nothing reaches the trusted bucket without passing.
 \paragraph{Safe formats and loader safeguards.} Safetensors~\cite{safetensors} removes code
 from the weights, and \texttt{weights\_only} loading in PyTorch and \texttt{safe\_mode} in
 Keras restrict what a load can do. Both are good defaults, and Lazaret promotes only
-safetensors and canonical GGUF. But a safe weight format says nothing about the chat
+safetensors, canonical GGUF and, where the policy allows it, ONNX. But a safe weight format says nothing about the chat
 template, the tokenizer or the Python in the repository, and loader safeguards run in the
 same process that serves the model, where a bypass~\cite{jfrogkeras} is a compromise.
 Lazaret does the conversion in a sandbox, checks the bytes before and after, and never

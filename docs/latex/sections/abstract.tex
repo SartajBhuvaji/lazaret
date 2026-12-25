@@ -6,9 +6,13 @@ a model to a commit, downloads it into a sandbox, scans it with several tools, c
 chat template, rebuilds the weights into a canonical form, tests the model on a GPU, and
 then signs and promotes only the exact set of files it checked. An unsupported format, a
 scanner that cannot finish, or a missing credential refuses the model rather than letting it
-through. We evaluate the gate on a corpus of 46 inert attack samples across ten classes, 11
-clean controls, and 27 pinned public models. In its current release it holds all 46 attacks
-while promoting none and passes all 11 clean controls; the run on real models exposed two
-false-positive patterns, which we traced to specific model shapes and fixed. Lazaret is open
-source and published on PyPI as \texttt{lazaret-ml}.
+through. We evaluate the gate on a corpus of 97 synthetic attack samples in 49 classes, 20
+clean controls, and 27 pinned public models. Version 0.114.12 stops 90 of the 97 attacks with
+the defence each was written to trigger. The other seven are in formats it does not support or
+the policy did not allow, so they are refused, but not because of what they hide. No clean control raises a false alarm.
+Of the 27 real models, 16 need no sign-off, six need one, and five are refused; none is
+blocked by a finding. We wrote the corpus alongside the gate and used some of these models to
+tune the checks, so the numbers show that the defences work as designed, not how they
+fare against attacks nobody has seen. Lazaret is open source and published on PyPI as
+\texttt{lazaret-ml}.
 \end{abstract}
