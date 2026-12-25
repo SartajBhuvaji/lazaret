@@ -25,6 +25,8 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -34,6 +36,7 @@ from lazaret_ml import run_log
 from lazaret_ml.checkpoints import CheckpointError, Checkpoints
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import HubClient, HubError, resolve_url
+from lazaret_ml.notes import note
 from lazaret_ml.paths import linked_part
 from lazaret_ml.runs import (
     Check,
@@ -252,6 +255,7 @@ def fetch_files(
         found.append((name, outcome))
 
     # 1. The sandbox, proved before any untrusted byte arrives.
+    note("starting the sandbox")
     try:
         description = sandbox.describe()
         selftest = sandbox.run_task({"task": "selftest"}, quarantine, egress=True)
@@ -299,6 +303,7 @@ def fetch_files(
         return found
 
     # 3. Download in the sandbox; small gated files as bytes on the host.
+    note(_received(quarantine / dest, sum(f.size for f in wanted)))
     errors: list[str] = []
     proxy_log: list[dict[str, Any]] = []
     activity = _Outcome(Status.PASSED, "nothing ran in the sandbox: no files to fetch")
@@ -385,6 +390,7 @@ def fetch_files(
         record("download", _Outcome(Status.PASSED, detail))
 
     # 4. Checked again on the host, whatever the sandbox said.
+    note("checking every file's hash")
     record("hashes", _check_hashes(wanted, quarantine / dest))
     record("files", _check_files(expected, quarantine))
     record("egress", _check_egress(proxy_log))
@@ -392,6 +398,23 @@ def fetch_files(
     if checkpoints and all(item.status is Status.PASSED for _, item in found):
         checkpoints.clear()
     return found
+
+
+def _received(folder: Path, total: int) -> Callable[[], str]:
+    """How much of the download has reached this machine. A remote sandbox fetches it all
+    first, so nothing shows here until it is copied back."""
+
+    def text() -> str:
+        found = 0
+        for root, _, names in os.walk(folder):
+            for name in names:
+                with suppress(OSError):
+                    found += os.lstat(os.path.join(root, name)).st_size
+        if not found:
+            return f"downloading {_size(total)}"
+        return f"downloading, {_size(min(found, total))} of {_size(total)}"
+
+    return text
 
 
 def stopped_reason(outcomes: list[tuple[str, _Outcome]]) -> str:

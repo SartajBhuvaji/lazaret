@@ -61,6 +61,7 @@ from typing import Any
 from lazaret_ml import findings as identities
 from lazaret_ml import run_log
 from lazaret_ml.config import Config
+from lazaret_ml.notes import note
 from lazaret_ml.runs import Fact, PinnedFile, Reason, RunState, Status, TensorCoverage
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.sandbox.monitor import MonitorReport, Programs, blind_reason, findings, summary
@@ -289,6 +290,7 @@ def run_scan(
     try:
         # 2. Derive expected value coverage independently in the header worker: tensors to
         # check, tensors to skip, and how many of the skipped are block scales.
+        note("file headers")
         expected: dict[str, tuple[int, int, int]] = {}
         metadata: dict[str, object] = {}
         record(
@@ -312,6 +314,7 @@ def run_scan(
                 files, sandbox, quarantine, activity, results[HEADERS], config.scan.modelopt
             ),
         )
+        note("weight values")
         record(
             TENSOR_ANOMALIES,
             _anomalies(
@@ -330,7 +333,8 @@ def run_scan(
         timeout = max(60, config.sandbox.timeout_minutes * 60 - 60)
         if config.scan.detonate_pickles:
             record(DETONATION, _detonate(files, sandbox, quarantine, config.scan.detonate_seconds))
-        for scanner in SCANNERS:
+        for number, scanner in enumerate(SCANNERS, 1):
+            note(f"{scanner.name}, scanner {number} of {len(SCANNERS)}")
             report = _run_scanner(scanner, files, sandbox, quarantine, timeout, activity)
             if report is None:
                 record(
