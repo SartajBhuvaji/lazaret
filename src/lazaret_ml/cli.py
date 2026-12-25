@@ -24,7 +24,7 @@ from typing import Annotated, Any, Literal, NoReturn, cast
 
 import typer
 
-from lazaret_ml import __version__, decisions, guidance, run_log
+from lazaret_ml import __version__, decisions, guidance, overview, run_log
 from lazaret_ml import findings as identities
 from lazaret_ml.checkpoints import Checkpoints
 from lazaret_ml.config import (
@@ -37,6 +37,7 @@ from lazaret_ml.config import (
     load_settings,
 )
 from lazaret_ml.decisions import DecisionError
+from lazaret_ml.gpu.rental import Quote, RentalWaits
 from lazaret_ml.hub.client import HttpHubClient, HubClient
 from lazaret_ml.hub.source import SourceError, parse_model_ref
 from lazaret_ml.progress import STATUS_COLORS, Progress
@@ -118,6 +119,14 @@ RevisionOption = Annotated[
     str | None, typer.Option(help="Branch, tag or commit. Defaults to main.")
 ]
 JsonOption = Annotated[bool, typer.Option("--json", help="Print JSON instead of text.")]
+YesOption = Annotated[
+    bool,
+    typer.Option(
+        "--yes",
+        "-y",
+        help="Rent the GPU machine without asking. gpu_test.max_cost_usd still applies.",
+    ),
+]
 
 
 @dataclass(frozen=True)
@@ -267,7 +276,10 @@ def _preview(
 @app.command(rich_help_panel=START)
 def request(
     ctx: typer.Context,
-    model: ModelArgument,
+    model: Annotated[
+        str | None,
+        typer.Argument(help="Hugging Face model URL or owner/name. Asked for if left out."),
+    ] = None,
     revision: RevisionOption = None,
     testing: Annotated[
         bool,
@@ -286,13 +298,22 @@ def request(
         ),
     ] = None,
     strict: StrictOption = False,
+    yes: YesOption = False,
     json_out: JsonOption = False,
 ) -> None:
     """Start a run for a model.
 
+    Shows what the run will use and where the result goes, and asks before it rents a GPU
+    machine. Without a terminal to ask on, the GPU test waits unless --yes is given.
+
     Exits 1 if the run failed, stopped or was rejected, 0 otherwise; with --strict, 0
     only if it is promotable or promoted."""
     settings = _settings(ctx, json_out)
+    asks = not json_out and _interactive()
+    if model is None:
+        if not asks:
+            _fail("name a model: `lazaret request owner/name`", json_out)
+        model = str(typer.prompt("Model (owner/name or Hugging Face URL)", err=True)).strip()
     try:
         ref = parse_model_ref(model, revision)
         run = new_run(
@@ -311,6 +332,7 @@ def request(
         _fail(str(exc), json_out)
 
     progress = Progress(len(STEP_IDS), shown=not json_out)
+    renter = _Renter(yes=yes, asks=asks, progress=progress)
     if not json_out:
         ref_id = guidance.short_id(run.run_id)
         typer.echo(f"Run {run.run_id} for {ref.repo_id} @ {ref.revision}", err=True)
@@ -330,6 +352,8 @@ def request(
         _log_step(run, "resolve")
         identities.assign_all(run, quarantine, settings.config)
         store.save(run)
+        if run.stopped is None and run.source.commit is not None and not json_out:
+            _show_overview(run, settings, hub, renter)
         sandbox = _sandbox(settings)
         checkpoints = (
             Checkpoints(store.root / ".checkpoints", checkpoint_mib * 1024**2)
@@ -357,7 +381,7 @@ def request(
             # The CPU sandbox is done: close it (a remote machine is destroyed) before the
             # GPU test and promotion, which do not use it.
             lambda: _close_sandbox(sandbox),
-            lambda: run_gpu_test(run, settings.config, settings.secrets, quarantine, store.root),
+            lambda: renter.test(run, settings, quarantine, store.root),
             lambda: run_promote(
                 run,
                 settings.config,
@@ -398,12 +422,86 @@ def request(
             close()
         _close_sandbox(sandbox)
 
+    renter.explain()
     if not json_out:
-        typer.echo("", err=True)
+        typer.echo(f"Took {progress.elapsed()}\n", err=True)
     found = _report(ctx, run, settings, json_out)
     if not json_out and settings.config.sandbox.provider == "local":
         typer.echo(LOCAL_SANDBOX_NOTE, err=True)
     _exit_for(found, strict)
+
+
+def _interactive() -> bool:
+    """Whether there is a person to ask. Tests replace this."""
+    return sys.stdin.isatty() and sys.stderr.isatty()
+
+
+class _Renter:
+    """Runs the GPU test, with a person's yes to the machine it rents. One yes, given when
+    the run starts, covers any machine that costs no more; a dearer one is asked again."""
+
+    def __init__(self, *, yes: bool, asks: bool, progress: Progress) -> None:
+        self.yes = yes
+        self.asks = asks
+        self.progress = progress
+        self.agreed: Quote | None = None
+        self.declined = False
+        self.waiting: str | None = None
+
+    def ask(self, found: Quote) -> bool:
+        """Ask about a machine already shown. False without a yes."""
+        if self.yes:
+            return True
+        if not self.asks:
+            return False
+        if typer.confirm(f"Rent {found.machine} for the GPU test?", default=False, err=True):
+            self.agreed = found
+            return True
+        self.declined = True
+        return False
+
+    def approve(self, found: Quote) -> bool:
+        if self.declined:
+            return False
+        if self.agreed is not None and self.agreed.covers(found):
+            return True
+        if not (self.yes or self.asks):
+            return False
+        with self.progress.paused():
+            if self.progress.shown:
+                typer.echo(f"GPU test: {overview.describe(found)}", err=True)
+                typer.echo(f"  {overview.price(found)}", err=True)
+            return self.ask(found)
+
+    def test(self, run: RunState, settings: Settings, quarantine: Path, runs: Path) -> None:
+        try:
+            run_gpu_test(
+                run, settings.config, settings.secrets, quarantine, runs, approve=self.approve
+            )
+        except RentalWaits as exc:
+            if self.declined:
+                self.waiting = "you chose not to rent a machine"
+            elif not (self.yes or self.asks or self.agreed):
+                self.waiting = f"{exc}; there is no terminal to ask on, so add --yes to rent one"
+            else:
+                self.waiting = str(exc)
+
+    def explain(self) -> None:
+        if self.waiting is not None:
+            line = f"The GPU test is waiting: {_printable(self.waiting)}"
+            typer.secho(line, fg=typer.colors.YELLOW, err=True)
+
+
+def _show_overview(run: RunState, settings: Settings, hub: HubClient, renter: _Renter) -> None:
+    """The model, the machines, their price and the destination, then the one question."""
+    offers = overview.machine_sizes(settings)
+    gpu = overview.gpu_plan(run, settings, hub, overview.reuse(offers))
+    typer.echo("", err=True)
+    for label, value in overview.rows(run, settings, gpu, offers):
+        typer.echo(f"  {label:<12} {_printable(value)}", err=True)
+    typer.echo("", err=True)
+    if gpu.quote is not None:
+        renter.ask(gpu.quote)
 
 
 def _log_step(run: RunState, name: StepId) -> None:
@@ -417,12 +515,14 @@ def _log_step(run: RunState, name: StepId) -> None:
 def gpu_test(
     ctx: typer.Context,
     run_id: RunArgument,
+    yes: YesOption = False,
     json_out: JsonOption = False,
 ) -> None:
     """Run (or run again) step 6, the GPU test, for a run whose rebuild has passed.
 
-    This rents a GPU machine when gpu_test.provider is a cloud provider, and destroys it
-    afterwards."""
+    When gpu_test.provider is a cloud provider, this shows the GPU machine and its price,
+    asks, rents it and destroys it afterwards. Exits 4 if nothing was rented; without a
+    terminal to ask on, that needs --yes."""
     settings = _settings(ctx, json_out)
     if settings.config.gpu_test.provider == "none":
         _fail("set gpu_test.provider in lazaret.yaml first", json_out)
@@ -444,13 +544,17 @@ def gpu_test(
     ctx.with_resource(run_log.capture(run_dir, ctx.obj.verbose, settings.secrets, "gpu-test"))
     try:
         progress = Progress(1, shown=not json_out)
+        renter = _Renter(yes=yes, asks=not json_out and _interactive(), progress=progress)
         with progress.step("gpu-test", lambda: run.step("gpu-test")), run_log.phase("gpu-test"):
-            run_gpu_test(run, settings.config, settings.secrets, run_dir / "quarantine", store.root)
+            renter.test(run, settings, run_dir / "quarantine", store.root)
         _log_step(run, "gpu-test")
         identities.assign_all(run, run_dir / "quarantine", settings.config)
     finally:
         store.save(run)
+    renter.explain()
     _report(ctx, run, settings, json_out)
+    if renter.waiting is not None:
+        raise typer.Exit(EXIT_WAITING)
 
 
 def _sandbox_runs(settings: Settings) -> Path:

@@ -9,6 +9,7 @@ from typing import Any
 from lazaret_ml.config import Config, Settings
 from lazaret_ml.guidance import setup_warnings, size
 from lazaret_ml.hub.client import HubClient
+from lazaret_ml.overview import destination, gpu_plan, price
 from lazaret_ml.runs import RunState, Status
 from lazaret_ml.steps.download import GB, files_to_download, size_refusal
 from lazaret_ml.steps.resolve import resolve_metadata
@@ -70,6 +71,7 @@ def preview(run: RunState, settings: Settings, hub: HubClient, *, plan: bool) ->
                 download_limit_bytes=int(config.download.max_total_gb * GB),
                 required_local_bytes=ceil(total * config.download.disk_factor),
                 files_to_download=len(wanted),
+                destination=destination(run, config),
                 unscanned_files=[f.path for f in skipped],
                 files=[
                     {
@@ -85,6 +87,19 @@ def preview(run: RunState, settings: Settings, hub: HubClient, *, plan: bool) ->
                     for f in run.files
                 ],
             )
+            if config.gpu_test.provider != "none":
+                gpu = gpu_plan(run, settings, hub)
+                found = gpu.quote
+                report["gpu_test"] = {
+                    "detail": gpu.detail,
+                    "machine": found.machine if found else None,
+                    "region": found.region if found else None,
+                    "gpus": found.config.gpus if found else None,
+                    "needs_gb": round(found.need_gib, 1) if found else None,
+                    "hourly_usd": found.hourly if found else None,
+                    "max_usd": round(found.cost, 2) if found and found.cost else None,
+                    "price": price(found) if found else None,
+                }
     report["blocked"] = any(c["status"] == Status.FAILED.value for c in checks)
     return report
 
@@ -111,8 +126,14 @@ def render(report: dict[str, Any]) -> str:
             ("Disk needed", size(report["required_local_bytes"])),
             ("Not scanned", f"{len(report['unscanned_files'])} left-out files"),
         ]
-    if "gpu_provider" in report:
+    if gpu := report.get("gpu_test"):
+        rows.append(("GPU test", gpu["detail"]))
+        if gpu["price"]:
+            rows.append(("", f"needs about {gpu['needs_gb']:.0f} GB; {gpu['price']}"))
+    elif "gpu_provider" in report:
         rows.append(("GPU test", report["gpu_provider"]))
+    if "destination" in report:
+        rows.append(("Stored at", report["destination"]))
     lines = [f"{label:<13} {value}" for label, value in rows]
     lines += ["", "Checks"]
     lines += [f"  {c['status']:<8} {c['name']:<16} {c['detail']}" for c in report["checks"]]
