@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.118.0] - 2026-12-25
+
 ### Added
 
 - The web UI shows the plan before a run starts: the model, the machines, their price and where the result is stored. Renting the GPU machine is a separate tick box.
