@@ -50,7 +50,7 @@
       <input id="model" name="model" placeholder="owner/model or a Hugging Face URL" autocomplete="off" spellcheck="false" required>
       <label for="revision" class="hidden-label">Revision (optional)</label>
       <input id="revision" name="revision" class="revision" placeholder="main" autocomplete="off" spellcheck="false">
-      <button type="submit" class="primary">Start checks</button>
+      <button type="submit" class="primary" id="show-plan">Show plan</button>
     </form>
   </div>
   <div class="sea">
@@ -65,6 +65,11 @@
 <main id="main" class="main"></main>
 <footer class="foot" id="foot"></footer>
 <div id="flash" class="flash" role="status" hidden></div>
+<dialog id="plan-dialog" class="dialog plan" aria-labelledby="plan-title">
+  <h2 id="plan-title">Start this run?</h2>
+  <div id="plan-body"></div>
+  <div class="actions"><button type="button" id="plan-cancel">Cancel</button><button type="button" id="plan-start" class="primary">Start run</button></div>
+</dialog>
 <dialog id="reject-dialog" class="dialog" aria-labelledby="reject-title">
   <h2 id="reject-title">Reject this model?</h2>
   <p>This run can never be promoted afterwards, and a rejection can't be undone.</p>

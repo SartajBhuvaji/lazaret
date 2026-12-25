@@ -35,6 +35,8 @@ const view = {
   filter: 0, search: "", shown: PAGE,
   // What the person has done to the page, kept across redraws and dropped with the run.
   ticks: new Set(), reason: "", open: new Set(),
+  auto: true,  // showing the step that needs attention, until the person picks one
+  follow: null,  // the request started here, to open its run once it has one
 };
 
 // Building elements. Text goes in with textContent only.
@@ -174,11 +176,11 @@ function route() {
   const match = location.hash.match(/^#run\/([\w-]+?)(?:\/([a-z-]+))?$/);
   const runId = match ? match[1] : null;
   if (runId !== view.runId) {
-    Object.assign(view, { step: null, tab: "checks", data: null, ticks: new Set(), reason: "", open: new Set() });
+    Object.assign(view, { step: null, auto: true, tab: "checks", data: null, ticks: new Set(), reason: "", open: new Set() });
     clear($("passage"));
     window.scrollTo(0, 0);
   }
-  if (match && ABOUT[match[2]]) { view.step = match[2]; view.tab = "checks"; }
+  if (match && ABOUT[match[2]]) { view.step = match[2]; view.auto = false; view.tab = "checks"; }
   view.seen = null;
   view.hero = null;
   view.runId = runId;
@@ -232,6 +234,9 @@ function redraw(draw) {
 
 // The run list.
 function showList(data) {
+  const mine = view.follow && data.requests.find((r) => r.id === view.follow);
+  if (mine?.run_id) { view.follow = null; location.hash = `#run/${mine.run_id}`; return; }
+  if (mine && !mine.running) view.follow = null;
   const key = JSON.stringify([data, Math.floor(Date.now() / 60000)]);
   if (key === view.seen) return;
   view.seen = key;
@@ -277,8 +282,9 @@ function renderList(data) {
         el("span", { class: `tag ${r.running ? "running" : "failed"}`, text: r.running ? "Running" : "Did not start" }))))));
   }
   if (!data.runs.length) {
-    main.append(el("div", { class: "empty" }, "No runs yet. To see what a run would download before starting one:",
-      commandLine("lazaret plan Qwen/Qwen2.5-0.5B-Instruct")));
+    main.append(data.approver
+      ? el("div", { class: "empty", text: "No runs yet. Name a model above to see its plan. Nothing starts until you say so." })
+      : el("div", { class: "empty" }, "No runs yet. To see what a run would use:", commandLine("lazaret plan Qwen/Qwen2.5-0.5B-Instruct")));
     return;
   }
   const inFilter = (run, states) => !states || states.includes(run.state) || (!!run.error && states.includes("failed"));
@@ -320,11 +326,13 @@ const STEP_ORDER = ["resolve", "download", "scan", "template", "weight-diff", "r
 function showRun(data) {
   view.data = data;
   const steps = Object.fromEntries(data.steps.map((s) => [s.id, s]));
-  if (!view.step) view.step = pickStep(data.step_order.map((id) => steps[id]), data);
+  if (!view.step || view.auto) view.step = pickStep(data.step_order.map((id) => steps[id]), data);
   $("request-form").hidden = true;
   $("who").textContent = whoText(data);
   document.title = `${(STATES[data.state] || [data.state])[0]}: ${data.source.repo_id} · Lazaret`;
-  const key = JSON.stringify({ ...data, now: null });
+  tick();
+  // The note changes every few seconds. It is written in place, so the page stays put.
+  const key = JSON.stringify({ ...data, now: null, activity: data.activity && { ...data.activity, note: null } });
   if (key === view.seen) return;
   view.seen = key;
   // Ticks for warnings that changed or went away must not carry over to a new decision.
@@ -350,7 +358,7 @@ function pickStep(steps, data) {
 function renderHero(data) {
   const repo = data.source.repo_id, cut = repo.lastIndexOf("/");
   const times = data.activity?.alive
-    ? el("span", {}, "Running for ", el("span", { id: "clock", role: "timer" }))
+    ? [el("span", {}, "This step ", el("span", { id: "step-clock", role: "timer" })), el("span", {}, "Total ", el("span", { id: "clock", role: "timer" }))]
     : el("span", { text: `Last change ${ago(data.updated_at)}` });
   clear($("hero")).append(
     el("div", { class: "crumb" }, el("a", { href: "#", text: "All runs" }), ` / ${repo.slice(0, cut)}`),
@@ -359,13 +367,18 @@ function renderHero(data) {
     el("div", { class: "facts" },
       el("span", {}, "Commit ", el("span", { class: "mono", title: data.source.commit, text: short(data.source.commit) })),
       el("span", {}, "Run ", el("span", { class: "mono", text: data.run_id.slice(-8), title: data.run_id })),
-      el("span", { text: `Started ${ago(data.created_at)}` }), times));
+      el("span", { text: `Started ${ago(data.created_at)}` }), times),
+    data.activity?.alive ? el("p", { id: "doing", class: "doing", "aria-live": "off" }) : "");
   tick();
 }
 
 function tick() {
   const clock = $("clock");
-  if (clock && view.data?.created_at) clock.textContent = duration((Date.now() - Date.parse(view.data.created_at)) / 1000);
+  const since = (iso) => duration((Date.now() - Date.parse(iso)) / 1000);
+  if (clock && view.data?.created_at) clock.textContent = since(view.data.created_at);
+  const activity = view.data?.activity;
+  if ($("step-clock") && activity) $("step-clock").textContent = since(activity.started_at);
+  if ($("doing") && activity) $("doing").textContent = activity.note ? `Now: ${activity.note}` : "";
 }
 setInterval(tick, 1000);
 
@@ -416,6 +429,7 @@ function renderTrack(data, steps) {
 
 function openStep(id, check) {
   view.step = id;
+  view.auto = false;
   view.tab = "checks";
   const data = view.data, steps = Object.fromEntries(data.steps.map((s) => [s.id, s]));
   history.replaceState(null, "", `#run/${data.run_id}/${id}`);
@@ -798,21 +812,65 @@ function whoText(data) {
     : `Deciding as ${data.approver} (single operator: the name is not checked)`;
 }
 
-// Starting a run.
+// Starting a run: show what it would use and cost, and start it on a yes.
 $("request-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const model = $("model").value.trim();
+  const model = $("model").value.trim(), revision = $("revision").value.trim();
   if (!model) { flash("Name a model as owner/name, or paste its Hugging Face URL."); $("model").focus(); return; }
+  const button = $("show-plan");
+  button.disabled = true;
+  button.textContent = "Reading the model...";
   try {
-    const started = await api("/api/requests", { model, revision: $("revision").value.trim() });
-    $("model").value = "";
-    $("revision").value = "";
-    flash(`Started checking ${started.model}.`, true);
-    route();
+    askStart(await api("/api/plan", { model, revision }), { model, revision });
   } catch (error) {
     flash(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Show plan";
   }
 });
+
+function askStart(plan, asked) {
+  const gpu = plan.gpu_test;
+  const rows = [
+    ["Model", plan.model], ["Commit", short(plan.commit)],
+    plan.download_bytes === undefined ? null : ["Download", `${size(plan.download_bytes)} in ${many(plan.files_to_download, "file")}`],
+    plan.checks_on ? ["Checks on", plan.checks_on] : null,
+    gpu ? ["GPU test", gpu.detail + (gpu.price ? `. ${gpu.price}` : "")] : ["GPU test", "waits: gpu_test.provider is not set"],
+    plan.review_model && plan.python_files ? ["Code review", plan.review_model] : null,
+    plan.destination ? ["Stored at", plan.destination] : null,
+  ].filter(Boolean);
+  const problems = plan.checks.filter((c) => c.status === "failed"), warnings = plan.checks.filter((c) => c.status === "warning");
+  const notes = (found, cls) => (found.length ? el("ul", { class: `plan-notes ${cls}` }, found.map((c) => el("li", {}, el("strong", { text: `${c.name}: ` }), c.detail))) : null);
+  const rent = gpu?.machine ? el("input", { type: "checkbox", id: "plan-rent" }) : null;
+  $("plan-title").textContent = plan.blocked ? "This model would be refused" : "Start this run?";
+  clear($("plan-body")).append(...[
+    el("table", { class: "kv" }, el("tbody", {}, rows.map(([k, v]) => el("tr", {}, el("th", { scope: "row", text: k }), el("td", { text: v }))))),
+    notes(problems, "failed"), notes(warnings, "warning"),
+    rent && !plan.blocked ? el("label", { class: "rent" }, rent, el("span", {}, `Also rent ${gpu.machine} for the GPU test`,
+      el("span", { class: "sub", text: "Without this the other checks run, and the GPU test waits. The model can't be promoted until it has run." }))) : null,
+  ].filter(Boolean));
+  const dialog = $("plan-dialog"), start = $("plan-start");
+  start.hidden = plan.blocked;
+  start.disabled = false;
+  $("plan-cancel").textContent = plan.blocked ? "Close" : "Cancel";
+  $("plan-cancel").onclick = () => dialog.close();
+  start.onclick = async () => {
+    start.disabled = true;  // one click, one run
+    try {
+      const started = await api("/api/requests", { ...asked, rent_gpu: !!rent?.checked });
+      view.follow = started.id;
+      $("model").value = "";
+      $("revision").value = "";
+      flash(`Started checking ${started.model}.`, true);
+      route();
+    } catch (error) {
+      flash(error.message);
+    }
+    dialog.close();
+  };
+  dialog.showModal();
+}
 
 window.addEventListener("hashchange", route);
 route();

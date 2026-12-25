@@ -10,6 +10,8 @@ are the CLI's. It is a single-operator tool on this machine:
 - Every POST needs the token the server made at start (sent in a header the page reads
   from itself), a JSON body, and a matching Origin, so other sites cannot act through
   the browser.
+- A run starts only after the page has shown its plan, and it rents a GPU machine only
+  when the person ticked that too.
 - Pages carry a strict Content-Security-Policy, cannot be framed, and the page script
   only ever puts run data into the page as text: model names, file names, check details
   and chat templates come from the Hub and are untrusted.
@@ -40,10 +42,21 @@ from typing import Any
 
 from lazaret_ml import decisions, guidance, run_log, run_report
 from lazaret_ml.approver_keys import KEY_ENV
-from lazaret_ml.config import Settings
+from lazaret_ml.config import ConfigError, Settings, load_settings
 from lazaret_ml.gpu import agent_probe, device_evidence
-from lazaret_ml.hub.source import SourceError, parse_model_ref
-from lazaret_ml.runs import RUN_FILE, Mode, RunState, RunStateError, RunStore, Status, Step
+from lazaret_ml.hub.client import HttpHubClient, HubClient
+from lazaret_ml.hub.source import ModelRef, SourceError, parse_model_ref
+from lazaret_ml.preflight import preview
+from lazaret_ml.runs import (
+    RUN_FILE,
+    Mode,
+    RunState,
+    RunStateError,
+    RunStore,
+    Status,
+    Step,
+    new_run,
+)
 from lazaret_ml.steps.template_check import BASE_DIR
 
 TOKEN_HEADER = "X-Lazaret-Token"  # noqa: S105 - a header name, not a secret
@@ -147,6 +160,10 @@ class Request:
 Spawner = Callable[[list[str], Path], "subprocess.Popen[bytes]"]
 
 
+def hub_client(settings: Settings) -> HubClient:
+    return HttpHubClient(token=settings.secrets.get("HF_TOKEN"))
+
+
 def spawn(command: list[str], log: Path) -> subprocess.Popen[bytes]:
     """Start a command with its stderr in ``log``, its output beside it, and no shell."""
     with log.open("ab") as handle, log.with_suffix(OUTPUT_SUFFIX).open("wb") as output:
@@ -165,6 +182,7 @@ class UiApp:
     approver: str | None
     token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     spawner: Spawner = spawn
+    hub: Callable[[Settings], HubClient] = hub_client
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
     program: str = "lazaret"  # how the commands the page suggests start
     requests: list[Request] = field(default_factory=list)
@@ -283,7 +301,8 @@ class UiApp:
 
     # Acting
 
-    def request(self, body: dict[str, Any]) -> dict[str, Any]:
+    def _named(self, body: dict[str, Any]) -> tuple[ModelRef, str | None]:
+        """The model a person who may start runs asked about."""
         if not self.approver:
             raise UiError(
                 HTTPStatus.FORBIDDEN,
@@ -292,9 +311,34 @@ class UiApp:
         model = str(body.get("model") or "").strip()
         revision = str(body.get("revision") or "").strip() or None
         try:
-            ref = parse_model_ref(model, revision)
+            return parse_model_ref(model, revision), revision
         except SourceError as exc:
             raise UiError(HTTPStatus.BAD_REQUEST, str(exc)) from exc
+
+    def plan(self, body: dict[str, Any]) -> dict[str, Any]:
+        """What a run would use and cost. Reads the Hub and price lists; rents nothing."""
+        ref, _ = self._named(body)
+        try:
+            # Read again: the run will be a new process that reads the files as they are now.
+            settings = load_settings(self.config_path, self.env_file)
+        except ConfigError as exc:
+            raise UiError(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc)) from exc
+        hub = self.hub(settings)
+        try:
+            report = preview(new_run(ref, Mode.NORMAL), settings, hub, plan=True)
+        finally:
+            close = getattr(hub, "close", None)
+            if close is not None:
+                close()
+        if not self.store().keyed:
+            report["checks"].append(
+                {"name": "setup", "status": "warning", "detail": guidance.NO_STATE_KEY}
+            )
+        report["review_model"] = settings.config.review_model
+        return report
+
+    def request(self, body: dict[str, Any]) -> dict[str, Any]:
+        ref, revision = self._named(body)
         store = self.store()
         logs = store.root / "ui-requests"
         logs.mkdir(parents=True, exist_ok=True)
@@ -311,8 +355,9 @@ class UiApp:
             "--revision",
             ref.revision,
             "--json",
-            "--yes",  # starting a run from the page is the yes; max_cost_usd still holds
         ]
+        if body.get("rent_gpu") is True:
+            command.append("--yes")  # without it the GPU test waits; max_cost_usd still holds
         with self.lock:
             number = len(self.requests) + 1
             log = logs / f"{self.now():%Y%m%dT%H%M%SZ}-{number}.log"
@@ -372,7 +417,10 @@ def state(
     """A short state for the run and a headline that says where it is and why. ``busy`` is
     from run_log.activity."""
     if busy:
-        name = STEP_NAMES.get(busy["step"], busy["step"]).lower()
+        name = {**STEP_NAMES, "sandbox-close": "Closing the sandbox"}.get(
+            busy["step"], busy["step"]
+        )
+        name = name if name.startswith("GPU") else name.lower()
         if busy["alive"]:
             return "running", f"Running: {name}"
         return "interrupted", f"Interrupted: the command stopped during {name}"
@@ -600,7 +648,9 @@ class Handler(BaseHTTPRequestHandler):
             body = self._checked_body()
             path = self.path.split("?", 1)[0]
             match = re.fullmatch(r"/api/runs/([^/]+)/(approve|reject)", path)
-            if path == "/api/requests":
+            if path == "/api/plan":
+                self._json(HTTPStatus.OK, self.app.plan(body))
+            elif path == "/api/requests":
                 self._json(HTTPStatus.ACCEPTED, self.app.request(body))
             elif match:
                 self._json(HTTPStatus.OK, self.app.decide(match[1], match[2], body))

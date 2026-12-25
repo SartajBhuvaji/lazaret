@@ -5,6 +5,16 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The web UI shows the plan before a run starts: the model, the machines, their price and where the result is stored. Renting the GPU machine is a separate tick box.
+- The web UI shows what the running step is doing, with its own time and the total time. It opens a new run by itself.
+- `lazaret plan`, `lazaret request` and the web UI warn when a DigitalOcean token or Spaces key the config needs is not set.
+
+### Changed
+
+- A run started from the web UI no longer rents a GPU machine unless you ticked it. The GPU test waits instead.
+
 ## [0.117.0] - 2026-12-25
 
 ### Added

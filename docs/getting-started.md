@@ -174,13 +174,16 @@ You can delete the checkpoint directory when no downloads are running.
 ## Web UI
 
 `lazaret ui --by you@example.com` serves a page at http://127.0.0.1:8321/ to follow runs,
-start new ones from a Hugging Face URL, read each step's checks, see a changed chat
+start new ones from a Hugging Face URL, read each step's checks as they come in, see a changed chat
 template side by side with the base model's, and approve the warnings you tick or reject
 the run. It uses the same code as `approve` and `reject`, so the same rules apply, and
 it shows sign-off progress as the server works it out. Without `--by` the page is read
 only: it cannot start runs, approve or reject. Nobody signs in to the page; it says who
 it decides as, and in team mode it signs approvals and rejections with `LAZARET_APPROVER_KEY` from the
 environment it was started in.
+
+Naming a model shows its plan first: the machines, their price and where the result goes.
+Nothing starts until you press **Start run**, and a GPU machine is rented only if you tick it.
 
 - It listens on a loopback address only and checks the Host header. Anyone who can open
   the page acts as the `--by` person, so do not forward the port.
