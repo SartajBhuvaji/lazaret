@@ -46,6 +46,7 @@ from typing import IO, Any, Protocol
 from lazaret_ml import run_log
 from lazaret_ml.gpu import device_evidence
 from lazaret_ml.gpu.provisioning import GpuCapacityUnavailable
+from lazaret_ml.notes import note
 from lazaret_ml.sandbox.docker import Completed, Runner
 
 HARNESS = Path(__file__).with_name("harness.py")
@@ -878,6 +879,8 @@ def run_session(
             )
 
     session.stage = "files"
+    total = sum(path.stat().st_size for _, path, _ in files)
+    note(f"copying the model to the GPU machine, {total / 1e9:.1f} GB")
     minutes = job.max_minutes * 60
     host.run(f'rm -rf "{root}/model" "{root}/job"', 120)
     fetched = fetch_from_hub(host, f"{root}/model", files, job.hub_urls, minutes)
@@ -912,6 +915,7 @@ def run_session(
         if job.shard:
             job_files.append(("shard_probe.py", SHARD_PROBE))
         host.upload(job_files, f"{root}/job", 600)
+    note("checking the files' hashes on the GPU machine")
     listed = host.run(f'cd "{root}/model" && find . -type f -print0 | xargs -0r sha256sum', 1800)
     if listed.returncode != 0:
         raise GpuSetupError(f"cannot hash the uploaded files: {listed.stderr.strip()[-200:]}")
@@ -927,6 +931,7 @@ def run_session(
         return
 
     session.stage = "image"
+    note("pulling the serving image")
     for image in [job.image] + ([job.python_image] if job.gguf else []):
         if not image:
             raise GpuSetupError("no harness image for the GGUF model container")
@@ -998,6 +1003,11 @@ def _serve(
             harness = host.run(harness_run(host, job, client, network), 600)
             if harness.returncode != 0:
                 raise GpuSetupError(f"cannot start the harness: {harness.stderr.strip()[-300:]}")
+        note(
+            "probing the model's layers on the GPU"
+            if job.shard
+            else f"loading the model on the GPU and asking {len(job.prompts)} prompts"
+        )
         waited = host.run(f"{host.docker} wait {client}", minutes)
         done = host.run(f"{host.docker} logs {client}", 600)
         if job.gguf:
@@ -1304,6 +1314,7 @@ def rented(
                 authorize = getattr(machines, "authorize", None)
                 if authorize is not None:
                     authorize(name, keys.login_public)
+                note("renting a machine")
                 machine_id = machines.create(name, user_data(keys, max_minutes, script))
             except GpuSetupError:
                 raise
@@ -1312,6 +1323,7 @@ def rented(
             except Exception as exc:
                 raise GpuSetupError(f"cannot create the machine: {_reason(exc)}") from None
             session.teardown = f"machine {machine_id}"
+            note("waiting for the machine to start")
             address = _wait_address(machines, machine_id, 900, sleep)
             host = RemoteHost(address, machines.ssh_user, keys, run, isolated_ssh=isolated_ssh)
             host.wait_ready(1200, sleep)
@@ -1321,6 +1333,7 @@ def rented(
         finally:
             session.minutes = round((time.monotonic() - started) / 60, 1)
             if machine_id is not None:
+                note("deleting the machine")
                 try:
                     machines.destroy(machine_id)
                     session.teardown = f"machine {machine_id} destroyed"

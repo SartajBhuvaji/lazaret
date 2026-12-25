@@ -44,6 +44,7 @@ from lazaret_ml.gpu.machine import (
     Session,
     rented,
 )
+from lazaret_ml.notes import note
 from lazaret_ml.sandbox import recovery
 from lazaret_ml.sandbox.agent import (
     CHUNK,
@@ -202,6 +203,7 @@ class RemoteSandbox:
             )
             self._install(host)
             self._host = host
+            note("pulling the sandbox image")
             self._description = str(self._call({"op": "describe"}, PULL_SECONDS)["description"])
             return host
         except (GpuSetupError, SandboxSetupError) as exc:
@@ -212,6 +214,7 @@ class RemoteSandbox:
 
     def _install(self, host: RemoteHost) -> None:
         """Copy this lazaret_ml to the machine and install what the agent imports."""
+        note("setting up the sandbox machine")
         host.upload(package_files_to_copy(self._package), PACKAGE_DIR, SETUP_SECONDS, as_root=True)
         purelib = (
             f"$({VENV}/bin/python -c 'import sysconfig; print(sysconfig.get_paths()[\"purelib\"])')"

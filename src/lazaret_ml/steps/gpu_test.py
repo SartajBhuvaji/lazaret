@@ -41,6 +41,11 @@ needs more than one GPU): the model is not served. ``shard-probe`` replaces ``lo
 ``tier`` warning says what did not run. A shard finding outlives the run: a later shard
 run is refused, and a full run keeps it as a warning.
 
+Which machine is rented comes from the config, or with ``digitalocean.size: auto`` from the
+provider's current list (:mod:`lazaret_ml.gpu.rental`). When nothing suitable is free, it
+costs more than ``gpu_test.max_cost_usd``, or the caller's ``approve`` says no, nothing is
+rented: the step keeps the state it had and RentalWaits says why.
+
 Which provider and GPU were used, and for how long, go to ``gpu_sessions.jsonl`` in the
 runs folder, never into run state or the manifest.
 """
@@ -51,14 +56,14 @@ import hashlib
 import json
 import re
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from secrets import randbelow
 from typing import Any
 from urllib.parse import quote
 
-from lazaret_ml.config import Config, GpuTestConfig, Secrets
+from lazaret_ml.config import AUTO, Config, GpuTestConfig, Secrets
 from lazaret_ml.formats import headers
 from lazaret_ml.formats.architecture import MAX_CONFIG
 from lazaret_ml.gpu import agent_probe, device_evidence, shard_review
@@ -77,6 +82,15 @@ from lazaret_ml.gpu.provisioning import (
     SERVING_GPU_MINIMUM,
     GpuCapacityUnavailable,
     select_machine,
+)
+from lazaret_ml.gpu.rental import (
+    Catalogue,
+    Need,
+    Quote,
+    RentalWaits,
+    model_need,
+    rental_quote,
+    served_bytes,
 )
 from lazaret_ml.providers.aws import Ec2Machines
 from lazaret_ml.runs import (
@@ -147,8 +161,13 @@ def run_gpu_test(
     runs_dir: Path,
     machines: MachinesFactory = _default_machines,
     local_host: Callable[[Path], Any] = LocalHost,
+    approve: Callable[[Quote], bool] | None = None,
+    catalogue: Catalogue | None = None,
 ) -> None:
+    """``approve`` is asked before a machine is rented; without it, the config is the yes."""
     step = run.step("gpu-test")
+    before = step.model_copy(deep=True)
+    execution = run.executions.get("gpu-test")
     gpu = config.gpu_test
     if step.status is Status.SKIPPED or run.stopped is not None or run.source.commit is None:
         return
@@ -182,6 +201,14 @@ def run_gpu_test(
     def executed(status: str, **fields: object) -> None:
         data = {"step": "gpu-test", "status": status, "at": datetime.now(UTC), **fields}
         run.executions["gpu-test"] = Execution.model_validate(data)
+
+    def put_back() -> None:
+        for name in type(before).model_fields:
+            setattr(step, name, getattr(before, name))
+        if execution is None:
+            run.executions.pop("gpu-test", None)
+        else:
+            run.executions["gpu-test"] = execution
 
     if not rebuilt:
         for name in CHECKS:
@@ -260,9 +287,10 @@ def run_gpu_test(
             # GGUF carries its configuration in its own metadata; the shard tier reads
             # safetensors, so a GGUF model is always served whole.
             minimum, config_sha, shard = 1, None, False
+            settings: dict[str, Any] = {}
         else:
             config_path = quarantine / dict(chosen)["config.json"]
-            minimum, config_sha = _serving_requirement(config_path)
+            minimum, config_sha, settings = _serving_requirement(config_path)
             shard = _tier(gpu, minimum)
         if shard and earlier:
             detail = (
@@ -282,6 +310,20 @@ def run_gpu_test(
             name == "config.json" and sha == config_sha for name, _, sha in files
         ):
             raise GpuSetupError("config.json changed while selecting the GPU machine")
+        automatic = gpu.provider == "digitalocean" and AUTO in (
+            gpu.digitalocean.size,
+            gpu.digitalocean.region,
+        )
+        if gpu.provider != "local" and (approve or automatic or gpu.max_cost_usd is not None):
+            sizes = [(name, path.stat().st_size) for name, path, _ in files]
+            need = _need(gpu, sizes, settings, count, gguf=served is not None, shard=shard)
+            quoted = rental_quote(gpu, need, secrets, catalogue)
+            if approve is not None and not approve(quoted):
+                raise RentalWaits("no machine was rented")
+            gpu = quoted.config
+    except RentalWaits:
+        put_back()
+        raise
     except GpuCapacityUnavailable as exc:
         detail = str(exc)
         record("machine", Status.WARNING, detail, reason=Reason.COVERAGE)
@@ -359,6 +401,9 @@ def run_gpu_test(
                 run_session(host, files, job, session)
     except GpuCapacityUnavailable as exc:
         detail = str(exc)
+        if automatic:  # taken since the list was read: another try may pick another machine
+            put_back()
+            raise RentalWaits(detail) from None
         record("machine", Status.WARNING, detail, reason=Reason.COVERAGE)
         executed("not-run", detail=detail)
         step.finish()
@@ -479,6 +524,48 @@ def run_gpu_test(
     step.finish()
 
 
+def _need(
+    gpu: GpuTestConfig,
+    files: list[tuple[str, int]],
+    settings: Mapping[str, Any],
+    count: int,
+    *,
+    gguf: bool,
+    shard: bool,
+) -> Need:
+    total = sum(size for _, size in files)
+    if gguf:  # llama.cpp gets a fixed, short context
+        weights = sum(size for name, size in files if name.lower().endswith(".gguf"))
+        return model_need(weights, total, gpus=count)
+    full = gpu.engine == "vllm"
+    weights = served_bytes(files)
+    return model_need(weights, total, settings, gpus=count, shard=shard, full_context=full)
+
+
+def expected_need(run: RunState, gpu: GpuTestConfig, settings: Mapping[str, Any]) -> Need | None:
+    """What the GPU test will ask for, from the pinned file list alone, before anything is
+    downloaded. ``settings`` is config.json, or what is known of it. None when the test does
+    not apply. The step works it out again from the files it stages."""
+    kept = [f for f in run.files if not f.left_out]
+    paths = [f.path for f in kept]
+    files = [(f.path, f.size) for f in kept]
+    if not any(p.endswith(".safetensors") for p in paths):
+        # Pickles are rebuilt as safetensors of about the same size.
+        files = [
+            (f"{f.path}.safetensors" if f.kind == "pytorch-pickle" else f.path, f.size)
+            for f in kept
+        ]
+    variant, _, served = _variant([path for path, _ in files])
+    if not variant or (served and not gpu.serve_gguf):
+        return None
+    files = [(path, size) for path, size in files if path in variant]
+    model = settings.get("model_type")
+    minimum = SERVING_GPU_MINIMUM.get(model, 1) if isinstance(model, str) and not served else 1
+    shard = served is None and _tier(gpu, minimum)
+    count = gpu.gpus if shard else max(gpu.gpus, minimum)
+    return _need(gpu, files, settings, count, gguf=served is not None, shard=shard)
+
+
 def _tier(gpu: GpuTestConfig, minimum: int) -> bool:
     """Whether this run is a shard-tier run: by setting, or for ``auto`` when the model
     family's serving recipe needs more than one GPU."""
@@ -584,7 +671,7 @@ def _not_applicable(paths: list[str]) -> str | None:
     return None
 
 
-def _serving_requirement(path: Path) -> tuple[int, str]:
+def _serving_requirement(path: Path) -> tuple[int, str, dict[str, Any]]:
     with path.open("rb") as handle:
         raw = handle.read(MAX_CONFIG + 1)
     if len(raw) > MAX_CONFIG:
@@ -597,7 +684,7 @@ def _serving_requirement(path: Path) -> tuple[int, str]:
         raise GpuSetupError("config.json must contain an object")
     model = config.get("model_type")
     minimum = SERVING_GPU_MINIMUM.get(model, 1) if isinstance(model, str) else 1
-    return minimum, hashlib.sha256(raw).hexdigest()
+    return minimum, hashlib.sha256(raw).hexdigest(), config
 
 
 def _gpu_inputs(

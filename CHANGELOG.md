@@ -9,6 +9,20 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 - `lazaret init` also makes the two keys promotion needs: a `LAZARET_STATE_KEY` in the env file and a signing key in `~/.lazaret/signing.pem`. It keeps any key you already have. `--no-keys` only writes the config.
 
+## [0.116.0] - 2026-12-25
+
+### Added
+
+- `gpu_test.digitalocean.size: auto` rents the cheapest NVIDIA Droplet the model fits on, from DigitalOcean's current list. `lazaret plan` shows the machine and its price.
+- `gpu_test.max_cost_usd` limits what one GPU rental may cost.
+- `lazaret request` shows the model, the machines, their price and where the result is stored and waits for a `y` before it starts work. It asks for the model if none is given.
+- On a terminal, the running step shows what it is doing, its own time and the total time.
+- `do_lazaret.example.yaml`, a sample config that uses DigitalOcean for everything.
+
+### Changed
+
+- `lazaret request` and `lazaret gpu-test` ask before they rent a GPU machine. Scripts need `--yes`; without it the run starts, but the GPU test waits, and `gpu-test` exits 4.
+
 ## [0.115.2] - 2026-12-25
 
 ### Added

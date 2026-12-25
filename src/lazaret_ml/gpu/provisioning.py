@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from lazaret_ml.config import GpuTestConfig
+from lazaret_ml.config import AUTO, GpuTestConfig
 
 # Published full-model serving recipes. These counts do not guarantee sufficient VRAM.
 # https://huggingface.co/moonshotai/Kimi-K2-Instruct/blob/b215bf7476a2287207d8f7f519eaccb136144512/docs/deploy_guidance.md
@@ -23,7 +23,9 @@ class GpuCapacityUnavailable(Exception):
 
 def select_machine(gpu: GpuTestConfig, count: int) -> GpuTestConfig:
     """Choose a size before making a launch request; leave the user's settings intact."""
-    if gpu.provider == "local":
+    if gpu.provider == "local" or (
+        gpu.provider == "digitalocean" and gpu.digitalocean.size == AUTO
+    ):  # auto: lazaret_ml.gpu.rental picks the size, for at least this many GPUs
         return gpu.model_copy(update={"gpus": count})
 
     configured = count == gpu.gpus

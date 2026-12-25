@@ -66,6 +66,7 @@ from typing import Any
 
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import HubClient, HubError
+from lazaret_ml.notes import note
 from lazaret_ml.runs import Check, PinnedFile, Reason, RunState, Status
 from lazaret_ml.sandbox.docker import Sandbox, SandboxSetupError
 from lazaret_ml.steps.download import (
@@ -218,6 +219,7 @@ def run_weight_diff(
                 return
         activity = _Activity()
         try:
+            note("comparing the weights with the base model")
             proved = prove_sandbox(sandbox, quarantine, read_only=True)
             if proved.status is Status.FAILED:
                 record(

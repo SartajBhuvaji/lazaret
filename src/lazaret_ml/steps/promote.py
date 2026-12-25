@@ -43,6 +43,7 @@ from pathlib import Path
 
 from lazaret_ml import findings as identities
 from lazaret_ml.config import Config, Secrets, SigningConfig, StorageConfig
+from lazaret_ml.notes import note
 from lazaret_ml.runs import (
     AbandonedPublication,
     Check,
@@ -270,6 +271,7 @@ def run_promote(
         give_back("nothing was signed")
         return
     if plan is None:
+        note("staging and signing")
         plan = _make_bundle(run, config, secrets, quarantine, stage, now, record, reuse, restore)
         if plan is None:
             staged = results["files"].status is not Status.FAILED
@@ -306,7 +308,8 @@ def run_promote(
         finished = bucket.has(prefix + MARKER, hashes[MARKER])
         if finished is False:
             raise BucketError(f"{bucket.url(prefix)} is already promoted; promotion is write-once")
-        for key in order:
+        for number, key in enumerate(order, 1):
+            note(f"uploading {number} of {len(order)}: {key}")
             if key in in_bucket:  # confirmed by hash while restoring: no local copy needed
                 kept += 1
                 continue
