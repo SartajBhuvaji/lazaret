@@ -11,60 +11,40 @@
 <script src="/static/app.js" defer></script>
 </head>
 <body>
-<header class="port">
-  <div class="sky">
-    <svg class="land" viewBox="0 0 760 300" preserveAspectRatio="xMaxYMax meet" aria-hidden="true">
-      <defs>
-        <linearGradient id="beam" x1="1" x2="0" y1="0" y2="0"><stop offset="0" class="beam-near"/><stop offset="1" class="beam-far"/></linearGradient>
-        <clipPath id="tower"><path d="M598 226 L606 92 H634 L642 226 Z"/></clipPath>
-      </defs>
-      <circle class="sun" cx="330" cy="214" r="58"/>
-      <path class="hill-far" d="M0 300 C70 262 120 268 190 236 C262 204 318 214 384 236 C470 200 540 176 640 190 C700 198 730 186 760 178 V300 Z"/>
-      <path class="hill-mid" d="M250 300 C320 268 372 262 430 254 C500 214 580 206 660 214 C710 218 740 210 760 206 V300 Z"/>
-      <path class="beam" d="M606 78 L70 8 L70 118 Z" fill="url(#beam)"/>
-      <g class="station">
-        <path class="roof" d="M352 232 L364 214 H536 L548 232 Z"/>
-        <path class="wall" d="M356 232 H544 V280 H356 Z"/>
-        <path class="wall-shade" d="M356 232 H544 V240 H356 Z"/>
-        <path class="arch" d="M368 280 V258 a9 9 0 0 1 18 0 V280 Z M396 280 V258 a9 9 0 0 1 18 0 V280 Z M424 280 V258 a9 9 0 0 1 18 0 V280 Z M458 280 V258 a9 9 0 0 1 18 0 V280 Z M486 280 V258 a9 9 0 0 1 18 0 V280 Z M514 280 V258 a9 9 0 0 1 18 0 V280 Z"/>
-        <path class="wall" d="M440 214 V188 H460 V214 Z"/><path class="roof" d="M436 188 L450 172 L464 188 Z"/>
-        <path class="pole" d="M450 172 V138"/><path class="flag-q" d="M450 138 H476 V156 H450 Z"/>
-      </g>
-      <path class="rock" d="M330 300 C340 282 352 279 372 279 H540 C566 279 566 236 590 226 H654 C690 230 716 250 760 252 V300 Z"/>
-      <path class="rock-shade" d="M640 226 H654 C690 230 716 250 760 252 V300 H676 C684 268 664 244 640 226 Z"/>
-      <path class="tower" d="M598 226 L606 92 H634 L642 226 Z"/>
-      <g clip-path="url(#tower)"><path class="band" d="M590 120 H650 V146 H590 Z M590 174 H650 V200 H590 Z"/><path class="tower-shade" d="M625 80 H660 V230 H629 Z"/></g>
-      <path class="iron" d="M600 86 H640 V93 H600 Z M607 62 H633 V66 H607 Z"/>
-      <path class="lamp" d="M609 66 H631 V86 H609 Z"/><path class="iron" d="M605 62 L620 46 L635 62 Z"/>
-    </svg>
-    <div class="bar">
-      <a class="brand" href="#">
-        <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><path class="brand-flag" d="M5 3 H23 V16 H5 Z"/><path class="brand-pole" d="M5 2 V24"/></svg>
-        Lazaret
-      </a>
-      <span id="who" class="who"></span>
-    </div>
-    <section id="hero" class="hero" aria-live="polite"></section>
-    <form id="request-form" class="request" novalidate hidden>
-      <label for="model" class="hidden-label">Hugging Face model URL or owner/name</label>
-      <input id="model" name="model" placeholder="owner/model or a Hugging Face URL" autocomplete="off" spellcheck="false" required>
-      <label for="revision" class="hidden-label">Revision (optional)</label>
-      <input id="revision" name="revision" class="revision" placeholder="main" autocomplete="off" spellcheck="false">
-      <button type="submit" class="primary" id="show-plan">Show plan</button>
-    </form>
-  </div>
-  <div class="sea">
-    <svg class="waves" viewBox="0 0 1440 40" preserveAspectRatio="none" aria-hidden="true">
-      <path class="wave-back" d="M0 18 Q45 6 90 18 T180 18 T270 18 T360 18 T450 18 T540 18 T630 18 T720 18 T810 18 T900 18 T990 18 T1080 18 T1170 18 T1260 18 T1350 18 T1440 18 T1530 18 T1620 18 V40 H0 Z"/>
-      <path class="wave-front" d="M-90 26 Q-45 14 0 26 T90 26 T180 26 T270 26 T360 26 T450 26 T540 26 T630 26 T720 26 T810 26 T900 26 T990 26 T1080 26 T1170 26 T1260 26 T1350 26 T1440 26 T1530 26 V40 H-90 Z"/>
-    </svg>
-    <div id="passage" class="passage"></div>
-  </div>
-</header>
 <div id="offline" class="offline" role="status" hidden></div>
-<main id="main" class="main"></main>
-<footer class="foot" id="foot"></footer>
+<div id="app" class="app">
+  <nav class="side" aria-label="Runs">
+    <div class="brand">
+      <a href="#">Lazaret</a>
+      <button type="button" id="new-run" class="plus" aria-label="Check a model" title="Check a model" hidden>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v14M3 10h14"/></svg>
+      </button>
+    </div>
+    <label for="search" class="hidden-label">Find a run by model, commit, run id or state</label>
+    <input id="search" class="search" type="search" placeholder="Search" autocomplete="off" spellcheck="false">
+    <div id="runs" class="runs"></div>
+    <p id="who" class="who"></p>
+  </nav>
+  <main id="main" class="main"></main>
+</div>
+<div id="sign" class="sign" hidden>
+  <label for="reason" class="hidden-label" id="reason-label">Your reason</label>
+  <input id="reason" placeholder="What did you check?" autocomplete="off">
+  <button type="button" id="approve" class="pill primary">Sign off</button>
+</div>
 <div id="flash" class="flash" role="status" hidden></div>
+<dialog id="new-dialog" class="dialog" aria-labelledby="new-title">
+  <h2 id="new-title">Check a model</h2>
+  <p>Paste a Hugging Face link or type its name. You'll see the plan and the cost before anything starts.</p>
+  <form id="request-form" novalidate hidden>
+    <label for="model">Model</label>
+    <input id="model" name="model" placeholder="owner/model" autocomplete="off" spellcheck="false" required>
+    <label for="revision">Revision (optional)</label>
+    <input id="revision" name="revision" placeholder="main" autocomplete="off" spellcheck="false">
+    <p id="new-problem" class="problem" role="alert" hidden></p>
+    <div class="actions"><button type="button" id="new-cancel">Cancel</button><button type="submit" class="primary" id="show-plan">Show plan</button></div>
+  </form>
+</dialog>
 <dialog id="plan-dialog" class="dialog plan" aria-labelledby="plan-title">
   <h2 id="plan-title">Start this run?</h2>
   <div id="plan-body"></div>
@@ -78,7 +58,8 @@
 <dialog id="reject-dialog" class="dialog" aria-labelledby="reject-title">
   <h2 id="reject-title">Reject this model?</h2>
   <p>This run can never be promoted afterwards, and a rejection can't be undone.</p>
-  <blockquote id="reject-reason"></blockquote>
+  <label for="reject-reason" id="reject-label">Your reason</label>
+  <textarea id="reject-reason" rows="3"></textarea>
   <div class="actions"><button type="button" id="reject-cancel">Keep reviewing</button><button type="button" id="reject-confirm" class="danger">Reject model</button></div>
 </dialog>
 </body>
