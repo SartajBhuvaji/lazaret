@@ -667,3 +667,19 @@ def test_progress_ends_where_the_run_stopped(config: Path, fake_hub: FakeHub) ->
     result = run(config, "request", "org/model")
     assert "Stopped: resolve/license" in result.stdout
     assert "[1/8] resolve" in result.stderr and "[2/8]" not in result.stderr
+
+
+def test_ui_on_another_folder_is_read_only(config: Path, tmp_path: Path) -> None:
+    result = run(config, "ui", "--runs", str(tmp_path), "--by", "a@example.com", "--no-open")
+    assert result.exit_code != 0
+    assert "--runs is read only" in result.output
+    result = run(config, "ui", "--runs", str(tmp_path / "missing"), "--no-open")
+    assert result.exit_code != 0
+    assert "no folder" in result.output
+
+
+def test_bench_runs_stay_out_of_the_real_runs(config: Path, tmp_path: Path) -> None:
+    runs = load_settings(config, config.parent / ".env").config.runs_dir
+    result = run(config, "bench", "run", str(tmp_path), "--save-runs", str(runs))
+    assert result.exit_code != 0
+    assert "its own folder" in result.output

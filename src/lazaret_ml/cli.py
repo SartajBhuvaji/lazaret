@@ -6,6 +6,7 @@ to stderr, or as ``{"error": ...}`` on stdout with ``--json``, with exit code 2.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shlex
@@ -1694,6 +1695,12 @@ def ui(
     open_browser: Annotated[
         bool, typer.Option("--open/--no-open", help="Open the page in a browser.")
     ] = True,
+    runs: Annotated[
+        Path | None,
+        typer.Option(
+            help="Show the runs in this folder instead, read only (`bench run --save-runs`)."
+        ),
+    ] = None,
 ) -> None:
     """Serve a local web page to follow runs, start them and approve or reject them.
 
@@ -1706,6 +1713,15 @@ def ui(
     settings = _settings(ctx, False)
     paths = cast(_Paths, ctx.obj)
     who = (by or os.environ.get(APPROVER_VARIABLE) or "").strip() or None
+    if runs is not None:
+        if by:
+            _fail("--runs is read only; leave out --by", False)
+        if not runs.is_dir():
+            _fail(f"no folder {runs}", False)
+        who = None
+        settings = dataclasses.replace(
+            settings, config=settings.config.model_copy(update={"runs_dir": runs})
+        )
     if who is not None:
         listed = {a.strip().lower() for a in settings.config.approvals.approvers}
         if who.lower() not in listed:
@@ -1832,11 +1848,20 @@ def bench_run(
     ctx: typer.Context,
     corpus_dir: Annotated[Path, typer.Argument(help="A built corpus folder.")],
     out: Annotated[Path, typer.Option(help="Results file to write.")] = Path("corpus.json"),
+    save_runs: Annotated[
+        Path | None,
+        typer.Option(help="Also keep each sample as a run here, to browse with `ui --runs`."),
+    ] = None,
 ) -> None:
-    """Run the corpus through steps 1, 3, 4 and 7 in the sandbox and score it."""
+    """Run the corpus through steps 1, 3, 4, 5 and 7 in the sandbox and score it."""
     from lazaret_ml.bench import harness
 
     settings = _settings(ctx, False)
+    saved = None
+    if save_runs is not None:
+        if save_runs.resolve() == settings.config.runs_dir.resolve():
+            _fail("--save-runs needs its own folder, apart from runs_dir", False)
+        saved = RunStore(save_runs, settings.secrets.get(STATE_KEY_NAME))
     sandbox = _sandbox(settings)
     try:
         sandbox.describe()
@@ -1854,7 +1879,7 @@ def bench_run(
     try:
         with tempfile.TemporaryDirectory(prefix="lazaret-bench-") as work:
             results = harness.run_corpus(
-                corpus_dir, settings.config, settings.secrets, sandbox, Path(work), show
+                corpus_dir, settings.config, settings.secrets, sandbox, Path(work), show, saved
             )
     finally:
         _close_sandbox(sandbox)
@@ -1865,6 +1890,8 @@ def bench_run(
         f"false positives on clean controls: {summary['false_positives'] or 'none'}. "
         f"Results in {out}"
     )
+    if save_runs is not None:
+        typer.echo(f"Browse the samples: lazaret ui --runs {save_runs}")
 
 
 @bench_app.command("pin")

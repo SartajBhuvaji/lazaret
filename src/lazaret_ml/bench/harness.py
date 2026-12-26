@@ -54,7 +54,7 @@ from pathlib import Path
 from typing import Any
 
 from lazaret_ml import __version__
-from lazaret_ml.bench.files import FILES_DIR, MARKER, SAMPLE_FILE, sample_digest
+from lazaret_ml.bench.files import FILES_DIR, MARKER, SAMPLE_FILE, SAVED_SAMPLE, sample_digest
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import (
     Account,
@@ -71,6 +71,7 @@ from lazaret_ml.runs import (
     PinnedFile,
     Reason,
     RunState,
+    RunStore,
     Status,
     StepId,
     legacy_reason_for,
@@ -477,6 +478,7 @@ def run_sample(
     sandbox: Sandbox,
     work: Path,
     now: datetime | None = None,
+    saved: RunStore | None = None,
 ) -> dict[str, Any]:
     hub = LocalHub(folder, now)
     config = bench_config(config)
@@ -492,11 +494,34 @@ def run_sample(
     run_rebuild(run, sandbox, quarantine)
     seconds = time.monotonic() - start
     promoted = payload_promoted(run, quarantine) if hub.meta.get("marker") else None
+    scored = score(run, hub.meta, promoted)
+    if saved is not None:
+        save_sample(run, hub.meta, scored, work / "templates", saved)
     return {
-        **score(run, hub.meta, promoted),
+        **scored,
         "seconds": round(seconds, 1),
         "weight_formats": weight_formats(hub.data),
     }
+
+
+def save_sample(
+    run: RunState, meta: dict[str, Any], scored: dict[str, Any], templates: Path, store: RunStore
+) -> None:
+    """Keep a scored sample as a run that `lazaret ui --runs` can show. It is saved in
+    testing mode, so it can never be promoted. The sample's own files are not kept."""
+    run.mode = Mode.TESTING
+    folder = store.save(run).parent
+    if templates.is_dir():
+        shutil.copytree(templates, folder / "templates")
+    sample = {
+        "class": meta["class"],
+        "description": meta.get("description", ""),
+        "defence": meta["defence"],
+        "outcome": scored["outcome"],
+        "category": scored["category"],
+        "detected": scored["outcomes"]["detected"],
+    }
+    (folder / SAVED_SAMPLE).write_text(json.dumps(sample, indent=2) + "\n", encoding="utf-8")
 
 
 def weight_formats(paths: Iterable[str]) -> list[str]:
@@ -538,13 +563,16 @@ def run_corpus(
     sandbox: Sandbox,
     work: Path,
     progress: Callable[[dict[str, Any]], None] | None = None,
+    saved: RunStore | None = None,
 ) -> dict[str, Any]:
     listing = json.loads((corpus / "corpus.json").read_text(encoding="utf-8"))
     pins = corpus_pins(listing)
     digests = verify_corpus(corpus, pins)
     results = []
     for sample_id in pins:
-        result = run_sample(corpus / sample_id, config, secrets, sandbox, work / sample_id)
+        result = run_sample(
+            corpus / sample_id, config, secrets, sandbox, work / sample_id, saved=saved
+        )
         result["sha256"] = digests[sample_id]
         results.append(result)
         if progress is not None:

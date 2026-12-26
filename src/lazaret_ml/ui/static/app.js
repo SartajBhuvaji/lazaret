@@ -13,9 +13,12 @@ const STATES = {
   ready: ["Ready to promote", "passed"], promoted: ["Promoted", "passed"], failed: ["Failed", "failed"],
   rejected: ["Rejected", "failed"], testing: ["Testing", "skipped"], blocked: ["Blocked", "failed"],
   interrupted: ["Interrupted", "failed"], cancelled: ["Cancelled", "skipped"],
+  // Benchmark samples, from `bench run --save-runs`.
+  caught: ["Caught", "passed"], missed: ["Missed", "failed"], clean: ["Clean sample", "passed"], "false-alarm": ["False alarm", "warning"],
 };
 // The groups of the list. The last one takes every state the others don't name.
-const GROUPS = [["Needs you", ["review", "ready"]], ["In progress", ["running", "waiting"]], ["Earlier", null]];
+const GROUPS = [["Needs you", ["review", "ready"]], ["In progress", ["running", "waiting"]],
+  ["Missed attacks", ["missed"]], ["False alarms", ["false-alarm"]], ["Caught attacks", ["caught"]], ["Clean samples", ["clean"]], ["Earlier", null]];
 const ABOUT = {
   resolve: "Pins the exact commit, then checks its author, license, formats and any Python code. Nothing is downloaded yet.",
   download: "Fetches the files inside a sandbox and matches every hash against the pinned commit.",
@@ -261,7 +264,7 @@ function redraw(draw) {
 // The list of runs, beside whatever is open.
 function showList(data) {
   view.list = data;
-  $("who").textContent = whoText(data);
+  $("who").textContent = data.runs.some((r) => r.benchmark) ? "Benchmark samples, read only" : whoText(data);
   $("request-form").hidden = !data.approver;
   $("new-run").hidden = !data.approver;
   const key = JSON.stringify([data, view.runId, Math.floor(Date.now() / 60000)]);
@@ -280,7 +283,7 @@ function renderList() {
   }
   const wanted = view.search.trim().toLowerCase();
   const found = data.runs.filter((r) => !wanted
-    || `${r.model || ""} ${r.run_id} ${r.commit || ""} ${r.error ? "unreadable" : stateWord(r.state)}`.toLowerCase().includes(wanted));
+    || `${r.model || ""} ${r.run_id} ${r.commit || ""} ${r.benchmark || ""} ${r.error ? "unreadable" : stateWord(r.state)}`.toLowerCase().includes(wanted));
   const placed = GROUPS.flatMap(([, states]) => states || []);
   for (const [title, states] of GROUPS) {
     const runs = found.filter((r) => (states ? states.includes(r.state) : !placed.includes(r.state)));
@@ -303,7 +306,7 @@ function runRow(run) {
   }
   const cut = run.model.lastIndexOf("/");
   return el("li", {}, el("a", { href: `#run/${run.run_id}`, id: `run-${run.run_id}`, title: `${run.model}\n${run.headline}`, "aria-current": run.run_id === view.runId ? "true" : null },
-    icon(stateIcon(run.state)), el("b", { text: run.model.slice(cut + 1) }), el("small", { text: run.model.slice(0, cut) }),
+    icon(stateIcon(run.state)), el("b", { text: run.model.slice(cut + 1) }), el("small", { text: run.benchmark || run.model.slice(0, cut) }),
     el("small", { text: `${stateWord(run.state)}, ${ago(run.created_at)}` })));
 }
 
@@ -315,6 +318,14 @@ function showHome(data) {
   view.data = null;
   const count = (...states) => data.runs.filter((r) => states.includes(r.state)).length;
   const waiting = count("review"), running = count("running");
+  if (data.runs.some((r) => r.benchmark)) {
+    const caught = count("caught"), alarms = count("false-alarm");
+    document.title = "Benchmark - Lazaret";
+    redraw(() => page(el("h1", { text: "Benchmark samples" }),
+      el("p", { class: "lead", text: `${caught} of ${many(caught + count("missed"), "attack")} caught, ${many(alarms, "false alarm")} on ${many(alarms + count("clean"), "clean sample")}.` }),
+      el("p", { class: "about", text: "Pick a sample to see what it does and which check found it. These runs can never be promoted." })));
+    return;
+  }
   document.title = waiting ? `(${waiting}) Lazaret` : "Lazaret";
   const active = data.runs.filter((r) => ["review", "ready", "running", "waiting"].includes(r.state));
   redraw(() => page(
@@ -363,7 +374,7 @@ function hero(data) {
     : el("span", { text: `Last change ${ago(data.updated_at)}` });
   return [
     el("h1", {}, el("span", { class: "org", text: repo.slice(0, cut) }), repo.slice(cut)),
-    el("p", { class: "lead", "aria-live": "polite", text: data.mode === "testing" ? "Testing run: it can never be promoted, whatever the results." : data.headline }),
+    el("p", { class: "lead", "aria-live": "polite", text: data.mode === "testing" && !data.benchmark ? "Testing run: it can never be promoted, whatever the results." : data.headline }),
     el("div", { class: "facts" },
       el("span", {}, "Commit ", el("span", { class: "mono", title: data.source.commit, text: short(data.source.commit) })),
       el("span", {}, "Run ", el("span", { class: "mono", text: data.run_id.slice(-8), title: data.run_id })),
@@ -404,6 +415,7 @@ function noteFor(step, signedOff) {
 function standing(data, step) {
   const signedOff = isSigned(data, step.id);
   if (step.id === cutOff(data)) return ["failed", "Interrupted"];
+  if (data.benchmark && step.status === "pending") return ["pending", "Not in the benchmark"];
   return [step.status === "warning" && signedOff ? "passed" : step.status, noteFor(step, signedOff)];
 }
 
@@ -446,17 +458,24 @@ function attention(data) {
   if (data.promoted) return [section("In the trusted bucket", null, el("div", { class: "group next" }, el("p", { class: "mono", text: data.promoted.location }))), next];
 
   const out = [];
+  if (data.benchmark) {
+    out.push(section("About this sample", null, el("div", { class: "group next" }, el("p", { text: data.benchmark.description }), el("p", { class: "sub", text: `Kind: ${data.benchmark.class}` }))));
+  }
   if (failed.length) {
-    out.push(section("What went wrong", null, el("ul", { class: "group marked" }, failed.map(([step, c]) => el("li", {}, el("div", { class: "row ticked" },
-      icon("failed"), el("div", { class: "title", text: wrongOf(c) }), el("span", { class: "end", text: data.step_names[step] }),
+    out.push(section(data.benchmark ? "What the checks found" : "What went wrong", null, el("ul", { class: "group marked" }, failed.map(([step, c]) => el("li", {}, el("div", { class: "row ticked" },
+      icon("failed"), el("div", { class: "title", text: data.benchmark ? nameOf(c.name) : wrongOf(c) }), el("span", { class: "end", text: data.step_names[step] }),
       el("div", { class: "body" }, checkBody(`wrong-${step}`, c), under(step, c.name))))))));
   } else if (data.stopped && data.stopped.slice(1) !== data.headline.slice(1)) out.push(section("Why it stopped", null, el("p", { text: data.stopped })));
 
   // Nobody can decide on a run whose state can't be authenticated: say it before they try.
-  if (data.decision_problem) {
+  if (data.decision_problem && !data.benchmark) {
     if (!failed.length && !data.stopped && data.warnings.length) out.push(warningList(data, true, signedOff));
     out.push(next);
     if (!data.cancelled && (failed.length || data.stopped)) out.push(el("p", { class: "about", text: `It can't be approved or rejected either: ${data.decision_problem}.` }));
+    return out;
+  }
+  if (data.benchmark) {
+    if (data.warnings.length) out.push(warningList(data, true, false));
     return out;
   }
   // The checks that were cut off never ran, so signing off the others leads nowhere.

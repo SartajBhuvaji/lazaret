@@ -11,11 +11,11 @@ import pytest
 import benchsamples
 from fakes import CONFIG, NOW, FakeSandbox
 from lazaret_ml.bench import harness
-from lazaret_ml.bench.files import FILES_DIR, SAMPLE_FILE, sample_digest
+from lazaret_ml.bench.files import FILES_DIR, SAMPLE_FILE, SAVED_SAMPLE, sample_digest
 from lazaret_ml.config import Config, Secrets
 from lazaret_ml.hub.client import HubError
 from lazaret_ml.hub.source import parse_model_ref
-from lazaret_ml.runs import Check, Mode, PinnedFile, Reason, RunState, Status, new_run
+from lazaret_ml.runs import Check, Mode, PinnedFile, Reason, RunState, RunStore, Status, new_run
 from lazaret_ml.steps.resolve import run_resolve
 from lazaret_ml.steps.tokenizer_check import check_tokenizer
 from lazaret_ml.steps.weight_diff import run_weight_diff
@@ -825,3 +825,19 @@ def test_a_changed_corpus_base_fails(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert checks["download"].status is Status.FAILED and "sha256" in checks["download"].detail
     assert checks["diff"].status is Status.FAILED
     assert checks["edits"].reason is Reason.NOT_RUN
+
+
+def test_a_saved_sample_is_a_run_that_can_never_be_promoted(written: Path, tmp_path: Path) -> None:
+    store = RunStore(tmp_path / "saved", "k" * 32)
+    folder = written / "clean-safetensors"
+    args = (CONFIG, Secrets(), FakeSandbox(), tmp_path / "work", NOW)
+    plain = harness.run_sample(folder, *args)
+    result = harness.run_sample(folder, *args, saved=store)
+    assert {**result, "seconds": 0} == {**plain, "seconds": 0}
+    (kept,) = store.root.iterdir()
+    run = store.load(kept.name, require_mac=True)
+    assert run.mode is Mode.TESTING
+    assert "run is in testing mode" in run.promotion_blockers(1, ["a@b.c"])
+    sample = json.loads((kept / SAVED_SAMPLE).read_text(encoding="utf-8"))
+    assert (sample["defence"], sample["outcome"]) == (result["defence"], result["outcome"])
+    assert not (kept / "quarantine").exists()

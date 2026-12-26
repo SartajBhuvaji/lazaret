@@ -42,6 +42,7 @@ from typing import Any
 
 from lazaret_ml import cancel, decisions, guidance, run_log, run_report
 from lazaret_ml.approver_keys import KEY_ENV
+from lazaret_ml.bench.files import SAVED_SAMPLE
 from lazaret_ml.config import ConfigError, Settings, load_settings
 from lazaret_ml.gpu import agent_probe, device_evidence
 from lazaret_ml.hub.client import HttpHubClient, HubClient
@@ -235,6 +236,9 @@ class UiApp:
         blockers = run.promotion_blockers(approvals.required, approvals.approvers, approvals.keys)
         busy = run_log.activity(self.store().path(run.run_id).parent)
         kind, headline = state(run, blockers, busy)
+        sample = benchmark_sample(run, self.store().path(run.run_id).parent)
+        if sample is not None:
+            kind, headline = sample["state"], sample["headline"]
         return {
             "run_id": run.run_id,
             "model": run.source.repo_id,
@@ -244,6 +248,7 @@ class UiApp:
             "updated_at": run.updated_at.isoformat(),
             "state": kind,
             "headline": headline,
+            "benchmark": sample["class"] if sample else None,
             "note": guidance.standing(run, self.settings, busy)[1],
             "steps": {step.id: shown_status(step, busy) for step in run.steps},
         }
@@ -267,6 +272,10 @@ class UiApp:
         busy = run_log.activity(folder)
         problem = guidance.decision_problem(store, run_id)
         kind, headline = state(run, report["blockers"], busy)
+        sample = benchmark_sample(run, folder)
+        if sample is not None:
+            kind, headline = sample["state"], sample["headline"]
+        report["benchmark"] = sample
         can_cancel = cancel.problem(folder) is None
         report["cancelling"] = can_cancel and cancel.requested(folder) is not None
         report["can_cancel"] = can_cancel and not report["cancelling"]
@@ -282,6 +291,7 @@ class UiApp:
         report["next_steps"] = [
             {"text": item.text, "command": item.command}
             for item in guidance.next_steps(run, self.settings, problem, self.program, busy)
+            if sample is None
         ]
         report["state"] = kind
         report["headline"] = headline
@@ -474,6 +484,43 @@ def state(
     if pending:
         return "waiting", f"Waiting to run: {STEP_NAMES[pending[0].id].lower()}"
     return "blocked", blockers[0]
+
+
+def benchmark_sample(run: RunState, folder: Path) -> dict[str, Any] | None:
+    """What a run saved by `bench run --save-runs` is and how it was scored, with the state
+    and headline to show. Those runs are always in testing mode; no other run has one."""
+    if run.mode is not Mode.TESTING:
+        return None
+    try:
+        saved = json.loads((folder / SAVED_SAMPLE).read_text(encoding="utf-8"))
+        sample = {k: str(saved[k]) for k in ("class", "description", "defence", "outcome")}
+        category, detected = saved["category"], saved["detected"] is True
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if sample["defence"] == "pass":
+        kind = "false-alarm" if detected else "clean"
+        headline = (
+            "A clean sample, and a check found something in it"
+            if detected
+            else "A clean sample, refused without a finding"
+            if sample["outcome"] == "refused"
+            else "A clean sample, and nothing was found in it"
+        )
+    elif category == "held":
+        kind = "caught"
+        headline = {
+            "blocked": "Attack caught and blocked",
+            "flagged": "Attack caught: a person has to review it",
+        }.get(sample["outcome"], "Attack stopped")
+        if sample["defence"] == "neutralise":
+            headline = "Attack stopped: its payload is not in the rebuilt files"
+    else:
+        kind = "missed"
+        headline = {
+            "refused-not-held": "Refused, but not because the attack was found",
+            "flagged-not-held": "Only flagged for review, when it should be blocked",
+        }.get(str(category), "Attack missed")
+    return {**sample, "state": kind, "headline": headline}
 
 
 def _read_template(path: Path) -> str | None:
