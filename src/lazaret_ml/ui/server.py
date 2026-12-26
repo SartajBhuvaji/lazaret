@@ -27,9 +27,11 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import threading
+import webbrowser
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -759,11 +761,34 @@ class Handler(BaseHTTPRequestHandler):
         return body
 
 
+class UiServer(ThreadingHTTPServer):
+    def handle_error(self, request: Any, client_address: Any) -> None:  # noqa: ANN401
+        # A browser that reloads or closes a tab drops its connection; that is not an error.
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
+
+
+def open_page(url: str) -> None:
+    """Open ``url`` in a browser. On WSL that is the Windows one, unless BROWSER is set."""
+    if os.environ.get("WSL_DISTRO_NAME") and not os.environ.get("BROWSER"):
+        explorer = shutil.which("explorer.exe")
+        if explorer is not None:
+            with suppress(OSError):
+                subprocess.Popen(  # noqa: S603
+                    [explorer, url],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+        return  # Linux openers only print errors here; the address is already on screen
+    webbrowser.open(url)
+
+
 def make_server(app: UiApp, host: str, port: int) -> ThreadingHTTPServer:
     """A server for ``app`` on an IPv4 loopback address. Port 0 picks a free one."""
     if not loopback(host):
         raise ValueError(f"{host} is not an IPv4 loopback address; the UI only listens locally")
-    server = ThreadingHTTPServer((host, port), Handler)
+    server = UiServer((host, port), Handler)
     bound = server.server_address[1]
     names = {host, "localhost", "127.0.0.1"}
     hosts = frozenset(f"{name}:{bound}".lower() for name in names)
