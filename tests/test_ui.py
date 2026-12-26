@@ -25,6 +25,7 @@ from lazaret_ml.ui.server import (
     UiError,
     loopback,
     make_server,
+    open_page,
     side_by_side,
     state,
 )
@@ -399,6 +400,52 @@ def test_only_loopback_addresses() -> None:
     assert not loopback("192.168.1.10")
     with pytest.raises(ValueError, match="loopback"):
         make_server(None, "0.0.0.0", 0)  # type: ignore[arg-type]  # noqa: S104
+
+
+@pytest.mark.parametrize(
+    ("error", "printed"),
+    [(BrokenPipeError(), False), (ConnectionResetError(), False), (KeyError("bug"), True)],
+)
+def test_only_dropped_connections_are_quiet(
+    served: Served, capsys: pytest.CaptureFixture[str], error: Exception, printed: bool
+) -> None:
+    try:
+        raise error
+    except Exception:
+        served.server.handle_error(None, ("127.0.0.1", 1))  # type: ignore[arg-type]
+    assert ("Traceback" in capsys.readouterr().err) is printed
+
+
+@pytest.mark.parametrize(
+    ("distro", "browser", "explorer", "started", "opened"),
+    [
+        ("Ubuntu", "", "/mnt/c/explorer.exe", True, False),
+        ("Ubuntu", "", None, False, False),
+        ("Ubuntu", "firefox", "/mnt/c/explorer.exe", False, True),
+        ("", "", None, False, True),
+    ],
+)
+def test_open_page_uses_the_windows_browser_on_wsl(
+    monkeypatch: pytest.MonkeyPatch,
+    distro: str,
+    browser: str,
+    explorer: str | None,
+    started: bool,
+    opened: bool,
+) -> None:
+    commands: list[list[str]] = []
+    urls: list[str] = []
+    monkeypatch.setenv("WSL_DISTRO_NAME", distro)
+    monkeypatch.setenv("BROWSER", browser)
+    monkeypatch.setattr("lazaret_ml.ui.server.shutil.which", lambda name: explorer)
+    monkeypatch.setattr(
+        "lazaret_ml.ui.server.subprocess.Popen", lambda cmd, **_: commands.append(cmd)
+    )
+    monkeypatch.setattr("lazaret_ml.ui.server.webbrowser.open", urls.append)
+    url = "http://127.0.0.1:8321/"
+    open_page(url)
+    assert commands == ([[explorer, url]] if started else [])
+    assert urls == ([url] if opened else [])
 
 
 def test_headline_follows_the_run(config: Path) -> None:

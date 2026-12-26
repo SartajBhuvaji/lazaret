@@ -14,7 +14,6 @@ import shutil
 import sys
 import tempfile
 import textwrap
-import webbrowser
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
@@ -1708,7 +1707,7 @@ def ui(
     who must be listed in approvals.approvers; without --by the page is read only: it
     cannot start runs, approve or reject. Nobody signs in: in single-operator mode the
     name is not checked; in team mode approvals are signed with LAZARET_APPROVER_KEY."""
-    from lazaret_ml.ui.server import UiApp, make_server
+    from lazaret_ml.ui.server import UiApp, make_server, open_page
 
     settings = _settings(ctx, False)
     paths = cast(_Paths, ctx.obj)
@@ -1745,7 +1744,7 @@ def ui(
     typer.echo(f"Lazaret UI at {url} ({'deciding as ' + who if who else 'read only'})")
     typer.echo("Press Ctrl+C to stop.")
     if open_browser:
-        webbrowser.open(url)
+        open_page(url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
