@@ -12,6 +12,11 @@ its own. After that each packet is one event: an 8-byte little-endian header
 Everything that arrives here came out of a sandbox that may be running hostile code, so
 it is parsed with hard size limits and never trusted beyond being a report. A monitor
 that drops events, cannot parse them, or sees nothing is blind, and blind is a fail.
+
+The socket holds only a couple of hundred events, and this process can stall for longer
+than it takes to fill (a garbage collection stops every thread). So the trace config has
+gVisor wait up to about 10 seconds for room, which slows the sandbox instead of losing
+the event.
 """
 
 from __future__ import annotations
@@ -437,7 +442,10 @@ def blind_reason(report: MonitorReport, events: list[Event]) -> str | None:
     if report.errors:
         return "monitor errors: " + "; ".join(report.errors[:3])
     if report.dropped:
-        return f"{report.dropped} event(s) dropped"
+        return (
+            f"{report.dropped} event(s) dropped; if this repeats, install the current "
+            "gvisor-trace.json (see docs/sandbox.md)"
+        )
     if not any(e.kind == "start" for e in events):
         return "no events from the container"
     return None

@@ -140,8 +140,8 @@ folded (`..`, `.`, repeated slashes) before they are checked. The self-test's ow
 show up in that report, so a monitor that sees nothing fails too, and the installed
 `gvisor-trace.json` must trace everything this version expects.
 
-When the monitor socket fills, gVisor retries delivery six times with delays
-of 1, 2, 4, 8, 8 and 8 ms. Any reported loss still fails the scan. For an
+When the monitor socket fills, gVisor waits up to about 10 seconds for room, which slows
+the sandbox instead of losing events. Any reported loss still fails the scan. For an
 existing local sandbox, update `/etc/lazaret/gvisor-trace.json` from
 `scripts/gvisor-trace.json` before starting the next scan. Preserve any
 custom socket path.
