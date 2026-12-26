@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.121.1] - 2026-12-26
+
 ### Fixed
 
 - `lazaret ui` no longer prints a traceback when the browser drops a connection, such as when a tab is reloaded or closed. On WSL it opens the page in the Windows browser instead of printing a `gio` error.
