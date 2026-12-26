@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 SAMPLE_FILE = "sample.json"
+# Beside a saved sample's run: what it is and how it was scored, for `lazaret ui --runs`.
+SAVED_SAMPLE = "benchmark.json"
 FILES_DIR = "files"
 # In the payload of samples that hide bytes, to see whether they survive the rebuild.
 MARKER = b"LAZARET-BENCH-PAYLOAD"

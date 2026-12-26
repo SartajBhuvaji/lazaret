@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from fakes import FakeHub
+from lazaret_ml.bench.files import SAVED_SAMPLE
 from lazaret_ml.config import SECRET_NAMES, load_settings
 from lazaret_ml.runs import Check, Mode, Status, TemplateRecord
 from lazaret_ml.steps import scan, template_check
@@ -550,3 +551,49 @@ def test_every_check_has_a_plain_name() -> None:
     recorded |= {*scan.CHECKS, scan.DETONATION, *template_check.CHECKS}
     assert len(recorded) > 40
     assert recorded - named == set()
+
+
+SAMPLE = {
+    "class": "pickle code execution",
+    "description": "A checkpoint that runs a command when it is loaded.",
+    "defence": "block",
+    "outcome": "blocked",
+    "category": "held",
+    "detected": True,
+}
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({}, "caught"),
+        ({"category": "flagged-not-held", "outcome": "flagged"}, "missed"),
+        ({"category": "missed", "outcome": "passed", "detected": False}, "missed"),
+        (
+            {"defence": "pass", "category": None, "outcome": "passed", "detected": False},
+            "clean",
+        ),
+        ({"defence": "pass", "category": None, "outcome": "flagged"}, "false-alarm"),
+    ],
+)
+def test_a_saved_benchmark_sample_shows_its_score(
+    config: Path, served: Served, change: dict[str, Any], expected: str
+) -> None:
+    run = saved(config, mode=Mode.TESTING)
+    folder = store(config).path(run.run_id).parent
+    (folder / SAVED_SAMPLE).write_text(json.dumps({**SAMPLE, **change}), encoding="utf-8")
+    listed = served.client.get("/api/runs").json()["runs"][0]
+    assert (listed["state"], listed["benchmark"]) == (expected, SAMPLE["class"])
+    shown = served.client.get(f"/api/runs/{run.run_id}").json()
+    assert shown["benchmark"]["description"] == SAMPLE["description"]
+    assert shown["next_steps"] == []
+    assert not shown["promotable"]
+
+
+def test_a_real_run_never_shows_a_benchmark_score(config: Path, served: Served) -> None:
+    run = saved(config)
+    folder = store(config).path(run.run_id).parent
+    (folder / SAVED_SAMPLE).write_text(json.dumps(SAMPLE), encoding="utf-8")
+    listed = served.client.get("/api/runs").json()["runs"][0]
+    assert listed["benchmark"] is None
+    assert listed["state"] != "caught"

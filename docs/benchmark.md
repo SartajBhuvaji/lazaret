@@ -143,7 +143,16 @@ lazaret bench run "$work/cases" --out "$work/corpus.json"
 lazaret bench compare "$work/corpus.json" > "$work/comparison.json"
 lazaret bench clean sentence-transformers/all-MiniLM-L6-v2 --out "$work/clean.json"
 lazaret bench report --corpus "$work/corpus.json" --clean "$work/clean.json"
+
+# Keep each sample as a run, and browse them in the web UI:
+lazaret bench run "$work/cases" --out "$work/corpus.json" --save-runs "$work/runs"
+lazaret ui --runs "$work/runs"
 ```
+
+The page lists missed attacks and false alarms first, then the caught attacks and the
+clean samples. Each one says what the sample does and which checks found it. It is read
+only, and saved samples are in testing mode, so they can never be promoted. The samples'
+own files are not kept.
 
 The local corpus acts as a Hub repository through `LocalHub`. No upload is
 needed. The clean command downloads real files and can incur compute charges
