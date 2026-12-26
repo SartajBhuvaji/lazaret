@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.121.0] - 2026-12-26
+
 ### Added
 
 - `lazaret bench run --save-runs <folder>` keeps each benchmark sample as a run, and `lazaret ui --runs <folder>` shows them read only: what each sample does, whether it was caught and which checks found it. These runs can never be promoted.
