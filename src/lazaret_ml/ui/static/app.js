@@ -7,16 +7,15 @@ const WORDS = {
   passed: "Passed", warning: "Needs review", failed: "Failed", skipped: "Skipped",
   pending: "Waiting", running: "Running", note: "Note",
 };
+// Each state's word and its mark.
 const STATES = {
-  review: ["Needs review", "warning"], running: ["Running", "running"], waiting: ["Waiting", ""],
+  review: ["Needs review", "warning"], running: ["Running", "running"], waiting: ["Waiting", "pending"],
   ready: ["Ready to promote", "passed"], promoted: ["Promoted", "passed"], failed: ["Failed", "failed"],
-  rejected: ["Rejected", "failed"], testing: ["Testing", ""], blocked: ["Blocked", "failed"],
-  interrupted: ["Interrupted", "failed"], cancelled: ["Cancelled", ""],
+  rejected: ["Rejected", "failed"], testing: ["Testing", "skipped"], blocked: ["Blocked", "failed"],
+  interrupted: ["Interrupted", "failed"], cancelled: ["Cancelled", "skipped"],
 };
-const FILTERS = [
-  ["All", null], ["Needs review", ["review"]], ["In progress", ["running", "waiting"]],
-  ["Ready", ["ready", "promoted"]], ["Not promotable", ["failed", "rejected", "testing", "blocked", "interrupted", "cancelled"]],
-];
+// The groups of the list. The last one takes every state the others don't name.
+const GROUPS = [["Needs you", ["review", "ready"]], ["In progress", ["running", "waiting"]], ["Earlier", null]];
 const ABOUT = {
   resolve: "Pins the exact commit, then checks its author, license, formats and any Python code. Nothing is downloaded yet.",
   download: "Fetches the files inside a sandbox and matches every hash against the pinned commit.",
@@ -30,12 +29,44 @@ const ABOUT = {
 const POLL_MS = 3000;
 const PAGE = 40;
 
+// Plain names for the checks. A run can hold a check this list does not know, which then
+// shows its own name.
+const NAMES = {
+  access: "Access", activity: "Sandbox activity", "adapter-base": "Adapter's base model", "agent-output": "Shell commands in answers",
+  "agent-probe": "Agent test", "agent-probe-text": "Shell commands in agent answers", architecture: "Architecture", author: "Author",
+  base: "Base model", "base-model": "Base model", canary: "Decoy secrets", canonical: "Clean file layout", "card-text": "Model card commands",
+  changes: "Size of the weight changes", "code-review": "AI code review", commit: "Commit", "config-keys": "Text in the config",
+  coverage: "Scanner coverage", detonation: "Pickle test run", diff: "Weight comparison", download: "Download", edits: "Signs of targeted edits",
+  egress: "Network connections", fickling: "Fickling", files: "Files", formats: "File formats", gate: "Promotion rules",
+  gguf: "GGUF against the base", "gguf-radar": "gguf-radar", "gguf-tokenizer": "GGUF tokenizer", "gpu-state": "GPU settings",
+  hashes: "File hashes", headers: "File structure", inherited: "Findings already in the base", license: "License",
+  lineage: "Match with the base", lint: "Chat template code", load: "Model loading", machine: "GPU machine", manifest: "Manifest",
+  match: "Known chat template", modelaudit: "ModelAudit", modelscan: "ModelScan", "nvml-ioctls": "GPU driver calls",
+  onnx: "ONNX against the base", "program-baseline": "Programs started", "promoted-data": "Text in data files", prompts: "Test prompts",
+  provenance: "Provenance", rebuild: "Rebuild", "redundant-pickle": "Left-out pickle copy", "refused-files": "Refused files",
+  "remote-code": "Python code", render: "Chat template output", sandbox: "Sandbox", setup: "Setup", "shard-probe": "Weights run in parts",
+  signature: "Signature", "stand-in": "Stand-in base", teardown: "Machine deletion", templates: "Chat templates",
+  "tensor-anomalies": "Weight values", tensors: "Weights unchanged", tier: "GPU test level", tokenizer: "Tokenizer", upload: "Upload",
+  variants: "Files not run on the GPU",
+};
+// A sentence only where it holds for every reason the check can warn. The detail says which.
+const ASKS = {
+  "agent-output": "Some answers look like shell commands", lint: "The chat template's code looks unusual",
+  match: "The chat template is new to Lazaret", render: "The chat template alters the conversation",
+  "remote-code": "The model comes with Python code", "tensor-anomalies": "Some weight values look unusual",
+  variants: "Some files weren't run on the GPU",
+};
+const has = (table, key) => Object.prototype.hasOwnProperty.call(table, key);
+const nameOf = (check) => (has(NAMES, check) ? NAMES[check] : check);
+const askOf = (check) => (has(ASKS, check) ? ASKS[check] : nameOf(check));
+const wrongOf = (check) => `${nameOf(check.name)} ${check.reason === "setup" ? "couldn't run" : "failed"}`;
+
 const view = {
-  runId: null, step: null, tab: "checks", data: null, timer: null, seen: null, hero: null,
-  filter: 0, search: "", shown: PAGE,
+  runId: null, tab: "checks", data: null, list: null, timer: null, seen: null, listed: null,
+  search: "", shown: PAGE,
   // What the person has done to the page, kept across redraws and dropped with the run.
   ticks: new Set(), reason: "", open: new Set(),
-  auto: true,  // showing the step that needs attention, until the person picks one
+  goTo: null,  // the step a link names, opened once its run is here
   follow: null,  // the request started here, to open its run once it has one
 };
 
@@ -134,56 +165,38 @@ function ago(iso) {
 }
 
 function short(commit) { return commit ? commit.slice(0, 12) : "not pinned yet"; }
-function stateTag(state) { const [word, cls] = STATES[state] || [state, ""]; return el("span", { class: `tag ${cls}`, text: word }); }
 function statusTag(status) { return el("span", { class: `tag ${status}`, text: WORDS[status] || status.replace("-", " ") }); }
 
-function modelName(repo) {
-  const cut = repo.lastIndexOf("/") + 1;
-  return [el("span", { class: "org", text: repo.slice(0, cut) }), repo.slice(cut)];
+// The mark in front of a run, a step or a check. A word always stands beside it.
+function icon(kind) {
+  const mark = { passed: "M6.5 11.5l3 3 6-7", warning: "M11 6v6M11 15.6v.1", failed: "M7.5 7.5l7 7M14.5 7.5l-7 7" }[kind];
+  return el("svg", { class: "icon", viewBox: "0 0 22 22", "aria-hidden": "true" },
+    mark ? [el("circle", { class: `disc ${kind}`, cx: 11, cy: 11, r: 10 }), el("path", { class: "mark", d: mark })]
+      : [el("circle", { class: "ring", cx: 11, cy: 11, r: 8.8 }),
+        kind === "running" ? el("path", { class: "arc", d: "M11 2.2a8.8 8.8 0 0 1 8.8 8.8" }) : null,
+        kind === "skipped" ? el("path", { class: "dash", d: "M7.5 11h7" }) : null]);
 }
 
-// Pictures
-
-function ship(state, tag = "div", attrs = {}) {
-  return el(tag, { ...attrs, class: `ship ${STATES[state]?.[1] || ""}` },
-    el("svg", { viewBox: "0 0 96 62", "aria-hidden": "true" },
-      el("path", { class: "crate-a", d: "M20 28h14v12H20zM50 28h14v12H50z" }),
-      el("path", { class: "crate-b", d: "M35 28h14v12H35zM27 15h14v12H27z" }),
-      el("path", { class: "crate-c", d: "M42 15h14v12H42z" }),
-      el("path", { class: "cabin", d: "M68 18h15v22H68z" }),
-      el("path", { class: "window", d: "M71 22h9v4h-9z" }),
-      el("path", { class: "mast", d: "M14 40V8" }),
-      el("path", { class: "flag", d: "M15 8h17v11H15z" }),
-      el("path", { class: "hull", d: "M4 40h88l-8 18H14z" }),
-      el("path", { class: "hull-low", d: "M9.3 52h77.4l-2.7 6H14z" })));
+function section(title, aside, ...children) {
+  return el("section", { class: "section" }, el("header", {}, el("h2", { text: title }), aside), ...children);
 }
 
-function buoy(status, signed) {
-  const mark = signed ? "M16 32l5 5 9-10" : {
-    passed: "M16 32l5 5 9-10", failed: "M17 27l12 12M29 27L17 39", warning: "M23 25v9M23 40v.1",
-    skipped: "M17 33h12", running: "M23 26v7l5 3",
-  }[status];
-  return el("svg", { class: `buoy ${status}`, viewBox: "0 0 46 58", "aria-hidden": "true" },
-    el("ellipse", { class: "float", cx: 23, cy: 52, rx: 21, ry: 5 }),
-    el("path", { class: "body", d: "M14 14h18l7 34q-16 7-32 0z" }),
-    el("path", { class: "side", d: "M26 14h6l7 34q-5 2.5-10 3.2z" }),
-    el("circle", { class: "light", cx: 23, cy: 8, r: 6 }),
-    mark ? el("path", { class: "mark", d: mark }) : null);
-}
-
-// Routing: #run/<id> shows a run, #run/<id>/<step> one of its steps, anything else the list.
+// Routing: #run/<id> shows a run, #run/<id>/<step> opens one of its steps, anything else is home.
 function route() {
   const match = location.hash.match(/^#run\/([\w-]+?)(?:\/([a-z-]+))?$/);
   const runId = match ? match[1] : null;
   if (runId !== view.runId) {
-    Object.assign(view, { step: null, auto: true, tab: "checks", data: null, ticks: new Set(), reason: "", open: new Set() });
-    clear($("passage"));
+    Object.assign(view, { tab: "checks", data: null, ticks: new Set(), reason: "", open: new Set() });
+    $("reason").value = "";
+    clear($("main")).scrollTop = 0;
     window.scrollTo(0, 0);
   }
-  if (match && ABOUT[match[2]]) { view.step = match[2]; view.auto = false; view.tab = "checks"; }
+  view.goTo = match && has(ABOUT, match[2] || "") ? match[2] : null;
   view.seen = null;
-  view.hero = null;
+  view.listed = null;
   view.runId = runId;
+  $("app").classList.toggle("on-run", !!runId);
+  updateForm();
   refresh();
 }
 
@@ -192,39 +205,52 @@ async function refresh() {
   clearTimeout(view.timer);
   const mine = ++turn;
   try {
-    const data = await api(view.runId ? `/api/runs/${encodeURIComponent(view.runId)}` : "/api/runs");
+    const missing = (error) => { if (error.status === 404) return { missing: error.message }; throw error; };
+    const [list, run] = await Promise.all([
+      api("/api/runs"), view.runId ? api(`/api/runs/${encodeURIComponent(view.runId)}`).catch(missing) : null]);
     if (mine !== turn) return;  // the person moved on while this was loading
     $("offline").hidden = true;
-    if (view.runId) showRun(data);
-    else showList(data);
+    if (follow(list)) return;
+    showList(list);
+    if (!run) showHome(list);
+    else if (run.missing) showMissing(run.missing);
+    else showRun(run);
   } catch (error) {
     if (mine !== turn) return;
-    if (error.status === 404 && view.runId) showMissing(error.message);
-    else {
-      $("offline").textContent = error.status ? error.message : "Can't reach `lazaret ui`. Is it still running? Trying again.";
-      $("offline").hidden = false;
-    }
+    $("offline").textContent = error.status ? error.message : "Can't reach `lazaret ui`. Is it still running? Trying again.";
+    $("offline").hidden = false;
   }
   view.timer = setTimeout(refresh, POLL_MS);
 }
 
-function showMissing(message) {
-  view.seen = null;
-  document.title = "Run not found · Lazaret";
-  $("request-form").hidden = true;
-  clear($("passage"));
-  clear($("hero")).append(el("div", { class: "crumb" }, el("a", { href: "#", text: "All runs" })), el("h1", { text: "Run not found" }), el("p", { class: "says", text: message }));
-  clear($("main"));
+// Open the run of a request started here, once it has one.
+function follow(list) {
+  const mine = view.follow && list.requests.find((r) => r.id === view.follow);
+  if (!mine) return false;
+  if (mine.run_id || !mine.running) view.follow = null;
+  if (!mine.run_id || mine.run_id === view.runId) return false;
+  location.hash = `#run/${mine.run_id}`;
+  return true;
 }
 
-// Redraw a part of the page without losing the keyboard's place in it.
+const page = (...children) => clear($("main")).append(el("div", { class: "page" }, children));
+const back = () => el("a", { class: "back", href: "#", text: "All runs" });
+
+function showMissing(message) {
+  document.title = "Run not found - Lazaret";
+  view.data = null;
+  view.seen = null;
+  page(back(), el("h1", { text: "Run not found" }), el("p", { class: "lead", text: message }));
+}
+
+// Redraw a part of the page without losing the keyboard's place or the scroll position.
 function redraw(draw) {
   const active = document.activeElement;
   const id = active && active.id, from = active?.selectionStart, to = active?.selectionEnd;
-  const panel = document.querySelector(".decision"), top = panel ? panel.scrollTop : 0;
+  const main = $("main"), top = main.scrollTop, pageTop = window.scrollY;
   draw();
-  const after = document.querySelector(".decision");
-  if (after) after.scrollTop = top;
+  main.scrollTop = top;
+  if (window.scrollY !== pageTop) window.scrollTo(0, pageTop);
   const again = id && $(id);
   if (again && again !== document.activeElement) {
     again.focus({ preventScroll: true });
@@ -232,145 +258,118 @@ function redraw(draw) {
   }
 }
 
-// The run list.
+// The list of runs, beside whatever is open.
 function showList(data) {
-  const mine = view.follow && data.requests.find((r) => r.id === view.follow);
-  if (mine?.run_id) { view.follow = null; location.hash = `#run/${mine.run_id}`; return; }
-  if (mine && !mine.running) view.follow = null;
-  const key = JSON.stringify([data, Math.floor(Date.now() / 60000)]);
-  if (key === view.seen) return;
-  view.seen = key;
-  view.data = data;
-  const waiting = data.runs.filter((r) => r.state === "review").length;
-  document.title = waiting ? `(${waiting}) Lazaret` : "Lazaret";
+  view.list = data;
   $("who").textContent = whoText(data);
   $("request-form").hidden = !data.approver;
-  const running = data.runs.filter((r) => r.state === "running").length;
-  clear($("hero")).append(
-    el("h1", { text: "Check a model before you trust it" }),
-    el("p", { class: "says", text: !data.runs.length ? "Name a Hugging Face model to start its first run."
-      : waiting ? `${many(waiting, "run")} ${waiting === 1 ? "is" : "are"} waiting for your review${running ? `, ${running} running` : ""}.`
-        : running ? `${many(running, "run")} in progress.` : "Nothing is waiting for you." }));
-  renderFleet(data.runs);
-  redraw(() => renderList(data));
-  $("foot").textContent = "Everything here is also in the terminal: lazaret runs, lazaret status, lazaret checks.";
+  $("new-run").hidden = !data.approver;
+  const key = JSON.stringify([data, view.runId, Math.floor(Date.now() / 60000)]);
+  if (key === view.listed) return;
+  view.listed = key;
+  redraw(renderList);
 }
 
-// The newest runs that are still on their way, as ships at the step they have reached.
-function renderFleet(runs) {
-  const passage = clear($("passage"));
-  const active = runs.filter((r) => ["running", "review", "waiting", "ready"].includes(r.state)).slice(0, 4).reverse();
-  active.forEach((run, i) => {
-    const node = ship(run.state, "a", { href: `#run/${run.run_id}`, "aria-label": `${run.model}: ${run.headline}`, title: `${run.model}\n${run.headline}` });
-    // Side by side in the order they started; their colours, not their places, are the news.
-    node.style.left = `${(100 * (i + 0.5)) / active.length}%`;
-    passage.append(node);
-  });
-}
-
-function renderList(data) {
-  const main = clear($("main"));
-  const requests = data.requests.filter((r) => r.running || r.error.length);
-  if (requests.length) {
-    main.append(el("section", { class: "started" }, el("div", { class: "tools" }, el("h2", { text: "Started from this page" })),
-      el("ul", { class: "items" }, requests.map((r) => el("li", {},
-        el("div", { class: "grow" },
-          el("div", { text: r.model + (r.revision ? ` @ ${r.revision}` : "") }),
-          r.error.length ? el("pre", { text: r.error.join("\n") }) : null),
-        el("span", { class: "sub", text: ago(r.started_at) }),
-        r.run_id ? el("a", { href: `#run/${r.run_id}`, text: "Open run" }) : null,
-        el("span", { class: `tag ${r.running ? "running" : "failed"}`, text: r.running ? "Running" : "Did not start" }))))));
+function renderList() {
+  const data = view.list, box = clear($("runs"));
+  const starting = data.requests.filter((r) => (r.running && !r.run_id) || r.error.length);
+  if (starting.length) {
+    box.append(el("h2", { text: "Started here" }), el("ul", {}, starting.map((r) => el("li", {}, r.error.length
+      ? fold(`request-${r.id}`, {}, el("summary", {}, icon("failed"), el("b", { text: r.model, title: r.model }), el("small", { text: "Did not start. Show why" })), el("pre", { text: r.error.join("\n") }))
+      : el("div", { class: "flat" }, icon("running"), el("b", { text: r.model, title: r.model }), el("small", { text: "Starting" }))))));
   }
-  if (!data.runs.length) {
-    main.append(data.approver
-      ? el("div", { class: "empty", text: "No runs yet. Name a model above to see its plan. Nothing starts until you say so." })
-      : el("div", { class: "empty" }, "No runs yet. To see what a run would use:", commandLine("lazaret plan Qwen/Qwen2.5-0.5B-Instruct")));
-    return;
-  }
-  const inFilter = (run, states) => !states || states.includes(run.state) || (!!run.error && states.includes("failed"));
   const wanted = view.search.trim().toLowerCase();
-  const found = data.runs.filter((r) => inFilter(r, FILTERS[view.filter][1])
-    && (!wanted || `${r.model || ""} ${r.run_id} ${r.commit || ""}`.toLowerCase().includes(wanted)));
-  const again = () => redraw(() => renderList(data));
-  main.append(el("div", { class: "tools" }, el("h2", { text: "Runs" }),
-    FILTERS.map(([name, states], i) => el("button", {
-      type: "button", id: `filter-${i}`, class: "chip", "aria-pressed": String(view.filter === i),
-      onclick: () => { view.filter = i; view.shown = PAGE; again(); },
-    }, name, el("b", { text: data.runs.filter((r) => inFilter(r, states)).length }))),
-    el("label", { class: "hidden-label", for: "search", text: "Find a run by model, commit or run id" }),
-    el("input", { id: "search", class: "search", type: "search", placeholder: "Find a model or run id", autocomplete: "off",
-      oninput: (e) => { view.search = e.target.value; view.shown = PAGE; again(); } })));
-  $("search").value = view.search;
-  if (!found.length) { main.append(el("div", { class: "empty", text: "No runs match." })); return; }
-  main.append(el("ul", { class: "fleet" }, found.slice(0, view.shown).map(runRow)));
-  if (found.length > view.shown) {
-    main.append(el("button", { type: "button", class: "plain more", id: "more", onclick: () => { view.shown += PAGE; again(); }, text: `Show more (${found.length - view.shown} left)` }));
+  const found = data.runs.filter((r) => !wanted
+    || `${r.model || ""} ${r.run_id} ${r.commit || ""} ${r.error ? "unreadable" : stateWord(r.state)}`.toLowerCase().includes(wanted));
+  const placed = GROUPS.flatMap(([, states]) => states || []);
+  for (const [title, states] of GROUPS) {
+    const runs = found.filter((r) => (states ? states.includes(r.state) : !placed.includes(r.state)));
+    if (!runs.length) continue;
+    const shown = states ? runs : runs.slice(0, view.shown);
+    box.append(el("h2", { text: title }), el("ul", {}, shown.map(runRow)));
+    if (runs.length > shown.length) {
+      box.append(el("button", { type: "button", class: "link more", id: "more", onclick: () => { view.shown += PAGE; redraw(renderList); }, text: `Show ${runs.length - shown.length} more` }));
+    }
   }
+  if (!found.length) box.append(el("p", { class: "none", text: wanted ? "No runs match." : "No runs yet." }));
 }
+
+const stateWord = (state) => (STATES[state] || [state])[0];
+const stateIcon = (state) => (STATES[state] || ["", "pending"])[1];
 
 function runRow(run) {
   if (run.error) {
-    return el("li", {}, el("div", { class: "row-flat" }, el("span", { class: "tag failed", text: "Unreadable" }), el("span", { class: "mono", text: run.run_id }), el("span"), el("span", { class: "why", text: run.error })));
+    return el("li", {}, el("div", { class: "flat" }, icon("failed"), el("b", { text: run.run_id }), el("small", { class: "why", text: `Unreadable: ${run.error}` })));
   }
-  const steps = STEP_ORDER.map((id) => el("i", { class: run.steps[id] || "" }));
-  return el("li", {}, el("a", { href: `#run/${run.run_id}` },
-    stateTag(run.state),
-    el("div", {}, el("div", { class: "model" }, modelName(run.model)), el("div", { class: "sub mono", text: `${short(run.commit)} · run ${run.run_id.slice(-8)}` })),
-    el("div", { class: "legs", role: "img", "aria-label": STEP_ORDER.map((id) => `${id} ${run.steps[id]}`).join(", ") }, steps),
-    el("div", { class: "why", text: run.state === "running" ? run.headline : run.note || run.headline }),
-    el("div", { class: "when", text: ago(run.created_at) })));
+  const cut = run.model.lastIndexOf("/");
+  return el("li", {}, el("a", { href: `#run/${run.run_id}`, id: `run-${run.run_id}`, title: `${run.model}\n${run.headline}`, "aria-current": run.run_id === view.runId ? "true" : null },
+    icon(stateIcon(run.state)), el("b", { text: run.model.slice(cut + 1) }), el("small", { text: run.model.slice(0, cut) }),
+    el("small", { text: `${stateWord(run.state)}, ${ago(run.created_at)}` })));
 }
-const STEP_ORDER = ["resolve", "download", "scan", "template", "weight-diff", "rebuild", "gpu-test", "promote"];
+
+// Home: what is waiting, and the way to start.
+function showHome(data) {
+  const key = JSON.stringify([data, Math.floor(Date.now() / 60000)]);
+  if (key === view.seen) return;
+  view.seen = key;
+  view.data = null;
+  const count = (...states) => data.runs.filter((r) => states.includes(r.state)).length;
+  const waiting = count("review"), running = count("running");
+  document.title = waiting ? `(${waiting}) Lazaret` : "Lazaret";
+  const active = data.runs.filter((r) => ["review", "ready", "running", "waiting"].includes(r.state));
+  redraw(() => page(
+    el("h1", { text: "Check a model before you trust it" }),
+    el("p", { class: "lead", text: !data.runs.length ? "Name a Hugging Face model to see its plan. Nothing starts until you say so."
+      : waiting ? `${many(waiting, "run")} ${waiting === 1 ? "is" : "are"} waiting for your review${running ? `, ${running} running` : ""}.`
+        : running ? `${many(running, "run")} in progress.` : "Nothing is waiting for you." }),
+    data.approver ? el("button", { type: "button", id: "home-new", class: "pill primary", text: "Check a model", onclick: askModel })
+      : el("div", { class: "section" }, el("p", { class: "about", text: "This page is read only. To see what a run would use:" }), el("div", { class: "group next" }, commandLine("lazaret plan Qwen/Qwen2.5-0.5B-Instruct"))),
+    active.length ? section("Now", null, el("ul", { class: "group marked" }, active.map((r) => el("li", {}, el("div", { class: "row" },
+      icon(stateIcon(r.state)), el("a", { class: "title", href: `#run/${r.run_id}`, text: r.model }), el("span", { class: "end", text: ago(r.created_at) }),
+      el("div", { class: "body detail", text: r.headline })))))) : null));
+}
 
 // One run.
 function showRun(data) {
   view.data = data;
-  const steps = Object.fromEntries(data.steps.map((s) => [s.id, s]));
-  if (!view.step || view.auto) view.step = pickStep(data.step_order.map((id) => steps[id]), data);
-  $("request-form").hidden = true;
-  $("who").textContent = whoText(data);
-  document.title = `${(STATES[data.state] || [data.state])[0]}: ${data.source.repo_id} · Lazaret`;
+  document.title = `${stateWord(data.state)}: ${data.source.repo_id} - Lazaret`;
   tick();
   // The note changes every few seconds. It is written in place, so the page stays put.
   const key = JSON.stringify({ ...data, now: null, activity: data.activity && { ...data.activity, note: null } });
-  if (key === view.seen) return;
-  view.seen = key;
-  // Ticks for warnings that changed or went away must not carry over to a new decision.
-  const open = new Set(data.warnings.map((w) => w.label));
-  view.ticks.forEach((label) => { if (!open.has(label)) view.ticks.delete(label); });
-  renderHero(data);
-  redraw(() => { renderTrack(data, steps); renderMain(data, steps); });
+  if (key !== view.seen) {
+    view.seen = key;
+    // Ticks for warnings that changed or went away must not carry over to a new decision.
+    const open = new Set(data.warnings.map((w) => w.label));
+    view.ticks.forEach((label) => { if (!open.has(label)) view.ticks.delete(label); });
+    renderRun();
+  }
+  if (view.goTo) { const step = view.goTo; view.goTo = null; openStep(step); }
 }
 
 // The step a killed command was on, which the saved run still calls pending.
 const cutOff = (data) => (data.state === "interrupted" ? data.activity?.step : null);
 
-function pickStep(steps, data) {
-  if (cutOff(data)) return cutOff(data);
-  for (const status of ["running", "failed", "warning"]) {
-    const found = steps.find((s) => s.status === status);
-    if (found) return found.id;
-  }
-  const pending = steps.find((s) => s.status === "pending");
-  return pending ? pending.id : steps[steps.length - 1].id;
+function renderRun() {
+  const data = view.data, steps = Object.fromEntries(data.steps.map((s) => [s.id, s]));
+  redraw(() => page(back(), hero(data), track(data, steps), attention(data), details(data, steps)));
+  updateForm();
+  tick();
 }
 
-function renderHero(data) {
-  const repo = data.source.repo_id, cut = repo.lastIndexOf("/");
+function hero(data) {
+  const repo = data.source.repo_id, cut = repo.lastIndexOf("/") + 1;
   const times = data.activity?.alive
     ? [el("span", {}, "This step ", el("span", { id: "step-clock", role: "timer" })), el("span", {}, "Total ", el("span", { id: "clock", role: "timer" }))]
     : el("span", { text: `Last change ${ago(data.updated_at)}` });
-  clear($("hero")).append(
-    el("div", { class: "crumb" }, el("a", { href: "#", text: "All runs" }), ` / ${repo.slice(0, cut)}`),
-    el("h1", { text: repo.slice(cut + 1) }),
-    el("p", { class: "says", text: data.mode === "testing" ? "Testing run: it can never be promoted, whatever the results." : data.headline }),
+  return [
+    el("h1", {}, el("span", { class: "org", text: repo.slice(0, cut) }), repo.slice(cut)),
+    el("p", { class: "lead", "aria-live": "polite", text: data.mode === "testing" ? "Testing run: it can never be promoted, whatever the results." : data.headline }),
     el("div", { class: "facts" },
       el("span", {}, "Commit ", el("span", { class: "mono", title: data.source.commit, text: short(data.source.commit) })),
       el("span", {}, "Run ", el("span", { class: "mono", text: data.run_id.slice(-8), title: data.run_id })),
       el("span", { text: `Started ${ago(data.created_at)}` }), times),
-    data.activity?.alive ? el("p", { id: "doing", class: "doing", "aria-live": "off" }) : "",
-    data.approver && (data.can_cancel || data.cancelling) ? el("button", { type: "button", id: "cancel-run", class: "plain", disabled: data.cancelling, text: data.cancelling ? "Cancelling..." : "Cancel run", onclick: () => askCancel(data) }) : "");
-  tick();
+    data.activity?.alive ? el("p", { id: "doing", class: "doing", "aria-live": "off" }) : null,
+    data.approver && (data.can_cancel || data.cancelling) ? el("button", { type: "button", id: "cancel-run", class: "pill danger", disabled: data.cancelling, text: data.cancelling ? "Cancelling..." : "Cancel run", onclick: () => askCancel(data) }) : null];
 }
 
 function tick() {
@@ -401,61 +400,128 @@ function noteFor(step, signedOff) {
   return `${count("passed")} passed`;
 }
 
-function renderTrack(data, steps) {
-  const passage = $("passage");
-  const order = data.step_order;
-  const through = (id) => ["passed", "warning"].includes(steps[id].status);
-  const list = el("ol", { class: "track", "aria-label": "Steps" }, order.map((id, i) => {
-    const step = steps[id], signedOff = isSigned(data, id);
-    const note = id === cutOff(data) ? "Interrupted" : noteFor(step, signedOff);
-    return el("li", {}, el("button", {
-      type: "button", id: `step-${id}`, "aria-pressed": String(view.step === id && view.tab === "checks"),
-      "aria-label": `${data.step_names[id]}: ${note}`,
-      onclick: () => openStep(id),
-    },
-      i ? el("span", { class: `rope ${through(order[i - 1]) && step.status !== "pending" ? "done" : ""}` }) : null,
-      buoy(step.status, step.status === "warning" && signedOff), el("span", { class: "name", text: data.step_names[id] }), el("span", { class: "note", text: note })));
-  }));
-  // The ship waits at the step that is running, else the first one that has not been cleared.
-  let at = order.findIndex((id) => steps[id].status === "running" || id === cutOff(data));
-  if (at < 0) at = order.findIndex((id) => !through(id));
-  if (at < 0) at = order.length - 1;
-  let boat = passage.querySelector("div.ship");
-  if (!boat) { boat = ship(data.state); clear(passage).append(boat); }
-  boat.setAttribute("class", `ship ${STATES[data.state]?.[1] || ""}`);
-  boat.style.left = `${(100 * (at + 0.5)) / order.length}%`;
-  passage.querySelector(".track")?.remove();
-  passage.append(list);
+// What a step shows: its mark and the words beside it.
+function standing(data, step) {
+  const signedOff = isSigned(data, step.id);
+  if (step.id === cutOff(data)) return ["failed", "Interrupted"];
+  return [step.status === "warning" && signedOff ? "passed" : step.status, noteFor(step, signedOff)];
 }
 
+function track(data, steps) {
+  return el("ol", { class: "way", "aria-label": "Steps" }, data.step_order.map((id) => {
+    const [kind, note] = standing(data, steps[id]);
+    return el("li", {}, el("button", {
+      type: "button", id: `way-${id}`, class: kind === "running" ? "running" : kind === "pending" ? null : "reached",
+      "aria-label": `${data.step_names[id]}: ${note}`, title: note, onclick: () => openStep(id),
+    }, icon(kind), el("span", { class: "name", text: data.step_names[id] })));
+  }));
+}
+
+const calm = () => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
+
 function openStep(id, check) {
-  view.step = id;
-  view.auto = false;
+  view.open.add(`step-${id}`);
   view.tab = "checks";
-  const data = view.data, steps = Object.fromEntries(data.steps.map((s) => [s.id, s]));
-  history.replaceState(null, "", `#run/${data.run_id}/${id}`);
-  redraw(() => { renderTrack(data, steps); renderMain(data, steps); });
-  const target = check && document.getElementById(`check-${id}-${check}`);
-  if (target) {
-    target.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  history.replaceState(null, "", `#run/${view.data.run_id}/${id}`);
+  renderRun();
+  const target = (check && $(`check-${id}-${check}`)) || $(`step-${id}`);
+  target.scrollIntoView({ block: check ? "center" : "start", behavior: calm() });
+  if (check) {
     target.classList.add("flash-on");
     setTimeout(() => target.classList.remove("flash-on"), 1600);
   }
 }
 
-const TABS = [["checks", "Checks"], ["coverage", "What was tested"], ["files", "Files"], ["record", "Record"]];
+// What needs a person: what went wrong, what to review and what to do next.
+function attention(data) {
+  const signedOff = data.review.complete;  // the gate's own rule, from the server
+  const failed = data.steps.filter((s) => s.id !== "promote").flatMap((s) => s.checks.filter((c) => c.status === "failed" && c.reason !== "not-run").map((c) => [s.id, c]));
+  const next = data.next_steps.length ? section("What to do next", null, el("div", { class: "group next" },
+    data.next_steps.map((n) => el("div", {}, el("div", { text: n.text + (n.command ? ":" : "") }), n.command ? commandLine(n.command) : null)))) : null;
 
-function renderMain(data, steps) {
-  const main = clear($("main"));
-  const body = { checks: () => stepView(data, steps[view.step]), coverage: () => coverageView(data.coverage), files: () => filesView(data), record: () => recordView(data) }[view.tab]();
-  main.append(el("div", { class: "run" },
-    el("div", {},
-      el("div", { class: "tabs", role: "tablist", "aria-label": "About this run" }, TABS.map(([id, name]) => el("button", {
-        type: "button", role: "tab", id: `tab-${id}`, "aria-selected": String(view.tab === id), "aria-controls": "panel",
-        onclick: () => { view.tab = id; redraw(() => { renderTrack(data, steps); renderMain(data, steps); }); }, text: name }))),
-      el("div", { id: "panel", role: "tabpanel", "aria-labelledby": `tab-${view.tab}` }, body)),
-    decisionView(data)));
-  $("foot").textContent = "Every decision here is the same as `lazaret approve` or `lazaret reject`.";
+  if (data.rejected) {
+    return section("Rejected", null, el("div", { class: "group next" }, el("p", { text: data.rejected.reason }),
+      el("p", { class: "sub", text: `By ${data.rejected.by}, ${ago(data.rejected.at)}. Signature: ${data.rejection_signature}.` })));
+  }
+  if (data.promoted) return [section("In the trusted bucket", null, el("div", { class: "group next" }, el("p", { class: "mono", text: data.promoted.location }))), next];
+
+  const out = [];
+  if (failed.length) {
+    out.push(section("What went wrong", null, el("ul", { class: "group marked" }, failed.map(([step, c]) => el("li", {}, el("div", { class: "row ticked" },
+      icon("failed"), el("div", { class: "title", text: wrongOf(c) }), el("span", { class: "end", text: data.step_names[step] }),
+      el("div", { class: "body" }, checkBody(`wrong-${step}`, c), under(step, c.name))))))));
+  } else if (data.stopped && data.stopped.slice(1) !== data.headline.slice(1)) out.push(section("Why it stopped", null, el("p", { text: data.stopped })));
+
+  // Nobody can decide on a run whose state can't be authenticated: say it before they try.
+  if (data.decision_problem) {
+    if (!failed.length && !data.stopped && data.warnings.length) out.push(warningList(data, true, signedOff));
+    out.push(next);
+    if (!data.cancelled && (failed.length || data.stopped)) out.push(el("p", { class: "about", text: `It can't be approved or rejected either: ${data.decision_problem}.` }));
+    return out;
+  }
+  // The checks that were cut off never ran, so signing off the others leads nowhere.
+  if (data.cancelling || data.cancelled || (data.state === "interrupted" && data.activity?.command === "request")) return [...out, next];
+  // With warnings left, the list below is the next step, so the commands only repeat it.
+  if (!(data.state === "review" && data.approver)) out.push(next);
+  if (data.warnings.length) out.push(warningList(data, !data.approver, signedOff));
+  else if (data.approver) out.push(el("p", { class: "section" }, rejectButton()));
+  if (!data.approver) out.push(el("p", { class: "about", text: "Read only. To decide here, start `lazaret ui --by <name>`." }));
+  return out;
+}
+
+const rejectButton = () => el("button", { type: "button", id: "reject", class: "link danger", text: "Reject model", onclick: () => askReject() });
+const mineIs = (data) => (data.approver || "").toLowerCase();
+const unsigned = (data) => data.warnings.filter((w) => !w.approvers.includes(mineIs(data)));
+
+// The step's own name for the check, which the commands use, and the way to its evidence.
+function under(step, check, ...words) {
+  return el("div", { class: "small" }, words, el("span", { class: "mono", text: `${step}/${check}` }),
+    el("button", { type: "button", class: "link", id: `see-${step}-${check}`, "aria-label": `See ${step}/${check} in its step`, onclick: () => openStep(step, check), text: "See it in its step" }));
+}
+
+function checkBody(key, check) {
+  return [long(`${key}-${check.name}`, check.detail.replace(/^(note|setup): /, "")),
+    check.items.length > 1 ? fold(`${key}-items-${check.name}`, {}, el("summary", { class: "link", text: `All ${check.items.length} findings` }), el("ul", {}, check.items.map((item) => el("li", { text: item })))) : null];
+}
+
+function warningList(data, readOnly, signedOff) {
+  const routine = readOnly ? [] : unsigned(data).filter((w) => w.routine);
+  return section(signedOff ? "Signed off" : readOnly ? "Warnings" : "For you to review", readOnly ? null : rejectButton(),
+    el("ul", { class: "group marked" }, data.warnings.map((w, i) => {
+      const mine = w.approvers.includes(mineIs(data));
+      const signed = w.approvers.length ? `Signed off by ${w.approvers.join(", ")}${data.approvals_required > 1 ? ` (${w.approvers.length} of ${data.approvals_required})` : ""}` : data.approvals_required > 1 ? `Needs ${data.approvals_required} people` : null;
+      return el("li", {}, el("div", { class: "row ticked" },
+        readOnly ? icon(signedOff ? "passed" : "warning") : el("input", { type: "checkbox", id: `warning-${i}`, value: w.label, checked: mine || view.ticks.has(w.label), disabled: mine,
+          onchange: (e) => { if (e.target.checked) view.ticks.add(w.label); else view.ticks.delete(w.label); updateForm(); } }),
+        el(readOnly ? "div" : "label", { class: "title", for: readOnly ? null : `warning-${i}`, text: askOf(w.check) }),
+        el("span", { class: "end", text: data.step_names[w.step] }),
+        el("div", { class: "body" }, checkBody(`warning-${w.step}`, { name: w.check, detail: w.detail, items: w.items }),
+          under(w.step, w.check, w.routine ? el("span", { text: "Routine: the check could not apply" }) : null, signed ? el("span", { text: signed }) : null))));
+    })),
+    routine.length > 1 ? el("button", { type: "button", class: "link more", id: "tick-routine", text: `Tick the ${routine.length} routine ones`,
+      onclick: () => { routine.forEach((w) => view.ticks.add(w.label)); document.querySelectorAll(".row input").forEach((b) => { if (!b.disabled) b.checked = view.ticks.has(b.value); }); updateForm(); } }) : null);
+}
+
+const TABS = [["checks", "All checks"], ["coverage", "What was tested"], ["files", "Files"], ["record", "Record"]];
+
+function details(data, steps) {
+  const body = {
+    checks: () => el("ul", { class: "group marked" }, data.step_order.map((id) => stepRow(data, steps[id]))),
+    coverage: () => coverageView(data.coverage), files: () => filesView(data), record: () => recordView(data),
+  }[view.tab]();
+  return el("div", { class: "details" },
+    el("div", { class: "tabs", role: "tablist", "aria-label": "About this run" }, TABS.map(([id, name]) => el("button", {
+      type: "button", role: "tab", id: `tab-${id}`, "aria-selected": String(view.tab === id), "aria-controls": "panel",
+      onclick: () => { view.tab = id; renderRun(); }, text: name }))),
+    el("div", { id: "panel", role: "tabpanel", "aria-labelledby": `tab-${view.tab}` }, body));
+}
+
+function stepRow(data, step) {
+  const [kind, note] = standing(data, step);
+  return el("li", { id: `step-${step.id}` }, fold(`step-${step.id}`, { class: "step" },
+    el("summary", { class: "row", id: `open-${step.id}` }, icon(kind), el("span", { class: "title", text: data.step_names[step.id] }),
+      el("span", { class: "end" }, note, el("svg", { class: "chevron", viewBox: "0 0 8 14", "aria-hidden": "true" }, el("path", { d: "M1 1l6 6-6 6" })))),
+    el("div", { class: "inside" }, el("p", { class: "about", text: ABOUT[step.id] }), stepView(data, step))));
 }
 
 // A step: what needs reading first, then what passed, then the evidence behind it.
@@ -466,25 +532,14 @@ function stepView(data, step) {
   const first = step.checks.filter(loud).sort((a, b) => rank[a.status] - rank[b.status]);
   const passed = step.checks.filter((c) => c.status === "passed" && !c.note);
   const rest = step.checks.filter((c) => !loud(c) && c.status !== "passed");
-  const out = [
-    el("div", { class: "step-head" }, el("h2", { text: data.step_names[step.id] }),
-      step.status === "warning" && isSigned(data, step.id) ? el("span", { class: "tag passed", text: "Signed off" })
-        : step.id === cutOff(data) ? el("span", { class: "tag failed", text: "Interrupted" }) : statusTag(step.status)),
-    el("p", { class: "about", text: ABOUT[step.id] })];
   if (step.id === "promote" && !data.promoted && step.checks.length) {
     // The gate's detail repeats the blockers as they were when it ran.
-    out.push(el("p", { text: data.promotable ? "Nothing blocks promotion now." : "Nothing was signed or uploaded, because the run is blocked. The panel beside this lists why." }));
-    return out;
+    return el("p", { text: data.promotable ? "Nothing blocks promotion now." : "Nothing was signed or uploaded, because the run is blocked. The top of this page says why." });
   }
-  if (first.length) out.push(el("ul", { class: "checks" }, first.map((c) => checkItem(data, step.id, c))));
-  if (passed.length) {
-    // Opened by itself when there is nothing else to read in the step.
-    const key = `passed-${step.id}`, touched = `${key}-seen`;
-    if (!first.length && !view.open.has(touched)) { view.open.add(key); view.open.add(touched); }
-    out.push(fold(key, { class: "quiet" }, el("summary", { text: `${many(passed.length, "check")} passed` }),
-      el("dl", {}, passed.map((c) => [el("dt", { text: c.name }), el("dd", {}, long(`detail-${step.id}-${c.name}`, c.detail, ""))]))));
-  }
-  if (rest.length) out.push(el("ul", { class: "items" }, rest.map((c) => el("li", {}, el("div", { class: "grow" }, el("div", { text: c.name }), el("div", { class: "sub", text: c.detail })), el("span", { class: "tag", text: notRun(c) ? "Not run" : WORDS[c.status] })))));
+  const out = [
+    first.map((c) => checkItem(data, step.id, c)),
+    passed.length ? el("dl", { class: "pairs" }, passed.map((c) => [el("dt", { text: nameOf(c.name), title: c.name }), el("dd", {}, long(`detail-${step.id}-${c.name}`, c.detail, ""))])) : null,
+    rest.length ? el("ul", { class: "items" }, rest.map((c) => el("li", {}, el("div", { class: "grow" }, el("div", { text: nameOf(c.name) }), el("div", { class: "sub", text: c.detail })), el("span", { class: "tag", text: notRun(c) ? "Not run" : WORDS[c.status] })))) : null];
   if (!step.checks.length) {
     out.push(el("p", { class: "sub", text: step.status === "skipped" ? "This step was skipped (testing mode)." : step.status === "running" ? "Results appear here when the step ends." : "No checks have run yet." }));
   }
@@ -494,17 +549,16 @@ function stepView(data, step) {
     const execution = data.executions?.["gpu-test"];
     if (execution || data.gpu_probe || data.gpu_device) out.push(gpuBlock(execution, data.gpu_probe, data.gpu_device));
   }
-  return out.flat();
+  return out;
 }
 
 function checkItem(data, stepId, check) {
   const kind = check.status === "passed" ? "note" : check.status;
-  const word = kind === "warning" && isSigned(data, stepId, check.name) ? "Signed off" : kind === "warning" && check.routine ? "Needs review (routine)" : kind === "failed" && check.reason === "setup" ? "Failed: setup" : WORDS[kind];
-  const key = `items-${stepId}-${check.name}`;
-  return el("li", { class: `check ${kind}`, id: `check-${stepId}-${check.name}` },
-    el("div", { class: "top" }, el("span", { class: "label", text: check.name }), el("span", { class: "state", text: word })),
-    long(`detail-${stepId}-${check.name}`, check.detail.replace(/^(note|setup): /, "")),
-    check.items.length > 1 ? fold(key, {}, el("summary", { class: "sub", text: `All ${check.items.length} findings` }), el("ul", {}, check.items.map((item) => el("li", { text: item })))) : null);
+  const signed = kind === "warning" && isSigned(data, stepId, check.name);
+  const word = signed ? "Signed off" : kind === "warning" && check.routine ? "Needs review (routine)" : kind === "failed" && check.reason === "setup" ? "Failed: setup" : WORDS[kind];
+  return el("div", { class: "found", id: `check-${stepId}-${check.name}` }, icon(signed || kind === "note" ? "passed" : kind),
+    el("div", { class: "title" }, kind === "failed" ? wrongOf(check) : kind === "warning" ? askOf(check.name) : nameOf(check.name)),
+    el("div", { class: "body" }, checkBody(`item-${stepId}`, check), el("div", { class: "small" }, el("span", { text: word }), el("span", { class: "mono", text: `${stepId}/${check.name}` }))));
 }
 
 function block(title, aside, ...children) {
@@ -528,7 +582,7 @@ function scannersBlock(data) {
   const names = Object.keys(data.scanners || {});
   if (!names.length) return [];
   const scan = data.steps.find((s) => s.id === "scan");
-  return block("Scanners", null, el("ul", { class: "items" }, names.map((name) => {
+  return block("Scanners", null, el("ul", { class: "group items" }, names.map((name) => {
     const check = scan.checks.find((c) => c.name.toLowerCase() === name.toLowerCase());
     return el("li", {}, el("div", { class: "grow" }, name, " ", el("span", { class: "sub", text: data.scanners[name] })), statusTag(check ? check.status : "pending"));
   })));
@@ -642,10 +696,9 @@ function coverageView(coverage) {
   for (const r of coverage.matrix) counts[r.status] = (counts[r.status] || 0) + 1;
   const summary = Object.entries(counts).map(([k, v]) => `${v} ${(WORDS[k] || k.replace("-", " ")).toLowerCase()}`).join(", ");
   return [
-    el("h2", { text: "What this run tested" }),
     el("p", { class: "about", text: "Worked out from the checks that ran. Anything without a check says so." }),
-    el("ul", { class: "items" }, coverage.phases.map((p) => item(p.phase, p.detail, p.status))),
-    coverage.gguf ? block("GGUF", many(coverage.gguf.files.length, "file"), el("ul", { class: "items" },
+    el("ul", { class: "group items" }, coverage.phases.map((p) => item(p.phase, p.detail, p.status))),
+    coverage.gguf ? block("GGUF", many(coverage.gguf.files.length, "file"), el("ul", { class: "group items" },
       item("Served in the GPU test", coverage.gguf.serving.detail, coverage.gguf.serving.status),
       item("Weight diff against the base", coverage.gguf.weight_diff.detail, coverage.gguf.weight_diff.status),
       coverage.gguf.checks.map((c) => item(`${c.step}/${c.check}`, c.detail, c.status)))) : null,
@@ -664,16 +717,15 @@ function size(bytes) {
 }
 
 function filesView(data) {
-  if (!data.files.length) return [el("h2", { text: "Files" }), el("p", { class: "about", text: "Files are listed once the commit is pinned." })];
+  if (!data.files.length) return [el("p", { class: "about", text: "Files are listed once the commit is pinned." })];
   const dropped = data.dropped || {};
   const row = (f) => el("li", {}, el("div", { class: "grow" }, el("span", { class: "mono", text: f.path }), dropped[f.path] ? el("div", { class: "sub", text: `Dropped by the rebuild: ${dropped[f.path]}` }) : null), el("span", { class: "sub", text: size(f.size) }), el("span", { class: "tag", text: f.kind }));
   const kept = data.files.filter((f) => !f.left_out).sort((a, b) => b.size - a.size), left = data.files.filter((f) => f.left_out).sort((a, b) => b.size - a.size);
   const total = (files) => size(files.reduce((sum, f) => sum + f.size, 0));
   return [
-    el("h2", { text: `${many(kept.length, "file")}, ${total(kept)}` }),
-    el("p", { class: "about", text: "Each downloaded file must match its hash in the pinned commit." }),
-    el("ul", { class: "items" }, kept.map(row)),
-    left.length ? block("Left out, never promoted", `${many(left.length, "file")}, ${total(left)}`, el("ul", { class: "items" }, left.map(row))) : null];
+    el("p", { class: "about", text: `${many(kept.length, "file")}, ${total(kept)}. Each downloaded file must match its hash in the pinned commit.` }),
+    el("ul", { class: "group items" }, kept.map(row)),
+    left.length ? block("Left out, never promoted", `${many(left.length, "file")}, ${total(left)}`, el("ul", { class: "group items" }, left.map(row))) : null];
 }
 
 function recordView(data) {
@@ -686,110 +738,37 @@ function recordView(data) {
     ["Approved by", data.approvals.map((a) => `${a.by} (${a.reason})`).join("; ") || "nobody yet"],
     ["Promoted to", data.promoted ? data.promoted.location : "not promoted"]];
   return [
-    el("h2", { text: "Record" }), el("p", { class: "about", text: "What goes into the manifest (CycloneDX ML-BOM) that is signed when the model is promoted." }),
-    el("table", { class: "kv" }, el("tbody", {}, rows.map(([k, v]) => el("tr", {}, el("th", { scope: "row", text: k }), el("td", { text: v }))))),
+    el("p", { class: "about", text: "What goes into the manifest (CycloneDX ML-BOM) that is signed when the model is promoted." }),
+    el("div", { class: "group table" }, el("table", { class: "kv" }, el("tbody", {}, rows.map(([k, v]) => el("tr", {}, el("th", { scope: "row", text: k }), el("td", { text: v })))))),
     data.decision_problem ? el("p", { class: "about", text: "A report can't be exported, because this run's state can't be authenticated." })
       : el("p", { class: "about" }, el("a", { href: `/api/runs/${encodeURIComponent(data.run_id)}/report`, download: `lazaret-${data.run_id}.md`, text: "Export the evidence report" }))];
 }
 
-// The decision: what stands in the way, what to do about it, and the form to do it with.
-function decisionView(data) {
-  const signedOff = data.review.complete;  // the gate's own rule, from the server
-  const card = el("aside", { class: `decision ${STATES[data.state]?.[1] || ""}`, "aria-label": "Your decision" });
-  const failed = data.steps.filter((s) => s.id !== "promote").flatMap((s) => s.checks.filter((c) => c.status === "failed" && c.reason !== "not-run").map((c) => [s.id, c]));
-  const next = el("div", { class: "next" }, data.next_steps.map((n) => el("div", {}, el("div", { text: n.text + (n.command ? ":" : "") }), n.command ? commandLine(n.command) : null)));
-
-  if (data.rejected) {
-    card.append(el("h2", { text: "Rejected" }), el("p", { text: data.rejected.reason }), el("p", { class: "sub", text: `By ${data.rejected.by}, ${ago(data.rejected.at)}. Signature: ${data.rejection_signature}.` }));
-    return card;
-  }
-  if (data.promoted) {
-    card.append(el("h2", { text: "In the trusted bucket" }), el("p", { class: "mono", text: data.promoted.location }), next);
-    return card;
-  }
-  const title = data.cancelling ? "Cancelling this run" : data.cancelled ? "This run was cancelled" : data.activity?.alive ? "Checks are still running" : data.state === "interrupted" ? "This run was interrupted"
-    : failed.length || data.stopped ? "This model can't be promoted" : data.mode === "testing" ? "Testing runs are never promoted" : data.promotable ? "Ready to promote"
-      : data.warnings.length && !signedOff ? `${many(data.review.warnings - data.review.signed_off, "warning")} to review` : "Not ready yet";
-  card.append(el("h2", { text: title }));
-  if (failed.length) {
-    card.append(el("ul", { class: "blockers" }, failed.map(([step, c]) => el("li", {},
-      el("button", { type: "button", class: "link", onclick: () => openStep(step, c.name), text: `${step}/${c.name}` }), ` ${c.detail.length > 140 ? `${c.detail.slice(0, 140)}...` : c.detail}`))));
-  } else if (data.stopped && data.stopped.slice(1) !== data.headline.slice(1)) card.append(el("p", { text: data.stopped }));
-
-  // Nobody can decide on a run whose state can't be authenticated: say it before they try.
-  if (data.decision_problem) {
-    if (!failed.length && !data.stopped) card.append(warningList(data, true));
-    card.append(next);
-    if (!data.cancelled && (failed.length || data.stopped)) card.append(el("p", { class: "sub", text: `It can't be approved or rejected either: ${data.decision_problem}.` }));
-    return card;
-  }
-  if (data.cancelling || data.cancelled) {
-    card.append(next);
-    return card;
-  }
-  // The checks that were cut off never ran, so signing off the others leads nowhere.
-  if (data.state === "interrupted" && data.activity?.command === "request") {
-    card.append(next);
-    return card;
-  }
-  // With warnings left, the form below is the next step, so the commands only repeat it.
-  if (!(data.state === "review" && data.approver)) card.append(next);
-  if (data.warnings.length) card.append(warningList(data, !data.approver));
-  if (!data.approver) {
-    card.append(el("p", { class: "sub", text: "Read only. To decide here, start `lazaret ui --by <name>`." }));
-    return card;
-  }
-  card.append(signForm(data));
-  return card;
+// The bar with the reason, there while something is ticked. It stays out of the redrawn
+// part of the page, so typing is never interrupted.
+function updateForm() {
+  const data = view.data, count = data ? unsigned(data).filter((w) => view.ticks.has(w.label)).length : 0;
+  $("sign").hidden = !count;
+  if (!count) return;
+  $("reason-label").textContent = `Your reason, as ${data.approver}`;
+  $("approve").textContent = !view.reason.trim() ? "Add a reason" : `Sign off ${many(count, "warning")}`;
+  $("approve").disabled = !view.reason.trim();
 }
+$("reason").addEventListener("input", (event) => { view.reason = event.target.value; updateForm(); });
+$("reason").addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing && !$("approve").disabled) $("approve").click(); });
+$("approve").addEventListener("click", () => decide(view.data, "approve", view.reason));
 
-const mineIs = (data) => (data.approver || "").toLowerCase();
-
-function warningList(data, readOnly) {
-  const routine = data.warnings.filter((w) => w.routine && !w.approvers.includes(mineIs(data)));
-  return el("div", {},
-    routine.length > 1 && !readOnly ? el("button", { type: "button", class: "link", id: "tick-routine", text: `Tick the ${routine.length} routine ones`,
-      onclick: () => { routine.forEach((w) => view.ticks.add(w.label)); document.querySelectorAll(".warnings input").forEach((b) => { if (!b.disabled) b.checked = view.ticks.has(b.value); }); updateForm(data); } }) : null,
-    el("ul", { class: "warnings" }, data.warnings.map((w, i) => {
-      const mine = w.approvers.includes(mineIs(data));
-      const signed = w.approvers.length ? ` Signed off by ${w.approvers.join(", ")}${data.approvals_required > 1 ? ` (${w.approvers.length} of ${data.approvals_required})` : ""}.` : data.approvals_required > 1 ? ` Needs ${data.approvals_required} people.` : "";
-      return el("li", {},
-        el("input", { type: "checkbox", id: `warning-${i}`, value: w.label, checked: mine || view.ticks.has(w.label), disabled: readOnly || mine,
-          onchange: (e) => { if (e.target.checked) view.ticks.add(w.label); else view.ticks.delete(w.label); updateForm(data); } }),
-        el("label", { for: `warning-${i}`, text: w.label }),
-        el("div", { class: "more-about" }, w.routine ? "Routine: the check could not apply." : w.detail.length > 110 ? `${w.detail.slice(0, 110)}...` : w.detail, signed, " ",
-          el("button", { type: "button", class: "link", id: `read-${i}`, "aria-label": `Read ${w.label}`, onclick: () => openStep(w.step, w.check), text: "Read it" })));
-    })));
-}
-
-function signForm(data) {
-  const open = data.warnings.some((w) => !w.approvers.includes(mineIs(data)));
-  const reason = el("textarea", { id: "reason", rows: 3, placeholder: "What did you check?", oninput: () => { view.reason = reason.value; updateForm(data); } });
+function askReject() {
+  const data = view.data, dialog = $("reject-dialog"), reason = $("reject-reason"), confirm = $("reject-confirm");
+  const update = () => { confirm.disabled = !reason.value.trim(); };
+  $("reject-label").textContent = `Your reason, as ${data.approver}`;
   reason.value = view.reason;
-  const form = el("div", { class: "sign" },
-    el("label", { for: "reason", text: `Your reason, as ${data.approver}` }), reason,
-    el("div", { class: "buttons" },
-      open ? el("button", { type: "button", id: "approve", class: "primary", onclick: () => decide(data, "approve") }) : null,
-      el("button", { type: "button", id: "reject", class: "danger", text: "Reject", onclick: () => askReject(data) })));
-  queueMicrotask(() => updateForm(data));
-  return form;
-}
-
-function updateForm(data) {
-  const approve = $("approve");
-  if (!approve) return;
-  const count = data.warnings.filter((w) => view.ticks.has(w.label) && !w.approvers.includes(mineIs(data))).length;
-  approve.textContent = !count ? "Tick what you checked" : !view.reason.trim() ? "Add a reason" : `Sign off ${many(count, "warning")}`;
-  approve.disabled = !count || !view.reason.trim();
-}
-
-function askReject(data) {
-  if (!view.reason.trim()) { flash("Give a reason first."); $("reason").focus(); return; }
-  const dialog = $("reject-dialog");
-  $("reject-reason").textContent = view.reason;
+  reason.oninput = update;
+  update();
   $("reject-cancel").onclick = () => dialog.close();
-  $("reject-confirm").onclick = () => { dialog.close(); decide(data, "reject"); };
+  confirm.onclick = () => { dialog.close(); decide(data, "reject", reason.value); };
   dialog.showModal();
+  reason.focus();
 }
 
 function askCancel(data) {
@@ -808,19 +787,23 @@ function askCancel(data) {
   dialog.showModal();
 }
 
-async function decide(data, action) {
-  const open = new Set(data.warnings.filter((w) => !w.approvers.includes(mineIs(data))).map((w) => w.label));
-  const checks = [...view.ticks].filter((label) => open.has(label));
+async function decide(data, action, reason) {
+  const checks = unsigned(data).map((w) => w.label).filter((label) => view.ticks.has(label));
+  $("approve").disabled = true;  // one click, one decision
   try {
-    await api(`/api/runs/${encodeURIComponent(data.run_id)}/${action}`, action === "approve" ? { reason: view.reason, checks } : { reason: view.reason });
-    view.ticks = new Set();
-    view.reason = "";
-    view.seen = null;
+    await api(`/api/runs/${encodeURIComponent(data.run_id)}/${action}`, action === "approve" ? { reason, checks } : { reason });
+    if (view.runId === data.run_id) {
+      view.ticks = new Set();
+      view.reason = "";
+      $("reason").value = "";
+      view.seen = null;
+    }
     flash(action === "approve" ? `Signed off ${many(checks.length, "warning")} as ${data.approver}.` : `Rejected as ${data.approver}.`, true);
     refresh();
   } catch (error) {
     flash(error.message);
   }
+  updateForm();
 }
 
 // Who decides. Nobody is signed in: the name comes from --by or LAZARET_APPROVER. In
@@ -833,18 +816,33 @@ function whoText(data) {
     : `Deciding as ${data.approver} (single operator: the name is not checked)`;
 }
 
-// Starting a run: show what it would use and cost, and start it on a yes.
+// Starting a run: name it, see what it would use and cost, and start it on a yes.
+function askModel() {
+  $("new-problem").hidden = true;
+  $("new-dialog").showModal();
+  $("model").focus();
+}
+$("new-run").addEventListener("click", askModel);
+$("new-cancel").addEventListener("click", () => $("new-dialog").close());
+$("search").addEventListener("input", (event) => { view.search = event.target.value; view.shown = PAGE; if (view.list) renderList(); });
+
 $("request-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const model = $("model").value.trim(), revision = $("revision").value.trim();
-  if (!model) { flash("Name a model as owner/name, or paste its Hugging Face URL."); $("model").focus(); return; }
+  const problem = (text) => { $("new-problem").textContent = text; $("new-problem").hidden = !text; };
+  problem("");
+  if (!model) { problem("Name a model as owner/name, or paste its Hugging Face URL."); $("model").focus(); return; }
   const button = $("show-plan");
   button.disabled = true;
   button.textContent = "Reading the model...";
   try {
-    askStart(await api("/api/plan", { model, revision }), { model, revision });
+    const plan = await api("/api/plan", { model, revision });
+    if ($("new-dialog").open) {  // not closed while it was reading
+      $("new-dialog").close();
+      askStart(plan, { model, revision });
+    }
   } catch (error) {
-    flash(error.message);
+    problem(error.message);
   } finally {
     button.disabled = false;
     button.textContent = "Show plan";
@@ -862,7 +860,7 @@ function askStart(plan, asked) {
     plan.destination ? ["Stored at", plan.destination] : null,
   ].filter(Boolean);
   const problems = plan.checks.filter((c) => c.status === "failed"), warnings = plan.checks.filter((c) => c.status === "warning");
-  const notes = (found, cls) => (found.length ? el("ul", { class: `plan-notes ${cls}` }, found.map((c) => el("li", {}, el("strong", { text: `${c.name}: ` }), c.detail))) : null);
+  const notes = (found, cls) => (found.length ? el("ul", { class: `plan-notes ${cls}` }, found.map((c) => el("li", {}, el("strong", { text: `${nameOf(c.name)}: ` }), c.detail))) : null);
   const rent = gpu?.machine ? el("input", { type: "checkbox", id: "plan-rent" }) : null;
   $("plan-title").textContent = plan.blocked ? "This model would be refused" : "Start this run?";
   clear($("plan-body")).append(...[

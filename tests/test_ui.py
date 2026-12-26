@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import subprocess
 import threading
 from collections.abc import Iterator
@@ -14,6 +15,7 @@ import pytest
 from fakes import FakeHub
 from lazaret_ml.config import SECRET_NAMES, load_settings
 from lazaret_ml.runs import Check, Mode, Status, TemplateRecord
+from lazaret_ml.steps import scan, template_check
 from lazaret_ml.steps.template_check import BASE_DIR
 from lazaret_ml.ui.server import (
     OUTPUT_SUFFIX,
@@ -516,3 +518,35 @@ def test_icon_is_served(served: Served) -> None:
     reply = served.client.get("/static/icon.svg")
     assert reply.status_code == 200
     assert reply.headers["content-type"].startswith("image/svg+xml")
+
+
+def test_font_is_served_from_the_package(served: Served) -> None:
+    reply = served.client.get("/static/inter.woff2")
+    assert reply.status_code == 200
+    assert reply.headers["content-type"] == "font/woff2"
+    assert reply.content.startswith(b"wOF2")
+    assert "font-src 'self'" in reply.headers["content-security-policy"]
+
+
+def test_static_files_load_nothing_from_elsewhere(served: Served) -> None:
+    static = Path(__file__).parents[1] / "src/lazaret_ml/ui/static"
+    used = set()
+    for name in ("index.html", "app.css"):
+        text = (static / name).read_text("utf-8")
+        assert not re.search(r"(?:https?:)?//[a-z]", text)
+        used |= set(re.findall(r"/static/[\w.-]+", text))
+    for path in used:
+        assert served.client.get(path).status_code == 200, path
+
+
+def test_every_check_has_a_plain_name() -> None:
+    root = Path(__file__).parents[1] / "src/lazaret_ml"
+    script = (root / "ui/static/app.js").read_text("utf-8")
+    table = script.split("const NAMES = {", 1)[1].split("};", 1)[0]
+    named = set(re.findall(r'"?([a-z][a-z-]*)"?: "', table))
+    recorded = set()
+    for path in (root / "steps").glob("*.py"):
+        recorded |= set(re.findall(r'\brecord\(\s*"([a-z-]+)"', path.read_text("utf-8")))
+    recorded |= {*scan.CHECKS, scan.DETONATION, *template_check.CHECKS}
+    assert len(recorded) > 40
+    assert recorded - named == set()
