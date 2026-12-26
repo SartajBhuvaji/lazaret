@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.120.0] - 2026-12-26
+
 ### Changed
 
 - The web UI has a new look. Runs that need you come first in a list on the left, a run opens with what went wrong and what to review, and checks have plain names with the technical name under each finding. It also works on a phone-sized screen. The font is shipped with Lazaret, so the page still loads nothing from the internet.
