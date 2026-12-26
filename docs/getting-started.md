@@ -182,6 +182,7 @@ only: it cannot start runs, approve or reject. Nobody signs in to the page; it s
 it decides as, and in team mode it signs approvals and rejections with `LAZARET_APPROVER_KEY` from the
 environment it was started in.
 
+The runs are listed on the left, the ones that need you first. Press **+** to check a model.
 Naming a model shows its plan first: the machines, their price and where the result goes.
 Nothing starts until you press **Start run**, and a GPU machine is rented only if you tick it.
 
@@ -197,10 +198,12 @@ same from a terminal. A run that is already being signed and stored can't be can
 - It needs nothing beyond the base install. Runs started from the page are
   `lazaret request` processes; their errors are kept in `runs/ui-requests/`.
 
-A run opens on the step that needs attention. The decision and the next command are beside
-it, and the other tabs cover the rest of the run. **What was tested** has:
+A run shows its eight steps, then what needs you: what went wrong, the warnings to review
+and the next command. Tick a warning, give a reason and sign it off. Checks have plain names;
+the name the commands use, such as `scan/tensor-anomalies`, is under each finding. Every step's checks are
+listed below, and the other tabs cover the rest of the run. **What was tested** has:
 
-- **What this run tested**: the model family and its tier, the dequantised weight diff,
+- What this run tested: the model family and its tier, the dequantised weight diff,
   GGUF serving, the GPU test tier, remote-code detonation, the agent probes and the
   containment checks. Each line comes from the checks that ran. A part with no checks
   says "not exercised" with the reason; it is never shown as passed.
