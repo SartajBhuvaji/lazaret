@@ -8,6 +8,7 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - `lazaret ui` no longer prints a traceback when the browser drops a connection, such as when a tab is reloaded or closed. On WSL it opens the page in the Windows browser instead of printing a `gio` error.
+- A clean model no longer fails with "monitor is blind: 1 event(s) dropped" when Lazaret pauses briefly during a scan. gVisor now waits up to about 10 seconds to report an event, instead of 31 ms. A lost event still fails the run. For a local sandbox, copy `scripts/gvisor-trace.json` to `/etc/lazaret/` to get this.
 
 ## [0.121.0] - 2026-12-26
 

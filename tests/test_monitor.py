@@ -4,8 +4,10 @@ import json
 import socket
 import struct
 import sys
+import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -283,10 +285,14 @@ def test_repo_trace_config_covers_what_findings_need() -> None:
     sink = config["trace_session"]["sinks"][0]
     assert sink["ignore_setup_error"] is False
     assert sink["name"] == "remote"
-    # A full socket gets six retries, with at most 31 ms of requested sleep.
-    assert sink["config"]["retries"] == 6
-    assert sink["config"]["backoff"] == "1ms"
-    assert sink["config"]["backoff_max"] == "8ms"
+    # How long gVisor waits for room in a full socket before it drops an event.
+    assert 5 < sum(retry_delays(sink["config"])) < 20
+
+
+def retry_delays(config: dict[str, Any]) -> list[float]:
+    """gVisor's sleeps, in seconds, between tries to send one event."""
+    first, cap = (float(config[k].removesuffix("ms")) / 1000 for k in ("backoff", "backoff_max"))
+    return [min(first * 2 ** min(i, 20), cap) for i in range(config["retries"])]
 
 
 linux_only = pytest.mark.skipif(
@@ -330,6 +336,42 @@ def test_monitor_counts_drops_and_bad_packets(tmp_path: Path) -> None:
     report = mon.stop()
     assert report.dropped == 4
     assert report.errors
+
+
+@linux_only
+def test_a_stalled_monitor_loses_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = json.loads(monitor.PACKAGED_CONFIG.read_text(encoding="utf-8"))
+    delays = retry_delays(config["trace_session"]["sinks"][0]["config"])
+    handle, stalled = Monitor._handle, threading.Event()
+
+    def stall_once(self: Monitor, data: bytes) -> None:
+        if not stalled.is_set():
+            stalled.set()
+            time.sleep(0.3)
+        handle(self, data)
+
+    monkeypatch.setattr(Monitor, "_handle", stall_once)
+    path, total, dropped, waited = tmp_path / "m.sock", 2000, 0, 0
+    with Monitor(path) as mon:
+        sock = sandbox_side(path)
+        sock.setblocking(False)
+        for i in range(total):
+            event = packet(monitor.SYSCALL_OPEN, context() + field_bytes(6, f"/f{i}"), dropped)
+            for delay in [*delays, None]:
+                try:
+                    sock.send(event)
+                    break
+                except BlockingIOError:
+                    if delay is None:
+                        dropped += 1
+                    else:
+                        waited += 1
+                        time.sleep(delay)
+        sock.close()
+        time.sleep(0.3)
+    report = mon.stop()
+    assert waited > 6  # the old limit
+    assert (dropped, report.dropped, len(report.events)) == (0, 0, total)
 
 
 @linux_only
