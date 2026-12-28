@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.121.2] - 2026-12-28
+
 ### Changed
 
 - The README explains why the gate exists, its eight steps, the benchmark results and what Lazaret cannot detect.
