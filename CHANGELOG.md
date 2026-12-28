@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.121.3] - 2026-12-28
+
 ### Changed
 
 - PyPI lists the package as beta instead of pre-alpha.
