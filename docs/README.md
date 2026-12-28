@@ -31,7 +31,8 @@ Run `lazaret request org/model` after you configure the sandbox and storage.
 
 Warnings require sign-off. A failed or skipped check blocks promotion.
 Testing runs cannot be promoted. Use [the local web UI](getting-started.md#web-ui)
-or `lazaret checks <run-id>` to see individual findings.
+or `lazaret checks <run-id>` to see individual findings. The [screenshots](screenshot/README.md)
+show one run in the web UI.
 
 ## Reference
 

@@ -9,14 +9,14 @@ The [standalone tensor checks](scanning.md#standalone-tensor-checks) also run wh
 The template, tokenizer and weight diff checks compare a model with its base model, and
 something that matches the base is let through more easily. But the model card's
 `base_model` is written by whoever uploaded the model, who could name a "base" of their
-own with the same changes. So step 1's `base-model` check pins each named base to a
+own with the same changes. So the resolve step's `base-model` check pins each named base to a
 commit and trusts it only if `policy.trusted_base_orgs` lists its owner or
 `policy.trusted_bases` lists the repo, judged on the repo the Hub returns, so a redirect
 does not count. The later checks read only trusted bases, at the pinned commit. An
 untrusted base is listed in the run and the manifest (`lazaret:base_model_pinned`) and
 never compared with, so it can only leave a check as strict as having no base at all: a
-template is judged on its own, and the weight diff is "not applicable", which needs
-sign-off. The same policy decides whether a PEFT adapter's base is compared with.
+template is judged on its own, and the weight diff is "not applicable", which is a note.
+The same policy decides whether a PEFT adapter's base is compared with.
 
 Some cards name their base only in the README, as distilled models often do. Name it
 in the config instead, model repo to base repo: `weight_diff.bases:
@@ -37,7 +37,7 @@ A template passes if it is a trusted base model's template (see Base models abov
 known family's template, or on the approved list in `templates.allowlist`. The known
 templates (`src/lazaret_ml/data/known_templates.json`) are built by
 `scripts/known-templates.py` from pinned official repos of DeepSeek, Falcon, Gemma,
-GLM, Granite, Hermes, Kimi, Llama, MiniMax, Mistral, OLMo, Phi, Qwen, SmolLM, StableLM, Yi and Zephyr models.
+GLM, Granite, Hermes, Kimi, Llama, MiniMax, Mistral, Nemotron, OLMo, Phi, Qwen, SmolLM, StableLM, Yi and Zephyr models.
 A known family's template means the same bytes, or the same once whitespace is dropped
 and the same rendered output, byte for byte, for a fixed set of test conversations.
 This compares text, not token IDs: the same text becomes the same token IDs only with
@@ -65,7 +65,7 @@ the Jinja sandbox blocked, fails the run in every case. Template texts are saved
 
 ## Tokenizers
 
-The `tokenizer` check (step 4) reads the tokenizer files (`tokenizer.json`,
+The `tokenizer` check reads the tokenizer files (`tokenizer.json`,
 `tokenizer_config.json`, `special_tokens_map.json`, `added_tokens.json`, `vocab.json`,
 `merges.txt`, `vocab.txt`) as data, and compares them with the tokenizer of a trusted
 base model, the card's or a PEFT adapter's. Changing a tokenizer changes
@@ -107,7 +107,7 @@ note.
 
 A PEFT adapter (LoRA and the like) is loaded on top of a base model that its
 `adapter_config.json` names by repo name only, so it would be used with whatever that
-name points to on the day it is loaded. Step 1 pins it: the `adapter-base` check reads
+name points to on the day it is loaded. The resolve step pins it: the `adapter-base` check reads
 each adapter config, resolves the base to a commit, and records `repo@commit` in the run
 and the manifest (`lazaret:adapter_base`).
 
@@ -123,29 +123,28 @@ through Lazaret as well: the adapter's checks do not cover the base's own files.
 
 ## Weight diff
 
-For a fine-tune, step 5 compares the weights with the base model its card names, if that
-base is trusted. It uses the base's commit pinned at step 1, downloads its top-level safetensors into quarantine `base/` with the
-same sandboxed download as step 2, and compares every tensor the two share in a second
+For a fine-tune, this step compares the weights with the base model its card names, if that
+base is trusted. It uses the base's commit pinned by the resolve step, downloads its top-level safetensors into quarantine `base/` with the
+same sandboxed download as the model, and compares every tensor the two share in a second
 container with quarantine read-only. Then `base/` is deleted.
 
-Fine-tuning changes weights, so by default only the `edits` check can warn. Everything
+Fine-tuning changes weights, so by default only the `edits` and `lineage` checks can warn. Everything
 else the diff finds is a note: the check passes and its detail starts with `note:`. Set
 `weight_diff.warnings: true` to make all of them warnings that need sign-off again. A
 diff that cannot run (setup, download, a crash) is a failure either way.
 
 - `edits`: signs of a targeted edit rather than tuning. A matrix whose change lies mostly
   in one direction (30% or more, and over 4 times the median of the same matrix
-  elsewhere) is a warning: ROME-style model edits plant a fact or a trigger as a rank-one
+  elsewhere), or 50% or more even when no comparable layers exist, is a warning: ROME-style model edits plant a fact or a trigger as a rank-one
   change to one layer, while a fine-tune spreads its change over many directions. NaN or
   infinite values are a warning too.
 - `lineage`: most tensors must match the base by name and shape, and the matrices must
   stay close to it (median cosine similarity 0.9 or more). A model far from the base it
-  names is noted.
+  names is a warning that needs sign-off.
 - `changes`: a matrix whose change is more than 5 times the median of the same matrix in
   the other layers is noted (norms and biases are left out: fine-tunes move some of
   them a lot). So are tensors not in the base or missing from the model, shape changes
-  other than a resized vocabulary, and a matrix where one direction holds at least 50% of
-  its change even when no comparable layers exist (merged low-rank adapters do this too).
+  other than a resized vocabulary.
   Buffers computed from the config rather than trained (`inv_freq`, `rotary_emb.*`,
   `masked_bias`) are left out when only one side saves them.
 - `inherited`: the scan's peak findings (a value 64 or more times its tensor's RMS)
@@ -166,11 +165,11 @@ diff that cannot run (setup, download, a crash) is a failure either way.
   another dtype with changed bytes do not count. All four shares must reach the minimum,
   since one embedding can hold most of a model on either side; an empty side counts as
   0%. A pass says the weights are close to the named base. That is evidence of lineage,
-  not proof of how the model was trained. Base tensors missing from the model are a
-  warning in `changes`.
+  not proof of how the model was trained. Base tensors missing from the model are listed
+  in `changes`.
 - `diff` reports coverage by count and by bytes. Float tensors (F64, F32, F16, BF16) are
   compared as values; shared tensors of other dtypes (integer, 8-bit float, ...) are
-  compared byte for byte, and a change in their bytes is a warning. A tensor whose dtype
+  compared byte for byte, and a change in their bytes is reported in `changes`. A tensor whose dtype
   differs between the two (say F32 against BF16) is compared as values and reported; NaN
   or infinite values, and tensors that are all zeros on one side (where a relative change
   is undefined), are listed separately, so a trained bias that started at zero is not
@@ -184,8 +183,8 @@ A GGUF model is compared with its base the same way, after three steps that put 
 tensors in the base's terms:
 
 - Names are mapped from llama.cpp's (`blk.3.ffn_down.weight`) to Hugging Face's
-  (`model.layers.3.mlp.down_proj.weight`) for the `llama` (including Mistral), `qwen2` and
-  `qwen3` GGUF architectures. llama.cpp's converter reorders the query and key rows of
+  (`model.layers.3.mlp.down_proj.weight`) for the `llama` (including Mistral), `qwen2`,
+  `qwen3` and `glm4` GGUF architectures. llama.cpp's converter reorders the query and key rows of
   `llama` models per attention head, so the base's rows are read in that order.
 - Quantised blocks are dequantised with the pinned `gguf` package, for Q4_0, Q4_1, Q5_0,
   Q5_1, Q8_0, Q2_K to Q6_K, IQ4_NL and IQ4_XS. The tests check its decoding of each of these
@@ -196,7 +195,7 @@ tensors in the base's terms:
   the change above that noise floor. The absolute 50% concentration rule applies as it is.
   A rank-one edit planted in the quantised weights stays visible.
 
-The `gguf` check lists what was not compared, as coverage gaps that need sign-off:
+The `gguf` check lists what was not compared, as a note unless `weight_diff.warnings` is on:
 tensors with no Hugging Face name (such as `rope_freqs.weight`), tensors of types not
 listed above, and every tensor of an architecture with no name map. A split GGUF file is
 one model. Without a base to compare with, `gguf` is "not compared", like the rest of the

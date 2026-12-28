@@ -38,7 +38,7 @@ A signature establishes who rejected a run. Someone with the state key can still
 block a run by writing an unsigned rejection.
 
 - Warnings are of two kinds. A routine one is a check that could not apply to this model
-  (no base to diff, a GGUF model the GPU test cannot load, left-out files
+  (a model the GPU test cannot load, GGUF files it did not load, left-out files
   too large to scan). `--routine` signs off all
   of those at once. Anything else is a finding, and each one is named with
   `--check step/check` (repeat it for several).

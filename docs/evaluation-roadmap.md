@@ -18,7 +18,7 @@ weakness in a simpler form: every sample was written by us, one per defect, so a
 result says the check for that defect works, not that an unseen variant would be held.
 
 What follows applies their point to the parts of Lazaret that make claims about weights
-(the weight diff, step 5, and the GPU test, step 6) and keeps the structural checks
+(the weight diff and the GPU test) and keeps the structural checks
 separate.
 
 ## Two questions, kept apart
@@ -111,7 +111,9 @@ base. Today the threshold is a judgement. Calibration plan:
 ## Order of work
 
 1. Split the existing corpus into development and test recipes; freeze the test split.
-2. Collect the clean-model set and measure false positives on it.
-3. Add per-scanner baselines to the harness.
+2. Done: collect the clean-model set and measure false positives on it. The
+   [evaluation](evaluation.md) covers 27 models. Some were used to tune the checks, so a
+   set nobody has looked at is still needed.
+3. Done: add per-scanner baselines to the harness (`lazaret bench compare`).
 4. Build the synthetic backdoored fine-tunes (rented GPU, runbook first).
 5. Calibrate the weight-diff threshold and report the curve.

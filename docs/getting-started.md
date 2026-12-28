@@ -102,7 +102,7 @@ report on stdout lists the checks that need attention, then the commands to run 
 
 Use `--json` with `inspect`, `plan`, `runs`, `status` or `checks` for machine-readable output.
 
-Step 2 checks the size first: it refuses a run whose files to fetch add up to more than
+The download step checks the size first: it refuses a run whose files to fetch add up to more than
 `download.max_total_gb` (200 by default), or that has less free disk than
 `download.disk_factor` (2.2) times that total, before anything is fetched. The
 `download` check says how much it fetched. Quarantine is a folder in each run's folder;
@@ -181,6 +181,9 @@ it shows sign-off progress as the server works it out. Without `--by` the page i
 only: it cannot start runs, approve or reject. Nobody signs in to the page; it says who
 it decides as, and in team mode it signs approvals and rejections with `LAZARET_APPROVER_KEY` from the
 environment it was started in.
+
+The [screenshots](screenshot/README.md) show one run from start to finish. Use `--port` to serve the
+page on another port and `--no-open` to keep it from opening a browser.
 
 The runs are listed on the left, the ones that need you first. Press **+** to check a model.
 Naming a model shows its plan first: the machines, their price and where the result goes.

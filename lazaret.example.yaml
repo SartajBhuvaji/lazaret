@@ -53,11 +53,11 @@ scan:
   detonate_seconds: 60
 
 weight_diff:
-  # Step 5 downloads the base model a fine-tune names. Bases larger than this are not
+  # The weight diff downloads the base model a fine-tune names. Bases larger than this are not
   # downloaded, and the diff is "not applicable" (a note).
   max_base_gb: 80
-  # What the diff finds is a note, except signs of a targeted edit. true makes every
-  # finding a warning that needs sign-off.
+  # What the diff finds is a note, except signs of a targeted edit and weights that do
+  # not come from the named base. true makes every finding a warning that needs sign-off.
   warnings: false
   # The base of a model whose card does not name it, such as a distilled model that
   # names it only in its README. It replaces the card's base_model.
@@ -65,7 +65,7 @@ weight_diff:
   #   deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B: Qwen/Qwen2.5-Math-1.5B
 
 gpu_test:
-  # Step 6: none (wait; run `lazaret gpu-test <run-id>` later), local, digitalocean,
+  # Where it runs: none (wait; run `lazaret gpu-test <run-id>` later), local, digitalocean,
   # lambda or aws. Each rental is fresh and cleaned up after the attempt.
   provider: none
   # Local GPU only. Explicitly trusted revisions in org/model@<40-character commit SHA> form.
@@ -173,7 +173,7 @@ approvals:
   #   colleague@example.com: ed25519:...
 
 download:
-  # Step 2 refuses a run whose files add up to more than this before fetching anything,
+  # The download step refuses a run whose files add up to more than this before fetching anything,
   # and one with less free disk than disk_factor times that (download and rebuild).
   max_total_gb: 200
   disk_factor: 2.2
