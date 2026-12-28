@@ -105,7 +105,7 @@ Some honest models do get a warning, most often for stray JSON files such as eva
 
 ### Refused files
 
-A model with an unsupported file, or with no supported weights, is refused in step 1 and
+A model with an unsupported file, or with no supported weights, is refused by the resolve step and
 never downloaded, so no scanner sees it. The `refused-files` check then reads the files behind
 the refusal, as bytes and text, and fails on:
 
@@ -407,11 +407,12 @@ every such model: Lazaret's parser has checked its ops and tensors, and the rebu
 loaded in onnxruntime. Any other
 incomplete ModelAudit scan of a kept model fails.
 
-Step 5 compares each kept ONNX graph separately against the pinned base's
+The weight diff compares each kept ONNX graph separately against the pinned base's
 safetensors. It matches top-level F16, BF16, F32 and F64 initializers by name
 and shape, including typed fields and external data. It does not guess how an
 exporter renamed, fused or transposed weights. Missing matches, unsupported
-tensors, nested graph weights and tensor attributes can require sign-off.
+tensors, nested graph weights and tensor attributes are notes unless
+`weight_diff.warnings` is on.
 The comparison describes the weights only. Graph and load checks still run
 during rebuild.
 

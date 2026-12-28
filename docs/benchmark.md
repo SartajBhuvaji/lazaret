@@ -31,9 +31,6 @@ Its download step is simulated. The weight diff runs only for a sample whose car
 another sample in the corpus as its base. The run does not exercise remote pickle
 detonation, GPU testing, or publication. The pickle member limit is covered by separate
 detonation tests and has no detection score in the local corpus.
-Corpus v2 adds a benign phrase declared as a special token. The tokenizer
-check should flag it for review.
-
 Per-scanner skip counts use individual coverage gaps recorded by the scan. Earlier
 results may have used only the abbreviated coverage summary.
 
@@ -129,8 +126,9 @@ base. The changed graph must still trigger a lineage warning.
 ### Run the gate
 
 Use a configured sandbox and a new scratch directory. The script that builds the
-corpus is not part of this repository or the package. Keep it and the samples it
-writes outside version control.
+corpus is not part of this repository or the package. It is in a
+[Hugging Face dataset](https://doi.org/10.57967/hf/12787); ask for access on its page. Keep the
+samples it writes outside version control.
 
 ```sh
 work=$(mktemp -d)
@@ -181,7 +179,8 @@ a trillion. Their language models are not benchmarked.
 `moonshotai/MoonViT-SO-400M` and `MiniMaxAI/VTP-Small-f16d64` are small
 vision components of those families. They cover the architecture check's
 routing of specialized layouts to review, not language model behaviour.
-None of the three has a recorded `bench clean` result yet. Check both
+`MoonViT-SO-400M` needs sign-off for its Python files and `VTP-Small-f16d64` is refused for
+its license; see the [evaluation](evaluation.md). GLM-4-9B has no recorded result yet. Check both
 organizations again before each benchmark round, since new releases appear
 often.
 
@@ -190,64 +189,6 @@ catalog entries and checks their summed repository sizes before starting the
 sandbox. The default budget is 512 MiB. This estimate includes alternate formats
 but excludes separate base repositories, working copies and network retries.
 Keep the download and weight-diff limits in the sandbox configuration.
-
-### Local sandbox run on 15 December 2026
-
-The 22-case development corpus ran against the v0.50.3 worker with local
-Docker and gVisor release 20261207.4. The worker image digest was
-`sha256:245182104a55bde4823d36dea101c620c5bbfe5be4dfceb7a8c8106ba3d9bbe1`.
-External source review was disabled. Sample times summed to 1,267.7 seconds.
-
-| Method | Scored / total | Findings on defect cases | Misses on scored defects | Findings accompanied by errors | Errors without findings |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Lazaret | 20/22 | 18 | 0 | 8 | 2 |
-| Accept everything | 22/22 | 0 | 19 | 0 | 0 |
-| Fickling | 7/22 | 6 | 0 | 0 | 1 |
-| gguf-radar | 4/22 | 3 | 0 | 0 | 1 |
-| ModelAudit | 18/22 | 10 | 6 | 4 | 4 |
-| ModelScan | 7/22 | 5 | 1 | 0 | 2 |
-
-The specified defence held on 16 of 19 defect cases. A finding alone can
-fall short of an expected block. Three cases were refused without meeting
-their specified defence. The Keras case needed an optional scanner dependency,
-the GGUF case had incomplete coverage and the remote-code case needed source
-review. Two clean controls completed without findings. ModelAudit could not
-finish the PyTorch control. This counts as an error and leaves two controls
-in the false positive denominator. The results use a different review setup
-from the [evaluation](evaluation.md).
-
-The first pinned compatibility batch used four repositories from the catalog.
-The local policy refused `hf-internal-testing/tiny-random-bert` and
-`peft-internal-testing/tiny-random-BertModel-lora` before download because
-their Hub metadata did not declare a license. The runs for
-`microsoft/resnet-18` and `facebook/dinov2-small` downloaded 140,663,550
-and 176,552,592 bytes respectively. ModelAudit reported incomplete scans of
-the PyTorch copies in both. None of these four runs reached tensor verification.
-The batch gives no completed controls from which to estimate a false positive rate.
-
-### PyTorch coverage follow-up
-
-The first 11 pinned runs included one successful weight comparison.
-`Qwen/Qwen2.5-0.5B-Instruct` preserved all 290 tensors. Four repositories
-lacked a declared license and one declared a license outside local policy.
-Five stopped on incomplete pickle analysis. Four of those five also reported
-incomplete ZIP inspection. A refusal alone says nothing about model safety.
-
-To repeat the clean control, run the corpus command above with a rebuilt
-worker and inspect the `clean-torch-zip` row. With the old worker, ModelAudit
-could not inspect the source of the tensor rebuild function. With ModelAudit
-0.3.1 and modelaudit-picklescan 0.2.1 the same control passed all checks
-locally in 74.9 seconds. The worker build verifies the PyTorch 2.10.0 CPU
-wheel by SHA-256 and copies Python source and notices into a separate
-environment for ModelAudit. The version is a fixed reference for static
-analysis. It does not identify which library version produced a checkpoint.
-
-Check `scan/modelaudit` and `scan/coverage` separately. On the pinned ResNet
-and DeiT runs, providing the source resolved the pickle analysis gap but
-left two and three archive entries respectively without complete inspection.
-The adapter reports known work and prefix limits on the affected file.
-These limits still prevent promotion. Keep these runs separate from the
-original worker results when comparing scanner versions.
 
 ### Behavioural observations and calibration
 

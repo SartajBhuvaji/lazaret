@@ -89,7 +89,7 @@ lazaret report RUN_ID > report.md
 lazaret report RUN_ID --json > report.json
 ```
 
-The local UI's **Export report** action downloads the same Markdown view.
+In the web UI, **Export the evidence report** on the **Record** tab downloads the same Markdown view.
 The report uses the saved run state and decisions. It identifies the
 currently configured review policy and shows which steps did not run.
 Publication digests are copied from the saved run. An unavailable GPU
@@ -107,7 +107,9 @@ chamber report appears explicitly in its own section.
 | `src/lazaret_ml/worker/` | code that runs inside the sandbox: `main.py` (jobs), `rebuild`, `templates`, `weightdiff` |
 | `src/lazaret_ml/trust/` | `bucket.py` (trusted bucket), `manifest.py` (CycloneDX ML-BOM), `provenance.py` (SLSA), `verify.py` |
 | `src/lazaret_ml/ui/` | `server.py` (`lazaret ui`) and the page in `static/` |
-| `src/lazaret_ml/bench/` | `corpus.py` (synthetic attack corpus), `harness.py` (benchmark) |
+| `src/lazaret_ml/gpu/` | the GPU test's machine, serving harness and probes |
+| `src/lazaret_ml/providers/` | `aws.py`, `digitalocean.py`, `lambdalabs.py`: storage and rented machines |
+| `src/lazaret_ml/bench/` | `harness.py` (runs a built attack corpus and clean models), `catalog.py` (pinned models) and the other suites |
 | `src/lazaret_ml/data/` | `known_templates.json`, `worker-requirements.txt` (image packages, hash-locked) |
 | `scripts/` | `setup-wsl-sandbox.sh`, `gvisor-trace.json` (what gVisor reports), `known-templates.py` |
 | `tests/` | pytest suite; `tox -e sandbox` runs the tests that start real containers |
@@ -119,7 +121,7 @@ chamber report appears explicitly in its own section.
 `gpu-test` and `promote` commands append to the same log. The active file
 rotates at approximately 50 MiB and older parts are compressed.
 
-Use `lazaret -v request … --json` for live step and operation summaries,
+Use `lazaret -v request MODEL --json` for live step and operation summaries,
 or `-vv` to include check statuses and detailed scanner, proxy, pickle,
 and GPU monitor events. Set `LAZARET_VERBOSE=1` or `2`
 for the same views. Live diagnostics go to stderr. The log records

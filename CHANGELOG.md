@@ -9,6 +9,7 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 - The README explains why the gate exists, its eight steps, the benchmark results and what Lazaret cannot detect.
 - `docs/screenshot` shows one run in the web UI, from the plan to the signed model.
+- The guides match how the weight diff, the GPU test and the web UI work now, and no longer carry early benchmark runs.
 
 ## [0.121.1] - 2026-12-26
 

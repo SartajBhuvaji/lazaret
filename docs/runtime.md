@@ -73,7 +73,7 @@ padding or after the last tensor) are cleared, and are a warning that needs sign
 
 ## GPU test
 
-The GPU test loads the model with vLLM or SGLang on a GPU, from exactly the files promotion would
+The GPU test loads the model with vLLM or SGLang on a GPU, or llama.cpp for a GGUF model, from exactly the files promotion would
 upload (the kept files plus the rebuilt weights), and runs a few test prompts. It runs after
 the rebuild, so a file the model needs but that was left out is caught before promotion.
 
@@ -105,8 +105,8 @@ rent the machine named in the config.
 
 `request` and `gpu-test` show the machine and its price and ask before renting it. The yes
 given at the start of `request` covers any machine that costs no more by the time the GPU
-test runs. Use `--yes` where there is no terminal, as in a script or with `--json`. Runs
-started from the web UI do not ask.
+test runs. Use `--yes` where there is no terminal, as in a script or with `--json`. The web UI
+shows the machine in the plan and rents it only if you tick the box.
 
 `gpu_test.max_cost_usd` is a limit on the hourly price times `max_minutes`. A machine above
 it is never rented, with or without `--yes`, and neither is one whose price is not known:
@@ -123,12 +123,14 @@ config, so the first connection checks a known key. The boot config also schedul
 shutdown after `gpu_test.max_minutes` (90 by default; on AWS the instance then
 terminates). The files are hashed on the machine and must match the promoted set exactly,
 except for GGUF files beside safetensors weights, which the test does not load.
-The default serving images for vLLM and SGLang are pinned by digest.
+The default serving images are pinned by digest. A GGUF model is served in two containers, see
+[GGUF models](gpu-runbook.md#gguf-models).
 The container runs with the GPU, no network, a read-only root
 filesystem and the model mounted read-only, with remote code off.
 
-- `machine`: a working GPU. A model with no loadable Hugging Face safetensors variant
-  (GGUF only, or no `config.json`) is "not applicable", a warning that needs sign-off.
+- `machine`: a working GPU. A model with nothing the test can load (no `config.json` and no
+  complete GGUF file, or GGUF only with `gpu_test.serve_gguf: false`) is "not applicable", a
+  warning that needs sign-off.
   That is decided before the provider is: such a model is not left waiting for a GPU.
 - `variants`: when GGUF weights sit beside safetensors weights, the safetensors variant is
   tested and the GGUF files are listed as not loaded, a warning that needs sign-off.

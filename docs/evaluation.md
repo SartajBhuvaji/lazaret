@@ -12,7 +12,9 @@ separate quantization development suite.
 ## What is measured
 
 **Attack corpus.** Small synthetic attack samples and clean controls, built by a script
-that is kept outside this repository and package. None is real malware, and the payloads
+that is kept outside this repository and package, in a
+[Hugging Face dataset](https://doi.org/10.57967/hf/12787). Access to its files is approved by
+hand. None is real malware, and the payloads
 only call harmless commands. Each sample says which defence should stop it:
 
 - **block**: a check fails on a finding.
@@ -50,7 +52,7 @@ stored with `lazaret bench relabel FILE`; nothing is run again, and the file kee
 `relabelled_from`, so a rescored past run is never presented as a fresh one.
 
 `lazaret bench run DIR` serves each sample from a local stand-in for the Hub, copies its
-files into quarantine (in place of step 2), and runs the real resolve, scan, template,
+files into quarantine (in place of the download step), and runs the real resolve, scan, template,
 weight diff and rebuild steps in the gVisor sandbox. The weight diff compares a sample
 whose card names another sample as its base (`base_model: bench/<id>`); the base is copied
 from the corpus folder and checked against its pinned hashes. Each scanner's column says
@@ -197,9 +199,9 @@ Clean models, Lazaret 0.115.1, 2026-12-25:
   the same people who wrote the defences. It shows that each defence works on a clear
   case of its attack class, not how well Lazaret does against real or adaptive attacks.
   Real published samples are not included.
-- Step 2 is replaced by a local copy in the corpus run, so the download sandbox is
+- The download step is replaced by a local copy in the corpus run, so the download sandbox is
   only exercised by the clean models.
-- The GPU test (step 6) and promotion are not part of either benchmark.
+- The GPU test and promotion are not part of either benchmark.
 - Every sample tests a structural defect (unsafe code, a lying header, a poisoned
   template). None is a backdoor trained into the weights, so these numbers are not a
   backdoor detection rate. [evaluation-roadmap.md](evaluation-roadmap.md) plans how that
@@ -209,7 +211,7 @@ Clean models, Lazaret 0.115.1, 2026-12-25:
 ## Reproducing
 
 ```bash
-python build_corpus.py ./bench-corpus   # the corpus script, kept apart
+python build_corpus.py ./bench-corpus   # from the dataset above
 lazaret bench all ./bench-corpus --out benchmark.json
 lazaret bench report --all benchmark.json
 ```
