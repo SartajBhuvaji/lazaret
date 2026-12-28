@@ -1,9 +1,5 @@
 # Lazaret
 
-[![PyPI](https://img.shields.io/pypi/v/lazaret-ml)](https://pypi.org/project/lazaret-ml/)
-[![Python](https://img.shields.io/pypi/pyversions/lazaret-ml)](https://pypi.org/project/lazaret-ml/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/SartajBhuvaji/lazaret/blob/main/LICENSE)
-
 Lazaret checks a Hugging Face model before you let it into your own storage. It pins the
 model to one commit, scans it in sandboxes, rebuilds the weights, tries the result on a GPU,
 then signs it and copies it to a bucket you trust. Your servers load models from that bucket
