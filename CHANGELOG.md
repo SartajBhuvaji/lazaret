@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.121.5] - 2027-01-01
+
 ### Changed
 
 - The paper is rewritten so its argument is easier to follow, and a few numbers and descriptions in it are corrected.
