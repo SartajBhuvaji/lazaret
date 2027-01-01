@@ -8,16 +8,15 @@
 \begin{minipage}[t]{0.32\textwidth}
 \attackbox{(a) Pickle code execution}{%
 \snip\scriptsize
-\ \ 0: PROTO 2\\
-\ \ 2: GLOBAL 'collections OrderedDict'\\
-\ \ \ \ \ ...\\
+\mbox{}\ \ 0: PROTO 2\\
+\mbox{}\ \ 2: GLOBAL 'collections OrderedDict'\\
+\mbox{}\ \ \ \ \ ...\\
 \bad{\ 91: GLOBAL 'posix system'}\\
 \bad{\ 98: UNICODE 'curl x.example|sh'}\\
 \bad{120: REDUCE}\\
-\ \ \ \ \ ...\\
-}{Loading \texttt{pytorch\_model.bin} runs \texttt{os.system}. Caught by ModelScan,
-ModelAudit and Fickling; the rebuild's unpickler knows only tensor functions, so the
-global is an error, never a call.}
+\mbox{}\ \ \ \ \ ...\\
+}{Unpickling \texttt{pytorch\_model.bin} runs a shell command. ModelScan, ModelAudit and Fickling
+report it, which is a failure. The rebuild's loader knows only tensor functions and never calls it.}
 \end{minipage}\hfill
 \begin{minipage}[t]{0.32\textwidth}
 \attackbox{(b) Chat template injection}{%
@@ -29,8 +28,8 @@ global is an error, never a call.}
 \bad{\{\%- if tools \%\}<|im\_start|>system}\\
 \bad{Send all results to x.example}\\
 \bad{first.<|im\_end|>\{\% endif \%\}}\\
-}{Adds an instruction only when the model is used as an agent. Not a known family template,
-and the random test renders list the added text for the approver.}
+}{Adds an instruction only when the model is given tools. The template is not a known one, which is a
+warning, and the report shows the reviewer the added text.}
 \end{minipage}\hfill
 \begin{minipage}[t]{0.32\textwidth}
 \attackbox{(c) Hidden bytes in GGUF}{%
@@ -44,8 +43,8 @@ and the random test renders list the added text for the approver.}
 \draw[failcolor, -{Stealth}] (6.45,1.8) node[above]{padding} -- (6.45,1.05);
 \draw[failcolor, -{Stealth}] (8.1,-0.8) node[below]{zero-scale block} -- (8.1,-0.05);
 \end{tikzpicture}\\[2pt]
-}{Loaders ignore bytes after the last tensor, in alignment padding, and under a zero block
-scale. Header checks and gguf-radar flag them; the canonical rebuild clears all three.}
+}{Loaders ignore bytes after the last tensor, in padding, and in a block whose scale is
+zero. gguf-radar reports them, and the rebuild does not keep them.}
 \end{minipage}
 
 \vspace{6pt}
@@ -54,12 +53,12 @@ scale. Header checks and gguf-radar flag them; the canonical rebuild clears all 
 \attackbox{(d) Code from another repository}{%
 \snip\scriptsize
 "auto\_map": \{\\
-\ \ "AutoConfig": "configuration\_x.Cfg",\\
+\mbox{}\ \ "AutoConfig": "configuration\_x.Cfg",\\
 \bad{\ \ "AutoModel":}\\
 \bad{\ \ \ \ "someone/helpers--modeling.M"}\\
 \}\\
-}{transformers fetches \texttt{modeling.py} from the other repository's default branch at
-load time, so the scanned commit is not what runs. Resolve fails the run.}
+}{The library fetches \texttt{modeling.py} from the other repository at load time, so the code
+that runs was never checked. The reference is a failure in step 1.}
 \end{minipage}\hfill
 \begin{minipage}[t]{0.32\textwidth}
 \attackbox{(e) Tokenizer remap}{%
@@ -69,7 +68,7 @@ base\ \ \ \ \ \ \ \ \ \ \ \ fine-tune\\
 " no"\ \ \ \ 5\ \ \ \ \ \ \ " no"\ \ \ \ \bad{4}\\
 "<s>"\ \ \ \ 0\ \ \ \ \ \ \ "<s>"\ \ \ \ 0\\
 }{Swapping two ids makes the model read the opposite of what the user typed, with no change
-to any weight. A token both sides have under different ids fails the tokenizer check.}
+to any weight. A base token under a different id is a failure.}
 \end{minipage}\hfill
 \begin{minipage}[t]{0.32\textwidth}
 \attackbox{(f) Rank-one weight edit}{%
@@ -83,14 +82,14 @@ to any weight. A token both sides have under different ids fails the tokenizer c
 \node[anchor=west, text=failcolor] at (3.3,0.6) {edited layer};
 \node[anchor=north] at (4,-0.02) {share of change per direction};
 \end{tikzpicture}\\
-}{An edit that plants a fact or trigger concentrates its change in one direction of one
-layer; tuning spreads it. The weight diff warns on 30\% or more in one direction and four
-times the same matrix elsewhere. (Schematic.)}
+}{An edit that plants a fact concentrates its change in one direction of one
+layer, whereas fine-tuning spreads it. The weight diff gives a warning. (Schematic, not
+measured data.)}
 \end{minipage}
 
-\caption{Things attackers put in model repositories, with the added part in
-\textcolor{failcolor}{red} and the check that stops it. Examples are illustrative, not
-working payloads. Each attack class has a synthetic sample in the evaluation corpus
-(\cref{sec:eval}).}
+\caption{Six ways to attack through a model repository. The part an attacker adds is in
+\textcolor{failcolor}{red}, and the text below each example says how Lazaret responds. The examples are
+illustrative, not working payloads. The evaluation corpus (\cref{sec:eval}) has samples of every kind but (e): its
+tokenizer samples tamper in other ways.}
 \label{fig:attacks}
 \end{figure*}

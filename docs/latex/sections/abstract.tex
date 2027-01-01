@@ -1,18 +1,15 @@
 \begin{abstract}
-Open model weights are shipped as files that a serving stack loads directly, and several of
-the formats in common use can run code or hide tampering when they are loaded. Lazaret is a
-fail-closed gate that stands between a Hugging Face repository and a trusted bucket. It pins
-a model to a commit, downloads it into a sandbox, scans it with several tools, checks its
-chat template, rebuilds the weights into a canonical form, tests the model on a GPU, and
-then signs and promotes only the exact set of files it checked. An unsupported format, a
-scanner that cannot finish, or a missing credential refuses the model rather than letting it
-through. We evaluate the gate on a corpus of 97 synthetic attack samples in 49 classes, 20
-clean controls, and 27 pinned public models. Version 0.115.1 stops all 97 attacks with
-the defence each was written to trigger, seven of them by checks added after an earlier run had
-missed them. No clean control raises a false alarm.
-Of the 27 real models, 16 need no sign-off, six need one, and five are refused; none is
-blocked by a finding. We wrote the corpus alongside the gate and used some of these models to
-tune the checks, so the numbers show that the defences work as designed, not how they
-fare against attacks nobody has seen. Lazaret is open source and published on PyPI as
-\texttt{lazaret-ml}.
+Open model weights are distributed as files that can run code or change a model's behaviour without any
+sign to the user. Scanners exist for some file types, but a scanner that crashes or cannot parse a file
+may report nothing, which looks the same as a clean result. We present Lazaret, a gate between the Hugging
+Face Hub and the storage bucket from which an organisation serves its models. Lazaret pins a model to one
+commit, checks it in sandboxes, rewrites its weight files, loads the result on a GPU, and signs and uploads
+only what it checked. The gate is \emph{fail-closed}: a check that cannot be completed keeps the model out.
+Results that are suspicious but may be legitimate wait for a person's approval. On 97 synthetic attacks in
+49 classes, version 0.115.1 blocks 57 and holds 40 for approval; for seven of the 97, we added the checks
+only after an earlier run had missed the problem. Of 20 clean samples, 19 pass and one is refused as
+unsupported. Of 27 public models, 14 pass, two need only a routine approval, six need a person to judge a
+finding, and five are refused over a licence, an unsupported format or an unfinished check. This benchmark excludes the GPU
+test. We wrote the attacks alongside the gate and tuned some checks on some of the public models, so the results show that the defences work as designed, not how they would fare against unseen
+attacks. Lazaret is open source.
 \end{abstract}

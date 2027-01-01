@@ -11,6 +11,13 @@
 % Swap the style file here when a venue is chosen.
 \usepackage[accepted]{icml2025}
 
+% The style asks for Times, which the tectonic build does not have; without a replacement
+% all bold, italic and typewriter text is lost. TeX Gyre Termes is a free Times.
+\usepackage[no-math]{fontspec}
+\setmainfont{texgyretermes}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold,
+  ItalicFont=*-italic, BoldItalicFont=*-bolditalic]
+\setmonofont{lmmono10-regular.otf}[Scale=0.95]
+
 \usepackage{amsmath}
 \usepackage{amssymb}
 \usepackage[capitalize,noabbrev]{cleveref}
@@ -67,12 +74,11 @@ Package: \url{https://pypi.org/project/lazaret-ml/} (\texttt{pip install lazaret
 \input{sections/overview}
 \input{sections/resolve}
 \input{sections/scan}
-\input{sections/formats}
 \input{sections/template}
 \input{sections/weightdiff}
+\input{sections/formats}
 \input{sections/gputest}
 \input{sections/promote}
-\input{sections/dataset}
 \input{sections/evaluation}
 \input{sections/related}
 \input{sections/limitations}

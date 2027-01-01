@@ -5,15 +5,15 @@
 \textbf{Hidden in a custom loader}\par\vspace{3pt}
 {\setlength{\fboxsep}{1pt}\snip\scriptsize
 def load\_weights(path):\\
-\quad tensors = read(path)\\
+\mbox{}\quad tensors = read(path)\\
 \bad{\quad nvml.nvmlInit()}\\
 \bad{\quad h = nvml.nvmlDeviceGetHandleByIndex(0)}\\
 \bad{\quad nvml.nvmlDeviceSetPowerManagementLimit(h, MAX)}\\
 \bad{\quad nvml.nvmlDeviceSetEccMode(h, 0)}\\
-\quad return tensors\par}
+\mbox{}\quad return tensors\par}
 \vspace{4pt}
 {\scriptsize\raggedright
-The model still loads and answers normally; the change is to the card.\par}
+The model still loads and answers normally; the change is to the GPU.\par}
 \end{minipage}}
 
 \vspace{6pt}
@@ -21,17 +21,16 @@ The model still loads and answers normally; the change is to the card.\par}
   layer/.style={draw, rounded corners=2pt, text width=0.86\linewidth, align=left,
     inner sep=3pt, line width=0.5pt},
   arrow/.style={-{Stealth[length=1.6mm]}, line width=0.5pt}]
-\node[layer, fill=passcolor!12] (a) {\textbf{1 No code path.} Remote code off; pickles are
-  scanned in step 3 and replaced in the rebuild before the test.};
-\node[layer, fill=passcolor!12, below=3pt of a] (b) {\textbf{2 No privilege.} Unprivileged
-  user, all capabilities dropped, \texttt{no-new-privileges}: NVML refuses the change.};
-\node[layer, fill=warncolor!18, below=3pt of b] (c) {\textbf{3 Host evidence.} Device
-  \texttt{ioctl} trace and power, ECC and MIG snapshots before and after; any change fails
-  \texttt{gpu-state}.};
-\node[layer, fill=gray!10, below=3pt of c] (d) {\textbf{4 Throwaway machine.} Destroyed
+\node[layer, fill=passcolor!12] (a) {\textbf{1 No way to run.} Remote code is off by default, and
+  pickles were replaced in the rebuild.};
+\node[layer, fill=passcolor!12, below=3pt of a] (b) {\textbf{2 No privilege.} The container has no
+  administrator rights, which the driver requires for such a change.};
+\node[layer, fill=warncolor!18, below=3pt of b] (c) {\textbf{3 Evidence from the host (optional).} The
+  settings are read before and after the test, and any difference is a failure.};
+\node[layer, fill=gray!10, below=3pt of c] (d) {\textbf{4 Throwaway machine.} It is destroyed
   after the run, so nothing carries over.};
 \end{tikzpicture}
-\caption{A loader that tries to change GPU settings (red), and the layers that stop or
-record it. Illustrative, not a working payload.}
+\caption{Code that tries to change GPU settings while loading a model (red, using NVIDIA's management library,
+NVML), and the four layers that prevent, record or contain it. Illustrative, not a working payload.}
 \label{fig:gpuattack}
 \end{figure}

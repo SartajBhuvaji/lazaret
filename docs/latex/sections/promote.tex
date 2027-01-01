@@ -1,20 +1,17 @@
-\section{Rebuild, Sign and Promote}
-\label{sec:rebuild}
+\section{Sign and Promote}
+\label{sec:promote}
 
-\paragraph{Rebuild.} Every weight file is written again in canonical form. Three containers are used
-so that the one writing the files never vouches for them: one hashes the source tensors, one writes
-the new files, and one reads them back and hashes them. All must agree.
+Step~8 turns the evidence into a decision and a record that others can verify. It is the
+only step with credentials for the trusted bucket.
 
-\paragraph{Manifest and signature.} Lazaret writes a CycloneDX bill of materials~\cite{cyclonedx}
-with the source commit, every file and hash, the files left out, all check results, and every
-warning with who approved it. It also writes an SLSA provenance statement of what each step ran. The
-folder is then signed with OpenSSF model signing~\cite{modelsigning}.
+\paragraph{Decision.} Lazaret will not promote a run that has a failure, an unsigned warning,
+out-of-date evidence or a skipped check, or whose GPU test loaded other files. It also checks a keyed hash over the run's saved state, so that results edited on disk are noticed.
 
-\paragraph{Promotion.} This is the only step with credentials for the trusted bucket. It refuses a
-run with a failure, a skip, testing mode, a missing sign-off, out-of-date evidence, or a GPU test
-that loaded other files. Objects are written once and checked by hash, and a marker is written last,
-so an interrupted upload is never taken for a finished one.
+\paragraph{Record.} Lazaret writes an inventory of the model, a CycloneDX bill of materials~\cite{cyclonedx}. It lists the source commit, every file and hash, the files left out, all
+check results, and who approved each warning. A second document, in the SLSA provenance format, records what each step ran. The folder is then signed with OpenSSF model signing~\cite{modelsigning}, so the signature covers the model and its record.
 
-\paragraph{Afterwards.} A consumer runs \texttt{verify} to check that a folder is what the gate
-signed. That does not prove the files are safe. \texttt{rescan} runs newer scanners over a promoted
-model and sends new findings back for review.
+\paragraph{Upload.} Each file is written once and checked by hash, and a marker file written last shows that the upload is complete.
+
+\paragraph{After promotion.} Before serving, a consumer runs \texttt{lazaret verify} to confirm that
+a folder is what the gate signed. This proves where the folder came from, not that it is safe. Because scanners improve,
+\texttt{lazaret rescan} runs current versions over a promoted model and returns new findings for review.

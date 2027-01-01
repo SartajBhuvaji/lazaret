@@ -1,20 +1,21 @@
 \section{Weight Diff}
 \label{sec:weightdiff}
 
-File scanners cannot see a behaviour written into the weights. When a fine-tune names a trusted base,
-Lazaret downloads the base at a pinned commit and compares every tensor the two share, reading the
-file bytes and never loading the model. Two results need sign-off:
+Step~5 looks for behaviour written into the weights after training. Such an edit can leave well-formed files
+and normal-looking values, so it becomes visible only by comparison. When a model
+names a trusted base, Lazaret downloads that base at its recorded commit and compares every tensor the two
+share. Two results are warnings:
 
 \begin{itemize}
-\item \texttt{lineage}: the weights do not come from the base the card names. Most tensors must match
-by name and shape, with a median cosine similarity of at least 0.9.
-\item \texttt{edits}: the signature of a targeted edit. A rank-one edit such as
-ROME~\cite{meng2022rome} changes one layer in a single direction, while fine-tuning spreads its
-change over many. A matrix is reported when 30\% or more of its change lies in one direction and that
-is over four times the share in other layers, or when it is 50\% or more on its own.
+\item \textbf{Lineage:} the weights do not appear to come from the named base. Most tensors must match in name
+and shape, with a median cosine similarity of at least 0.9.
+\item \textbf{Edits:} the change looks targeted. Methods such as ROME~\cite{meng2022rome} insert a
+fact by changing one layer in a single direction (a rank-one edit), whereas fine-tuning
+spreads its change over many (\cref{fig:attacks}f). A matrix is reported when at least 30\% of its change lies in
+one direction and this is over four times the median share for the same matrix in other layers, or when the share is at least 50\%.
 \end{itemize}
 
-Everything else the diff finds is a note by default, because nearly every honest fine-tune would
-raise it. A large weight that the base has at the same position is also a note. The diff does not
-apply to merges, adapters or models that are already quantised. If the base cannot be found, the
-comparison is skipped with only a note.
+Other differences are notes by default, because nearly every honest fine-tune has them.
+The comparison does not apply to merged models, adapters or safetensors weights that
+are already quantised. A missing trusted base is only a note, which departs from the strictness elsewhere
+because many honest models name no base.

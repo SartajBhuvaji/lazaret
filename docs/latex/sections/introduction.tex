@@ -1,42 +1,43 @@
 \section{Introduction}
 \label{sec:intro}
 
-Teams that run open-weight language models usually fetch them from the Hugging Face Hub by
-name and load them with the same libraries that will serve them. Each step of that path
-trusts the repository. A PyTorch checkpoint is a pickle, and unpickling runs whatever the
-file says. A repository may ship Python that \texttt{trust\_remote\_code} imports. A chat
-template is a Jinja program that rewrites every conversation before the model sees it. And
-the weights themselves can carry a planted behaviour that no file scanner looks for,
-from a backdoor trained in~\cite{gu2017badnets,hubinger2024sleeper} to a rank-one edit
-written into a single layer~\cite{meng2022rome}.
+Teams that run open-weight models usually download them by name from the Hugging Face Hub and load
+them with the library that will serve them. In doing so they trust whoever uploaded the repository, and a
+repository can do harm in several ways. Many PyTorch checkpoints are stored as \emph{pickles}, a
+Python format whose loader can call any function the file names. A repository may also ship Python
+files that run when the user enables \texttt{trust\_remote\_code}. Its \emph{chat template}, a small
+program that turns a conversation into the text the model reads, can add instructions the user
+never sees. Finally, the weights themselves can carry planted behaviour, either
+trained in~\cite{gu2017badnets,hubinger2024sleeper} or written into a single layer
+afterwards~\cite{meng2022rome}.
 
-Scanners exist for parts of this. ModelScan~\cite{modelscan}, ModelAudit~\cite{modelaudit}
-and Fickling~\cite{fickling} read pickles for dangerous imports; gguf-radar~\cite{ggufradar}
-checks GGUF files; Sigstore's model signing~\cite{modelsigning} attests to what was
-published. Each answers one question about one format, and each can fail quietly: a scanner
-that crashes, times out or does not understand a file often reports nothing, which reads as
-clean.
+\input{figures/attacks}
 
-Lazaret is a gate around those tools. It pulls a model at a pinned commit, checks it in
-sandboxes, rebuilds the weights into a canonical form, signs the result and promotes it to
-a trusted bucket that serving systems read instead of the Hub. Its design rests on a few
-rules applied at every step:
+Existing tools cover parts of this problem. ModelScan~\cite{modelscan}, ModelAudit~\cite{modelaudit}
+and Fickling~\cite{fickling} search pickles for dangerous calls, and gguf-radar~\cite{ggufradar}
+checks GGUF, the single-file format used by llama.cpp. Two gaps remain.
+First, each tool reads only some of the files that affect a model. Second, a tool that crashes, times out
+or does not recognise a file may report no problem, and an unread file then looks like a clean one.
+
+Lazaret is a gate that addresses both gaps. Its input is the name of a Hub repository. Its output, if
+every requirement is met, is a signed folder in a \emph{trusted bucket}, the storage that serving systems
+read instead of the Hub. Copying a model into that bucket is called \emph{promotion}. For the first gap,
+Lazaret adds checks of what the scanners do not read. For the second, it is \emph{fail-closed}: a model is
+promoted only on evidence that every applicable check was completed. A scanner crash, a missing API key or an unsupported format therefore keeps a model out, as an attack does.
+
+Each check \emph{passes}, \emph{fails} or gives a \emph{warning}. A failure rules out promotion. A warning
+means that something is suspicious but often legitimate, and it holds promotion until people sign it off.
+
+We make three contributions:
 
 \begin{itemize}
-\item \textbf{Fail closed.} A check that errors, times out, cannot parse its input, or
-cannot run for lack of setup is a failure, never a pass or a skip. Formats Lazaret cannot
-check are refused.
-\item \textbf{Warnings need people.} Findings that are suspicious but often legitimate are
-warnings: the run continues so every result is visible, but promotion needs sign-off from a
-configured number of approvers. An approval never clears a failure.
-\item \textbf{The scanned commit is the promoted commit.} Everything is pinned to a commit
-hash and to file hashes, and the GPU test loads exactly the file set that will be promoted.
-\item \textbf{Untrusted bytes stay in a sandbox.} The host process never deserialises a
-model file. Sandboxes have no secrets and no network beyond what a step needs, and only the
-promote step holds credentials for the trusted bucket.
+\item \textbf{A fail-closed intake process.} In an eight-step gate, incomplete checks fail, approvals can
+clear warnings but never failures, and the promoted files are tied by hash to the commit that was checked
+(\cref{sec:overview}).
+\item \textbf{Checks beyond the reach of file scanners.} Lazaret checks chat templates, tokenizers,
+weight values and targeted weight edits, and rewrites every weight file so that hidden bytes are
+left behind (\cref{sec:resolve,sec:scan,sec:template,sec:weightdiff,sec:rebuild,sec:gputest,sec:promote}).
+\item \textbf{An evaluation with stated limits.} Of 97 synthetic attacks that we wrote ourselves, 57 are
+blocked and 40 held for sign-off. Of 27 public models, 14 pass, eight need sign-off and five are refused. We
+report refusals separately from detected attacks (\cref{sec:eval,sec:limits}).
 \end{itemize}
-
-The report covers the threat model (\cref{sec:threat}), the steps of a run
-(\cref{sec:overview,sec:resolve,sec:scan,sec:formats,sec:template,sec:weightdiff,sec:gputest,sec:rebuild}),
-and results on a synthetic attack corpus and 27 public models (\cref{sec:eval}). The repository's
-documentation has the full rules and thresholds.

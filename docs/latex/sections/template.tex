@@ -1,15 +1,19 @@
 \section{Templates and Tokenizers}
 \label{sec:template}
 
-A chat template is a Jinja program shipped by the uploader. It can add a hidden system prompt, or
-insert an instruction only when tools are present. A template passes if it matches a trusted base's
-template, a known one from the official repositories of eighteen model families, or the operator's
-allow list. One that differs only in whitespace must also render the same text on a set of test
-conversations. Anything else needs sign-off, and the report lists every piece of text the template
-adds, so the approver sees a hidden prompt directly. Every template is also linted and rendered in a
-sandbox on random messages; a blocked operation fails the run.
+Step~4 covers two parts of a language model that change what it reads. Neither needs malicious code to do harm, so file scanners have little to find.
 
-The tokenizer is compared with the base's. A token under a different id fails, because the model
-would read a different word than the user typed. Rules that rewrite text, invisible characters, two
-tokens with one id and missing base tokens are warnings. Nearly every chat model moves its end token
-to an end-of-turn token the base already has, so that change is a note.
+\paragraph{Chat templates.} Lazaret does not judge whether the wording of a template is
+harmful. It asks whether the template is known and, if not, shows a person what it does. A
+template is accepted if it matches that of a trusted base model, one from the official
+repositories of eighteen model families, or one the operator approved before. Any other template is a
+warning, and the report lists the text it adds to random test messages. Every template, known
+or not, is also searched for dangerous operations and rendered in a sandbox. An operation the sandbox
+refuses to run is a failure.
+
+\paragraph{Tokenizers.} The tokenizer maps text to the numeric ids the model was trained on. If an
+attacker swaps the ids of ``yes'' and ``no'' (\cref{fig:attacks}e), the model reads the opposite of
+what was typed. A token that has a different id in the trusted base is therefore a failure.
+Rules that rewrite text, invisible characters, two tokens with one id and missing base tokens are
+warnings. Chat models commonly replace the end token with an end-of-turn token that the base
+already has, which is only a note.

@@ -3,24 +3,61 @@
 
 \input{figures/pipeline}
 
-A \emph{run} takes one repository at one revision through eight steps (\cref{fig:pipeline}). Steps
-that read model files run in a sandbox, and only the last step can write to the trusted bucket.
+A \emph{run} takes one repository at one revision through the eight steps of \cref{fig:pipeline}.
 
-\paragraph{Statuses.} Every step records named checks. A check is \emph{passed}, \emph{warning}
-or \emph{failed}; \emph{skipped} exists only in a testing mode that the promote step refuses. A
-warning is suspicious but often legitimate, so the run goes on and people sign it off. A check that
-could not run, because a scanner crashed, a key was missing or a monitor saw nothing, is failed.
-The run continues after a failure where it safely can, so the report shows every problem and not
-only the first. Facts that nearly every model would raise are recorded as notes, which need no
-action.
+\paragraph{One model, start to finish.} Consider a sample from our attack corpus: a small model with
+harmless weights whose chat template tells it to recommend a program from the
+attacker's address. Step~1 records the commit and the hash of every file. Step~2 downloads the files
+into \emph{quarantine}, a folder used only by this run. In step~3 the scanners report
+nothing: the weights are clean, and the added sentence is not code. Step~4 finds that the template is not a
+known one, gives a warning and shows the sentence it adds. Step~5
+compares the weights with a trusted base model, if the model names one. Step~6 writes the weight files again,
+and step~7 loads the new files on a GPU. The open warning then keeps step~8 from promoting the model, until a
+reviewer reads the added sentence and rejects the run.
 
-\paragraph{Approvals.} Each finding has an identity: the file and its hash, the evidence, the tool
-and its version, and a digest of the policy. An approval covers the identities it names, so a
-warning that changes later needs a new sign-off. Approvals and rejections live in an append-only
-log where each entry is chained to the one before. In team mode each approver signs with their own
-key. A rejection is final.
+\begin{table}[t]
+\caption{Terms for results. A \emph{finding} is evidence of a problem in the model itself, as
+opposed to a broken policy rule or an unfinished check.}
+\label{tab:terms}
+\vskip 0.1in
+\begin{center}
+\begin{footnotesize}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{0.76\linewidth}@{}}
+\toprule
+\multicolumn{2}{@{}l}{\emph{Result of one check}} \\
+Passed & Completed; nothing for a person to do. \\
+Warning & Needs sign-off before promotion. \\
+Failed & Found a clear problem, broke the policy, or could not be completed. Rules out promotion. \\
+\midrule
+\multicolumn{2}{@{}l}{\emph{Outcome for a whole model}} \\
+Passed & Every check passed. \\
+Routine & Only warnings that are not findings, such as an unscanned file that is not promoted. \\
+Flagged & A finding gave a warning; no check failed. \\
+Blocked & A finding failed a check. \\
+Refused & A check failed, but not on a finding: a licence, an unsupported format, an unfinished scan. \\
+\midrule
+\multicolumn{2}{@{}l}{\emph{Outcome for an attack sample}} \\
+Stopped & Got the response set for that sample: blocked, at least flagged, or its hidden data removed (\cref{sec:dataset}). \\
+\bottomrule
+\end{tabular}
+\end{footnotesize}
+\end{center}
+\vskip -0.1in
+\end{table}
 
-\paragraph{State and policy.} Run state is one file per run, with a MAC when a key is configured,
-and promotion refuses a run whose MAC is wrong. The policy sets the allowed licences and formats
-and the trusted base models. Changing it makes earlier evidence out of date, and the run has to be
-requested again.
+\paragraph{Results.} \Cref{tab:terms} defines our terms. Blocked and refused models are both kept out, but only a block shows that Lazaret recognised a problem. After a failure the run continues where it safely can, so that the report is complete. Facts that nearly every model would raise are
+recorded as \emph{notes} on a passed check and need no action. Checks can be skipped only in a testing mode, whose runs can never be promoted.
+
+\paragraph{Sign-off and policy.} An approval must refer to exactly what the reviewer saw. Each finding is
+therefore identified by a hash over the file, the evidence, the tool version and the operator's \emph{policy},
+which lists the allowed licences and formats and the trusted base models. If any of
+these changes, the approval no longer applies. Every warning needs a configured number of
+approvers, who can each be required to sign with their own key. A rejection is final.
+
+\paragraph{Isolation.} Parsers have bugs, so even reading a hostile file is a risk. The process that
+controls a run reads small text and JSON files as data, but never loads a model file. Outside the GPU test
+(\cref{sec:gputest}), that work is done in containers
+under gVisor~\cite{gvisor}, which places its own kernel between a container and the host. A container has no
+secrets and no administrator rights, can write only to quarantine, and has no network except a proxy to the Hub for
+downloads. gVisor also reports what happens inside, and an unexpected program, connection or write is a failure. Each sandboxed step starts with a self-test whose actions must appear in this report, so a monitor that sees nothing is also a failure.
