@@ -1,16 +1,22 @@
 \section{Threat Model}
 \label{sec:threat}
 
-The attacker controls a model repository: its files, its model card and the metadata the Hub
-derives from them. They may also register a name close to a well-known organisation, or upload a
-``base'' model that carries the same changes as the fine-tune they want accepted. They cannot
-change a commit once Lazaret has pinned it, and do not control the Hub's API, the worker image or
-the machines Lazaret rents.
+We assume an attacker who controls a model
+repository: its files, its description page (the \emph{model card}) and the metadata the Hub derives from
+them. They may register a name that resembles a well-known organisation, or upload a second model
+and name it as the \emph{base} from which the first was fine-tuned, so that a comparison between the two
+shows nothing unusual. They cannot change a commit after Lazaret has recorded its hash, and they do not
+control the Hub's API, Lazaret's container images or the machines it runs on.
 
-\input{figures/attacks}
+Lazaret defends against three kinds of harm, illustrated in \cref{fig:attacks}:
 
-Lazaret defends against three things: code that runs when a model is loaded, changed behaviour
-without changed code (templates, tokenizers, edited weights), and files swapped between the check
-and the serving. \Cref{fig:attacks} shows an example of each kind of change and the check that
-stops it. Lazaret does not claim to detect a backdoor trained into the weights, or a model that is
-simply bad at its job.
+\begin{itemize}
+\item \emph{Code execution on load}, from a pickle (a) or from Python files, including ones fetched from
+another repository (d).
+\item \emph{Changed behaviour without changed code}, through a chat template (b), a tokenizer (e) or an
+edit to the weights (f).
+\item \emph{Unchecked content}, meaning bytes hidden in a file (c) or files swapped between the
+check and serving.
+\end{itemize}
+
+Backdoors trained into the weights and the quality of a model's answers are out of scope.

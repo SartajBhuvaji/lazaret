@@ -1,31 +1,29 @@
 \section{Related Work}
 \label{sec:related}
 
-Studies of the Hub have found malicious models~\cite{zhao2024malhug} and many files that use unsafe
-serialisation without being flagged~\cite{casey2024exploit}.
+Studies of the Hub have found malicious models~\cite{zhao2024malhug} and shown that models saved with
+unsafe serialisation methods can be exploited and shared~\cite{casey2024exploit}.
 
-\paragraph{File scanners.} ModelScan~\cite{modelscan}, ModelAudit~\cite{modelaudit},
-Fickling~\cite{fickling} and picklescan~\cite{picklescan} look inside pickles for imports that run
-code, and gguf-radar~\cite{ggufradar} checks GGUF. Their shared weakness is a file they cannot parse,
-which a loader may still run. Picklescan bypasses~\cite{jfrogpicklescan}, the nullifAI
-models~\cite{nullifai} and later work~\cite{hideseek2025} used that gap. Hugging Face also scans
-uploads~\cite{hfpickle}, but a script that downloads by name gets the files anyway.
+\paragraph{File scanners.} Besides the four scanners that Lazaret runs, picklescan~\cite{picklescan} looks inside pickles for dangerous imports. A recurring weakness of such tools is a file that the scanner cannot
+parse but a loader still runs, as in two published picklescan bypasses~\cite{jfrogpicklescan} and the nullifAI
+models~\cite{nullifai}. Later work found loading paths and functions that scanners miss
+entirely~\cite{hideseek2025}. Hugging Face also scans uploads and shows the
+result~\cite{hfpickle}, but leaves the decision to the user.
 
-\paragraph{Safer loading.} Safetensors~\cite{safetensors} removes code from the weights. Restricted
-loaders such as \texttt{weights\_only} and PickleBall~\cite{kellas2025pickleball} limit what a load can
-do, but they run in the serving process, where a bypass~\cite{jfrogkeras} is a compromise.
+\paragraph{Safer loading.} Safetensors~\cite{safetensors} removes code from weight files. Restricted
+loaders, such as PyTorch's \texttt{weights\_only} option and PickleBall~\cite{kellas2025pickleball}, limit what a
+pickle can do. They act in the process that loads the model, so a bypass, like the one
+found in Keras~\cite{jfrogkeras}, compromises that process.
 
-\paragraph{Beyond the weights.} Chat templates can carry hidden instructions or
+\paragraph{Beyond weight files.} Chat templates can carry hidden instructions or
 triggers~\cite{fogel2026templates,badtemplate2026}, and one campaign paired a template with a program
-hidden in a GGUF file~\cite{malspark}. GGUF parsers have had memory bugs~\cite{databricksgguf}. A deleted
-account's name can be registered again~\cite{unit42namespace}, and model hosts treat remote code
-unevenly~\cite{siddiq2026rce}.
+hidden in a GGUF file~\cite{malspark}. GGUF parsers have had memory bugs~\cite{databricksgguf}. The
+name of a deleted account can be registered again~\cite{unit42namespace}, and model hosts differ in how
+they handle remote code~\cite{siddiq2026rce}.
 
 \paragraph{Backdoors.} Trained backdoors~\cite{gu2017badnets} can survive safety
-training~\cite{hubinger2024sleeper}, and detecting them at scale is open research~\cite{msbackdoor}.
-Lazaret targets only the narrower case of an edit made after training.
+training~\cite{hubinger2024sleeper}, and detecting them at scale is current research~\cite{msbackdoor}. Lazaret addresses only edits made after training.
 
-\paragraph{Where Lazaret fits.} Lazaret is not a better scanner; it runs the existing ones. It adds what
-no single tool owns: choosing checks by file, failing when a tool breaks, covering templates,
-tokenizers, remote code and weight edits, and refusing to promote anything that has not passed or been
-signed off. The cost is time, a GPU per model, and a gate that blocks more often than a warning does.
+\paragraph{Position of this work.} Lazaret runs existing scanners rather than replacing them. It adds what none of them is
+responsible for: failing when a tool breaks, covering what the tools do not read, and tying the result to the files
+that are served. The cost is time, a GPU for each model, and the refusal of some honest models.

@@ -13,11 +13,11 @@
 \node[stage] (s1) at (2.3,0) {1 Resolve\\\scriptsize pin commit};
 \node[stage] (s2) at (4.6,0) {2 Download\\\scriptsize hash check};
 \node[stage] (s3) at (6.9,0) {3 Scan\\\scriptsize 4 scanners};
-\node[stage] (s4) at (9.2,0) {4 Template\\\scriptsize tokenizer};
+\node[stage] (s4) at (9.2,0) {4 Template\\\scriptsize and tokenizer};
 \node[stage] (s5) at (11.5,0) {5 Weight\\diff};
-\node[stage] (s7) at (11.5,-2.2) {7 Rebuild\\\scriptsize canonical};
-\node[stage] (s6) at (9.2,-2.2) {6 GPU test\\\scriptsize load + prompts};
-\node[stage, fill=gatecolor!25] (gate) at (6.9,-2.2) {Gate\\\scriptsize sign-off};
+\node[stage] (s7) at (11.5,-2.2) {6 Rebuild\\\scriptsize rewrite files};
+\node[stage] (s6) at (9.2,-2.2) {7 GPU test\\\scriptsize load + prompts};
+\node[stage, fill=gatecolor!25] (gate) at (6.9,-2.2) {Decision\\\scriptsize sign-off};
 \node[stage] (s8) at (4.6,-2.2) {8 Sign and\\promote};
 \node[stage, fill=passcolor!20] (bucket) at (2.3,-2.2) {Trusted\\bucket};
 \node[stage, fill=gray!12] (serve) at (-0.3,-2.2) {Serving};
@@ -41,7 +41,7 @@
 \draw[zone, draw=gpucolor, fill=gpucolor!8] (8.15,-2.95) rectangle (10.25,-1.45);
 \end{scope}
 \node[font=\scriptsize, text=sandcolor!80!black, anchor=south east] at (12.55,0.75)
-  {gVisor sandbox: no secrets, quarantine only, no network after download};
+  {sandbox: no secrets, writes only to quarantine, network only for downloads};
 \node[font=\scriptsize, text=gpucolor!80!black, anchor=north] at (9.2,-2.95)
   {throwaway GPU machine};
 \node[font=\scriptsize, text=sandcolor!80!black, anchor=north] at (11.5,-2.95)
@@ -51,13 +51,10 @@
 
 % Outcomes legend
 \node[anchor=north, font=\scriptsize, align=center] at (6,-3.7) {
-  \textcolor{passcolor}{\rule{6pt}{6pt}}~passed: no action \qquad
-  \textcolor{warncolor}{\rule{6pt}{6pt}}~warning: run continues, needs sign-off \qquad
-  \textcolor{failcolor}{\rule{6pt}{6pt}}~failed: blocks promotion\\
-  An approval never clears a failure, and a check that cannot run counts as failed.};
+  \textcolor{passcolor}{\rule{6pt}{6pt}}~passed: nothing to do \qquad
+  \textcolor{warncolor}{\rule{6pt}{6pt}}~warning: needs sign-off before promotion \qquad
+  \textcolor{failcolor}{\rule{6pt}{6pt}}~failed, or could not be completed: rules out promotion};
 \end{tikzpicture}
-\caption{A run. Each step records checks as passed, warning or failed; the gate promotes
-only a run with no failure, no skipped check, and every warning signed off. The GPU test
-runs after the rebuild because it loads exactly the files promotion will upload.}
+\caption{A run takes a model from the Hub (top left) to the trusted bucket (bottom left). The GPU test follows the rebuild so that it loads exactly the files that will be promoted.}
 \label{fig:pipeline}
 \end{figure*}

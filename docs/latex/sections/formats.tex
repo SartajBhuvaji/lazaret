@@ -1,19 +1,20 @@
-\section{Formats}
-\label{sec:formats}
+\section{Rebuild}
+\label{sec:rebuild}
 
-Most of the code is about formats, since each has its own places to hide code or bytes.
-
+Scanners look for known problems. Step~6 instead removes places where unknown content could hide, by
+writing every kept weight file again in a fixed layout with room only for
+tensors and standard metadata.
 \begin{itemize}
-\item \textbf{PyTorch pickles} can import and call any function. Lazaret never loads one normally.
-The rebuild reads it with an unpickler that knows only the functions needed to rebuild tensors, and
-writes safetensors.
-\item \textbf{Safetensors} holds no code, but leaves room for trailing bytes, overlapping offsets
-and free-form metadata. The rebuild packs the tensors and keeps only the \texttt{format} key.
-\item \textbf{GGUF} can hide data after the last tensor~\cite{malspark}, in padding, or under a zero
-block scale. The rebuild clears all three.
-\item \textbf{ONNX} is supported when the policy allows it. Custom operators and external data
-outside the model folder fail, and the rebuilt model must give the same outputs as the original on
-test inputs.
-\item \textbf{Other quantised layouts}, such as GPTQ and AWQ, cannot be decoded, so their packed
-tensors are counted as skipped with a reason.
+\item \textbf{PyTorch pickles} can call any function. Lazaret reads them with a restricted loader that knows
+only the functions needed to rebuild tensors, and writes safetensors. Any other call is an error and never runs.
+\item \textbf{Safetensors} files hold no code but leave room for trailing bytes and free-form metadata. The
+rebuild packs the tensors and keeps only the \texttt{format} entry.
+\item \textbf{GGUF} files can hide data after the last tensor, as in a reported
+campaign~\cite{malspark}, in padding, or in quantised blocks whose scale is zero. The rebuild keeps none of these, nor unknown metadata, and gives a warning if it removed anything.
+\item \textbf{ONNX} files, which store a computation graph with the weights, are accepted only if the policy
+allows them. Custom operators and data outside the model folder are failures. Where both versions run on test inputs, their
+outputs must be equal.
 \end{itemize}
+
+The rebuild must not change the weights. Three separate containers check this: one hashes the source tensors, one writes the new files, and one reads
+them back and hashes them. All the hashes must agree, so the container that writes the files does not vouch for itself.

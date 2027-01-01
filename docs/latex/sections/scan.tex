@@ -1,39 +1,39 @@
 \section{Static Scanning}
 \label{sec:scan}
 
-\paragraph{Scanners and coverage.} Lazaret runs ModelScan, ModelAudit, Fickling and gguf-radar,
-each pinned by hash and with no network. A \texttt{coverage} check requires every weight file to be
-read to the end by every scanner its format needs, so a tool that quietly gives up cannot leave a
-file unexamined. Scanners also misread ordinary files: ModelAudit can take a Flax checkpoint, or the
-raw numbers of a weight, for a pickle. Lazaret turns such a finding into a note only after reading
-the file's structure and showing that it is not one.
+Step~3 looks for dangerous or malformed files without running the model. It combines four existing scanners with
+our own checks of content they do not read.
 
-\paragraph{Data files.} JSON, tokenizer models and safetensors headers are promoted as they are, so
-every reader must see the same thing. Duplicate keys, trailing bytes, overlapping tensors and
-headers that point past the file all fail. Text with no reason to be there, such as unusual
-safetensors metadata or a tool description that mentions credentials, is a warning.
+\paragraph{Scanners and coverage.} ModelScan, ModelAudit, Fickling and gguf-radar each run in their own
+container. A \texttt{coverage} check then requires that every kept weight file was read to the end by
+each tool its format needs; a left-out file that was not read is a warning. One corpus sample shows why: its pickle breaks off after the payload, so a scanner may give up where a loader has already run the code. On this sample ModelScan and
+Fickling ended with an error, and ModelAudit reported the payload but did not finish. Lazaret counts each error as a failure.
 
-\paragraph{Tensor values.} A worker decodes the weights in safetensors, GGUF and ONNX, including
-NVFP4 and FP8. NaN or infinity fails, except in a computed buffer such as an attention mask.
-Constant or nearly constant matrices, identical matrices in two layers, and layers whose scale or
-type differs from their siblings are warnings. For quantised weights, data packed under a zero
-scale fails.
+Scanners also raise false alarms: ModelAudit can mistake raw weights for a pickle. Lazaret reduces such a report to
+a note only if the file will not be promoted and a separate check shows that the bytes are only numbers.
 
-A single planted value is harder to separate from normal weights, which often reach 64 times the
-RMS of their matrix. Natural large weights fall off step by step, while a planted one usually has
-nothing near it. So a peak is a warning when it is at least 64 times the RMS and there is a gap of
-at least eight times among the 1{,}024 largest values. It is not reported when another layer has a
-similar peak in the same channel that does fall off, which is common in small embedding models. A
-value planted in that channel at a natural size is therefore missed.
+\paragraph{Data files.} JSON files, tokenizers and the headers of safetensors files (a weight format that holds no
+code) must mean the same to every program that reads them, or an attacker could
+show one version to the scanner and another to the loader. Duplicate keys, overlapping tensors, trailing bytes and
+headers that point past the end of the file are therefore failures. Text with no clear purpose, such as a tool
+description that mentions credentials, is a warning.
 
-\paragraph{Two copies.} When a repository has both safetensors and GGUF, each run of 256 values must
-point the same way in both. A cosine similarity below 0.3 is a warning.
+\paragraph{Weight values.} A well-formed file can still hold damaging numbers. Lazaret decodes the
+weights in safetensors, GGUF and ONNX files, including the NVFP4 and FP8 types (four-bit and eight-bit floating point). NaN and infinite values
+are failures, except for the negative infinities of an attention mask. NVFP4 values stored under a scale of
+zero also fail, because they decode to zero and could only hide data. Constant matrices, identical matrices in two
+layers, readable text in place of numbers, and layers whose
+magnitude or type differs from that of their siblings are warnings.
 
-\paragraph{Architecture.} For common layouts, the tensors must match what the config describes:
-layer counts, widths, vocabulary size and tied matrices. A layout Lazaret does not know is recorded
-as \emph{not checked} and does not ask for sign-off, since that would make every new model release a
-warning no reviewer could act on.
+A single planted weight is harder to recognise, because trained matrices can contain
+values above 64 times their root mean square (RMS). Natural large values, however, usually fall off
+gradually, whereas a planted one stands alone. Lazaret therefore warns about a peak of at least 64 times the RMS
+only if the 1{,}024 largest magnitudes also contain a gap of at least a factor of eight. It drops
+the warning when another layer has a similar peak in the same channel that does fall off gradually, a pattern seen
+in honest models. A value planted in such a channel at a natural size is therefore missed.
 
-\paragraph{Detonation.} Optionally, each pickle is loaded in its own container with third-party
-imports stubbed, and its behaviour is recorded. A payload can wait, so a quiet result is evidence and
-not proof.
+\paragraph{Consistency.} If a repository holds both safetensors and GGUF copies, each window of 256 consecutive values must point in a
+similar direction in both; a cosine similarity below 0.3 is a warning. For common architectures, the tensors must
+match the layer count, widths and vocabulary size in the configuration. An unfamiliar architecture is recorded as \emph{not checked}, without a warning.
+
+\paragraph{Detonation.} Optionally, each pickle is loaded in its own container and its behaviour is recorded. A payload can lie dormant, so a quiet result does not show that the file is safe.
