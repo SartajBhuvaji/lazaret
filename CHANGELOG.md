@@ -5,6 +5,8 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.121.4] - 2027-01-01
+
 ### Fixed
 
 - The type check passes with NumPy 2.6.
