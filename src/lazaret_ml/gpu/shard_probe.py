@@ -101,7 +101,7 @@ class Tensors:
             raise ShardError(f"{name}: data does not match its header")
         stop = min(stop, shape[0])
         count = (stop - start) * shape[1]
-        raw = np.fromfile(
+        raw: np.ndarray = np.fromfile(
             path, dtype=DTYPES[dtype], count=count, offset=offset + start * shape[1] * item
         )
         if raw.size != count:
@@ -119,7 +119,7 @@ class Tensors:
         if dtype not in DTYPES:
             raise ShardError(f"{name}: unsupported dtype {dtype}")
         count = int(np.prod(shape)) if shape else 1
-        raw = np.fromfile(path, dtype=DTYPES[dtype], count=count, offset=start)
+        raw: np.ndarray = np.fromfile(path, dtype=DTYPES[dtype], count=count, offset=start)
         if raw.size != count or raw.nbytes != end - start:
             raise ShardError(f"{name}: data does not match its header")
         if dtype == "BF16":

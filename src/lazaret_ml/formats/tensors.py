@@ -610,7 +610,7 @@ def _contiguous(tensor: _Tensor, raw: bytes) -> bytes:
     count = math.prod(tensor.shape)
     if count == 0:
         return b""
-    values = np.frombuffer(raw, dtype=_MOVER[item])
+    values: np.ndarray = np.frombuffer(raw, dtype=_MOVER[item])
     view = np.lib.stride_tricks.as_strided(
         values[tensor.offset :],
         shape=tensor.shape,

@@ -79,10 +79,10 @@ def factor(layer: Linear) -> np.float32:
     scalar = layer.global_scale or layer.scale
     with scalar.path.open("rb") as f:
         f.seek(scalar.start)
-        value = np.float32(struct.unpack("<f", _read(f, 4))[0])
+        value: np.float32 = np.float32(struct.unpack("<f", _read(f, 4))[0])
     if layer.inverse:
         with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
-            value = np.float32(1) / value
+            value = np.divide(np.float32(1), value)
     return value
 
 
@@ -99,7 +99,7 @@ def scale_facts(layer: Linear) -> ScaleFacts:
     by = factor(layer)
     if layer.global_scale is None:
         with np.errstate(over="ignore", invalid="ignore"):
-            return ScaleFacts(0, 0, 0, abs(float(np.float32(E4M3_MAX) * by)))
+            return ScaleFacts(0, 0, 0, abs(float(np.multiply(np.float32(E4M3_MAX), by))))
     seen = np.zeros(256, dtype=bool)
     hidden = 0
     with layer.scale.path.open("rb") as scales, layer.weight.path.open("rb") as data:

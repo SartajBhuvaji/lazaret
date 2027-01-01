@@ -11,6 +11,12 @@ Versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - The README gives the right counts for the public models that need sign-off (8 of 27) and the
   attacks the other scanners reported (32 of 97).
 
+## [0.121.4] - 2027-01-01
+
+### Fixed
+
+- The type check passes with NumPy 2.6.
+
 ## [0.121.3] - 2026-12-28
 
 ### Changed
