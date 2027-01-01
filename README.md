@@ -95,9 +95,9 @@ From one full benchmark run of version 0.115.1:
 | --- | --- |
 | 97 synthetic attacks | All stopped by the check meant for them: 57 blocked, 40 held for sign-off |
 | 20 clean samples | No false alarms. 19 passed and 1 was refused because its format is not supported |
-| 27 public models | 16 needed no sign-off, 6 needed one, 5 were refused |
+| 27 public models | 14 needed no sign-off, 8 needed one, 5 were refused |
 
-At least one of the four scanners reported 30 of the 97 attacks. Most of the rest target parts
+At least one of the four scanners reported 32 of the 97 attacks. Most of the rest target parts
 of a model that those scanners were not built to read.
 
 We wrote the attacks alongside the checks, and added checks for seven of them after an earlier
